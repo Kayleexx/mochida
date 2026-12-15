@@ -1,6 +1,6 @@
 use crate::{gpu::Gpu, model::*};
 use rustix::{
-    fs::{Mode, OFlags, openat},
+    fs::{Mode, OFlags, fstat, openat},
     param::{clock_ticks_per_second, page_size},
     time::{ClockId, clock_gettime},
 };
@@ -193,10 +193,13 @@ fn observe(
         .filter(|o| o.proc.id.pid == pid)
         .ok_or(io::ErrorKind::InvalidData)?;
     o.at = Some(at);
-    o.proc.uid = read_at(&dir, c"status", buf)
+    // The owner of a process directory is that process's user, so one stat of
+    // the directory already open replaces a second open, a 1.5 KiB read and a
+    // parse for every process on the machine.
+    o.proc.uid = fstat(&dir)
         .ok()
-        .and_then(|b| number(b, b"Uid:", b""))
-        .and_then(|n| n.try_into().ok());
+        .map(|meta| meta.st_uid)
+        .and_then(|uid| uid.try_into().ok());
     o.disk_at = Some(Instant::now());
     o.disk = read_at(&dir, c"io", buf).ok().and_then(|b| {
         Some((

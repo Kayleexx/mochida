@@ -70,6 +70,11 @@ fn parse(text: &str) -> Option<(Client, HashMap<String, Engine>)> {
     ))
 }
 
+/// How many processes one interval may list, and how many file descriptors that
+/// slice may open in total.
+const GPU_SLICE: usize = 96;
+const GPU_FDS: usize = 8192;
+
 pub(crate) struct Gpu {
     interval: Duration,
     last: Option<Instant>,
@@ -77,6 +82,16 @@ pub(crate) struct Gpu {
     current: Clients,
     deltas: HashMap<Id, u64>,
     budget: usize,
+    /// Processes left in this interval's slice, and where the slice starts.
+    /// Listing a process's `fdinfo` costs about eighty microseconds on a busy
+    /// desktop, so a slice covers a bounded number of processes and the next
+    /// interval starts where this one stopped: every process is still seen,
+    /// a few samples later, instead of every process on every sample.
+    slots: usize,
+    offset: usize,
+    seen: usize,
+    nodes: usize,
+    cursor: usize,
 }
 
 impl Gpu {
@@ -88,6 +103,11 @@ impl Gpu {
             current: Clients::new(),
             deltas: HashMap::new(),
             budget: 0,
+            slots: 0,
+            offset: 0,
+            seen: 0,
+            nodes: 0,
+            cursor: 0,
         }
     }
 
@@ -106,11 +126,13 @@ impl Gpu {
         }
         self.last = Some(now);
         self.current.clear();
-        self.budget = if Path::new("/dev/dri").exists() {
-            8192
-        } else {
-            0
-        };
+        let present = Path::new("/dev/dri").exists();
+        self.nodes = self.seen.max(1);
+        self.seen = 0;
+        self.offset = self.cursor % self.nodes;
+        self.cursor = self.cursor.wrapping_add(GPU_SLICE);
+        self.slots = if present { GPU_SLICE } else { 0 };
+        self.budget = if present { GPU_FDS } else { 0 };
         true
     }
 
@@ -119,9 +141,11 @@ impl Gpu {
     }
 
     pub(crate) fn observe(&mut self, dir: &File, id: Id) {
-        if self.budget == 0 {
+        self.seen += 1;
+        if self.budget == 0 || self.slots == 0 || self.seen <= self.offset {
             return;
         }
+        self.slots -= 1;
         let Ok(fd) = openat(
             dir,
             c"fdinfo",

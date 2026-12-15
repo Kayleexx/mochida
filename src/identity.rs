@@ -197,6 +197,7 @@ impl Resolver {
                     // command matches stop being trustworthy.
                     if dir.exists() {
                         index.commands.clear();
+                        index.wrappers.clear();
                     }
                     continue;
                 }
@@ -212,9 +213,12 @@ impl Resolver {
                     // otherwise only the session's own data home qualifies.
                     let local = *cursor > 1
                         && (*cursor <= self.local_dirs + 1 || user_dir(root, &dirs[*cursor - 1]));
-                    index.add(&entry.path(), local);
+                    index.add(&entry.path(), local, root);
                 }
-                _ => index.commands.clear(),
+                _ => {
+                    index.commands.clear();
+                    index.wrappers.clear()
+                }
             }
         }
     }
@@ -471,7 +475,15 @@ fn known(exe: &str) -> Option<&'static str> {
 /// a symlink whose target has a different name. Following it is the only way to
 /// connect `/usr/bin/brave` to the browser that actually runs as
 /// `/opt/brave-bin/brave`, and it is a fact of the filesystem, not a guess.
-fn launches_elsewhere(path: &Path) -> bool {
+fn launches_elsewhere(root: &Path, exe: &str) -> bool {
+    // Fixtures keep the same tree under their own root, so the probe follows
+    // the executable inside it rather than touching the host's own files.
+    let probe = if root == Path::new("/proc") {
+        PathBuf::from(exe)
+    } else {
+        root.join(exe.trim_start_matches('/'))
+    };
+    let path = probe.as_path();
     if let Ok(meta) = fs::symlink_metadata(path)
         && meta.file_type().is_symlink()
     {
@@ -544,7 +556,7 @@ fn command(exec: &str) -> Option<String> {
 }
 
 impl Index {
-    fn add(&mut self, path: &Path, local: bool) -> Option<()> {
+    fn add(&mut self, path: &Path, local: bool, root: &Path) -> Option<()> {
         let id = path.file_name()?.to_str()?.strip_suffix(".desktop")?;
         if !identifier(id) {
             return None;
@@ -590,17 +602,23 @@ impl Index {
         }
         self.labels.insert(id.into(), name.into());
         if let Some(exe) = exec {
-            if let Some(base) = exe.rsplit('/').next()
-                && launches_elsewhere(Path::new(&exe))
-            {
-                self.wrappers
-                    .entry(base.to_owned())
-                    .and_modify(|v| {
-                        if v.as_deref() != Some(id) {
-                            *v = None
-                        }
-                    })
-                    .or_insert_with(|| Some(id.into()));
+            if let Some(base) = exe.rsplit('/').next() {
+                // Two entries naming the same program leave the basename
+                // unusable, and so does one entry that names a real binary:
+                // only a lone entry whose path merely launches another file
+                // can speak for that basename.
+                if launches_elsewhere(root, &exe) {
+                    self.wrappers
+                        .entry(base.to_owned())
+                        .and_modify(|v| {
+                            if v.as_deref() != Some(id) {
+                                *v = None
+                            }
+                        })
+                        .or_insert_with(|| Some(id.into()));
+                } else if let Some(slot) = self.wrappers.get_mut(base) {
+                    *slot = None;
+                }
             }
             self.commands
                 .entry(exe)
@@ -1083,6 +1101,45 @@ mod tests {
         );
         assert_eq!(user_app.evidence, "User desktop entry + executable");
         assert!(!app(&s.procs[2])?.verified);
+        Ok(())
+    }
+
+    #[test]
+    fn a_wrapper_basename_is_dropped_by_a_second_entry() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("proc");
+        let apps = tmp.path().join("applications");
+        fs::create_dir_all(root.join("usr/bin"))?;
+        fs::create_dir_all(&apps)?;
+        // A launcher that starts another file speaks for its basename.
+        fs::write(
+            root.join("usr/bin/browser"),
+            "#!/bin/sh\nexec /opt/browser/browser\n",
+        )?;
+        fs::write(
+            apps.join("org.example.Browser.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Example Browser\nExec=/usr/bin/browser\n",
+        )?;
+        let mut index = Index::default();
+        index.add(&apps.join("org.example.Browser.desktop"), false, &root);
+        let app = index
+            .identify(Some("/opt/browser/browser"), None)
+            .ok_or_else(|| io::Error::other("a wrapper basename should match"))?;
+        assert_eq!(
+            (app.label.as_str(), app.verified),
+            ("Example Browser", false)
+        );
+        // A second entry naming a real binary at that basename means the name
+        // no longer identifies one program, so it stops matching.
+        fs::write(
+            apps.join("org.example.Other.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Other Browser\nExec=/tmp/browser\n",
+        )?;
+        index.add(&apps.join("org.example.Other.desktop"), false, &root);
+        assert!(
+            index.identify(Some("/opt/browser/browser"), None).is_none(),
+            "an ambiguous basename matches nothing"
+        );
         Ok(())
     }
 
