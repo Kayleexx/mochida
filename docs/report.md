@@ -293,6 +293,10 @@ Commits: `a22fcd8` elapsed replay; `ee39084` CI caches; `765b36d` integrated typ
 |25|Accessibility|Partially implemented|Reduced motion, keyboard navigation, pixel scale and textual CLI. No accessibility tree, non-ASCII glyph coverage, or comprehensive fractional-DPI verification.|
 |26|Wayland and X11|Implemented and verified|Native Weston session with DISPLAY removed, Xvfb, desktop interaction, resize and exit. Hardware and other WMs unverified.|
 |27|Offline operation|Implemented and verified|Local runtime paths, no service or account. Not a packet-capture audit.|
+|28|Capability inspector|Implemented and verified|Preferences lists collector, executable identity, display backend, GPU provider, pressure, temperature, battery, audio, notification and storage state with detected/degraded/unavailable/unsupported/unverified wording. `doctor --report` prints the same list with no process names, paths, command lines or user names.|
+|29|Soak and failure injection|Implemented and verified in cloud|Fixed 15-minute, 1-hour, 6-hour and 24-hour ladders. Bounded CSV plus summary, harness-owned churn, replay and pocket navigation, synthetic ordinal-only frames in its own archive, clean-shutdown check. Only the 15-minute rung was executed here; the longer rungs are reproducible commands, not results.|
+|30|Hardware qualification harness|Implemented, needs physical hardware|Non-root comparison against `/proc`, sysfs, pressure, diskstats and smaps, plus optional reference tools and one bounded GPU workload. Absent capabilities report skipped rather than passed. Executed only on hardware-free cloud guests.|
+|31|Configuration locking|Implemented and verified|Advisory lock beside `config.toml`, revision re-read under the lock, atomic replace with directory sync. External editors do not participate, which is documented.|
 
 ## Engineering review
 
@@ -302,7 +306,7 @@ No process control, unsafe first-party Rust, shell telemetry, argv capture, arch
 
 **Dependency review.** Seven direct core dependencies: rustix, serde, serde_json, toml, rusqlite, flate2 and newly added jiff 0.2 (system timezone/zoneinfo without a bundled global database). winit/softbuffer avoid a GPU and web runtime. Optional ALSA and NVML wrappers isolate native driver boundaries. Unsafe code may exist inside dependencies. `cargo tree -d` shows parallel rustix/linux-raw-sys, syn and winnow versions from transitive requirements. Linux all-feature metadata reviewed 118 package license declarations. Cargo audit scanned 224 locked dependencies with no advisories returned. This does not certify system SQLite or drivers.
 
-**Local quality gates:** formatting, strict all-target Clippy, GUI-only check, release build, docs, audit and license gate. Exercised both display paths, stress-switched panels and replay, and examined real screenshots.
+**Local quality gates:** formatting, strict all-target Clippy, GUI-only check, release build, docs, audit and license gate. Exercised both display paths, stress-switched panels and replay, and examined real screenshots. `scripts/install.sh` was run for install, in-place upgrade and uninstall against a staged prefix; archives from the previous head were re-opened, summarised and replayed by `scripts/compatibility.py`.
 
 **Fixed during review:** empty pocket selection, replay chrome intercepting creature clicks, stale seek index after journal navigation, marker clicks using transient list positions, crowded roof placement, idle disk sampling denominators, missing-device GPU cadence regression, clipping of self metrics at small sizes, and a stale archive index performance issue. Time limits precluded exhaustive fault injection, long-duration leak qualification, full accessibility, multi-machine comparisons and compositor-specific integrations. Performance numbers apply only to the documented runs, not guaranteed budgets.
 

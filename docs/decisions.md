@@ -29,3 +29,32 @@ Target: an offline, read-only Linux process habitat, not a task killer. Ubuntu 2
 * History stays at schema 2 with additive, defaulted payloads. Keep personal
   preferences outside history, preserve the Petdex on ordinary clear, and
   require a separate reset for erasing those long-lived discoveries.
+
+## Release hardening
+
+* A vanished `/proc/<pid>/stat` record is a departure, while an unreadable one
+  is unresolved. `ENOENT` between enumeration and read can only mean the entry
+  is gone, so it no longer produces an "unobservable" diagnostic or holds the
+  row for three scans; `EACCES` and malformed records keep the earlier
+  conservative retention. The collector exposes a test-only error override so
+  the restricted path is exercised without depending on file permissions.
+* Bound the SQLite page cache to 1 MiB and reuse decode, encode and gzip
+  scratch buffers. The 8 MiB default cache and a fresh 1 MB JSON buffer per
+  recorded frame were both measurable resident growth, not leaks; bounding them
+  is a documented memory/IO trade, not an allocator trick.
+* Serialise preference writes with an advisory `flock` and re-read the revision
+  under it. External editors do not participate in the lock, so the remaining
+  race is small and always fails loudly instead of overwriting newer values.
+  Comment preservation stays out of scope and is documented.
+* Report capabilities as detected, degraded, unavailable, unsupported or
+  unverified. A device node is not proof that a value is trustworthy, and
+  cloud verification is not hardware verification. `doctor --report` therefore
+  contains no process names, paths, command lines, machine identifiers or
+  user names.
+* Keep replay speed reachable while inspecting the past: `V` means speed in
+  history and lifetime watch only on live data. Reset the watch hysteresis
+  band only below 80% of the threshold, and document it rather than promising a
+  re-arm that the code never implemented.
+* Long-run and hardware claims stay separated: `scripts/soak.py` produces the
+  bounded soak ladder, `scripts/qualify.py` produces the machine-local
+  comparison report, and neither is presented as evidence for the other.

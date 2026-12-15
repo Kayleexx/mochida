@@ -69,12 +69,15 @@ detectable. Parent PID is the observed value, not a persistent foreign key.
 
 The initial discovery is summarized. Later events say *first observed* and
 *no longer observed*: a disappearance need not mean an exit. Polling misses
-lifetimes and transitions between scans. A PID listed but unreadable retains
-its last record, marked stale with rates cleared, for up to three scans.
-Permission restrictions and invalid records are counted separately; missing
-optional metrics don't imply a failed scan. A complete enumeration failure,
-empty scan, or more than 65,536 PIDs returns an error rather than synthesizing
-mass exits. The caller should mark its previous view stale on error.
+lifetimes and transitions between scans. A PID whose record cannot be read
+(`EACCES`, unparsable) retains its last record, marked stale with rates
+cleared, for up to three scans; a record that has vanished between enumeration
+and read (`ENOENT`) is a departure in that scan, because the entry can only be
+gone. Permission restrictions and invalid records are counted separately;
+missing optional metrics don't imply a failed scan. A complete enumeration
+failure, empty scan, or more than 65,536 PIDs returns an error rather than
+synthesizing mass exits. The caller should mark its previous view stale on
+error.
 
 The next good scan after failure, a pause over 30 seconds, a nonpositive
 interval or a discrepancy of 250 ms or more between monotonic and boot-time

@@ -42,9 +42,11 @@ independent booleans, both false by default.
 
 For example, 90% CPU on four consecutive scans triggers one alert. A fifth
 high scan does not repeat it. The reading must drop **below 80% of the
-threshold** (72% CPU here) before the condition can trigger again. If a
-new streak qualifies during cooldown and stays high, it is reported when
-cooldown ends. Slower sampling stretches the observation window.
+threshold** (72% CPU here) before the condition can trigger again, so a
+fluctuation that never clears that band stays quiet after one alert even
+though its streak counter resets. Cooldown is measured from the last alert
+and is checked when a fresh streak qualifies. Slower sampling stretches the
+observation window.
 
 Growth uses a rolling window of `samples` RSS readings. RSS must never
 decrease in the window, rise on at least `ceil(samples / 2)` transitions

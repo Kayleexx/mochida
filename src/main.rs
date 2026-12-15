@@ -121,6 +121,18 @@ fn run() -> Result<()> {
             }
             return Ok(());
         }
+        ["doctor" | "status", "--report"] => {
+            let s = Collector::new(c.sensitivity, c.gpu_interval).sample()?;
+            let context = mochida::capability::Context {
+                display: mochida::capability::display_backend(),
+                recording: c.history,
+                journal: 0,
+                audio: None,
+                notifications: None,
+            };
+            print!("{}", mochida::capability::report(&s, &context));
+            return Ok(());
+        }
         ["status"] | ["doctor"] => {
             let s = Collector::new(c.sensitivity, c.gpu_interval).sample()?;
             println!(

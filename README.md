@@ -13,20 +13,21 @@ cargo build --workspace --release --locked
 ./target/release/mochida
 ./target/release/mochida --reduced-motion --low-power --no-history
 ./target/release/mochida doctor
+./target/release/mochida doctor --report        # privacy-conscious capability report
 ./target/release/mochida --headless --no-history --samples 3
 ```
 
 The build needs the locked dependencies cached or accessible; the **application** works offline. For a display-free binary use `cargo build --release --locked --no-default-features`. It defaults to JSON Lines. For a GUI without ALSA add `--features gui` to that build. Optional `--features nvml` is for NVIDIA hosts sharing the driver's PID namespace; read [GPU notes](docs/gpu.md) first. Run as your own user.
 
-Install from source with `cargo install --locked --path .`. For desktop integration, install `desktop-file-utils`, then:
+Install from source with `cargo install --locked --path .`, or install the binary, desktop entry, icon and documentation together:
 
 ```sh
-bash scripts/package.sh
-mkdir -p "$HOME/.local"
-tar -C "$HOME/.local" -xzf "target/mochida-$(uname -m)-linux.tar.gz"
+bash scripts/install.sh --prefix "$HOME/.local"   # add --destdir DIR to stage
+bash scripts/install.sh --prefix "$HOME/.local" --uninstall
+bash scripts/package.sh                            # tarball in target/
 ```
 
-Ensure `~/.local/bin` is on your desktop session's PATH. Prefer a local build on Arch. The tarball links system SQLite, ALSA and glibc; this isn't a static binary or an AUR release.
+Ensure `~/.local/bin` is on your desktop session's PATH. Installation never touches `~/.config/mochida` or `~/.local/share/mochida`, so an upgrade and a reinstall keep preferences, history and packs. Prefer a local build on Arch; `packaging/PKGBUILD` builds the same tree offline. The tarball links system SQLite, ALSA and glibc; this isn't a static binary or an AUR release. See [packaging](docs/packaging.md) for the verified install, upgrade and uninstall steps.
 
 ## Field guide
 
@@ -45,7 +46,7 @@ Ensure `~/.local/bin` is on your desktop session's PATH. Prefer a local build on
 
 ## Settings and privacy
 
-Changes are session-only until **8 Preferences → Save → Confirm**. This replaces the entire TOML file, including comments, with current preferences and window size. It does not persist launch flags or unmute sound. Retention changes apply on restart. Run `mochida config defaults` for version 1 TOML. Place overrides in `$XDG_CONFIG_HOME/mochida/config.toml` (default `~/.config/mochida/config.toml`) and run `mochida config validate`. Missing keys use defaults. Unknown fields or invalid bounds fail validation; launching with invalid config warns and falls back to defaults **without recording**.
+Changes are session-only until **8 Preferences → Save → Confirm**. This replaces the entire TOML file, including comments, with current preferences and window size. It does not persist launch flags or unmute sound. Saving takes an advisory lock on `config.toml.lock` beside the file and re-reads the revision under that lock, so a cooperating second instance reports "preferences changed on disk" instead of overwriting newer values; external editors do not participate in the lock. The same panel lists **capabilities** — collector, executable identity, display backend, GPU provider, pressure, temperature, battery, audio, notification and history storage — each marked available, degraded, unavailable, unsupported or unverified. `mochida doctor --report` prints the same list without process names, paths, command lines or user names. Retention changes apply on restart. Run `mochida config defaults` for version 1 TOML. Place overrides in `$XDG_CONFIG_HOME/mochida/config.toml` (default `~/.config/mochida/config.toml`) and run `mochida config validate`. Missing keys use defaults. Unknown fields or invalid bounds fail validation; launching with invalid config warns and falls back to defaults **without recording**.
 
 Choose `default_view` from `village`, `applications`, `residents` (processes), `services`, `petdex`, `journal`. `indicators` takes up to four of `cpu`, `ram`, `swap`, `disk`, `network`, `gpu`, `temp`, `battery`; `[]` hides them. `columns` takes one to five of `pid`, `state`, `cpu`, `rss`, `io`, `gpu`, `age`, `threads`. Only fitting columns and indicators appear. `auto_power = true` follows battery power; `L` returns to manual control.
 
@@ -80,4 +81,6 @@ Close other instances before clearing. `mochida history export FILE` creates a n
 
 On mixed desktops unset `WAYLAND_DISPLAY` to choose X11 or unset `DISPLAY` to test native Wayland. Occlusion depends on backend notification; H is the explicit fallback. The bitmap font is ASCII only; Unicode search works with typed key events but glyphs outside the font show `?`. No screen-reader tree or full IME support.
 
-See [reproduction and measurements](docs/reproduce.md), [delivery scope](docs/report.md), [design decisions](docs/decisions.md), [Linux CI](docs/ci.md) and [contributing](CONTRIBUTING.md). Code, [original art](docs/art.md), original 6×8 text font and synthesized sounds MIT. Pack-specific licenses are in each manifest. Display glyphs via `font8x8` (MIT, public-domain bitmap data).
+`python3 scripts/soak.py --profile smoke` runs a bounded 15-minute soak (ladders of 15 minutes, 1, 6 and 24 hours) with churn, replay navigation, pocket toggles and synthetic archive damage, writing `summary.md`/`summary.json`. `python3 scripts/qualify.py` compares mochida against independent kernel interfaces on real hardware, without root, and writes a sanitised qualification report.
+
+See [remaining-issues inventory](docs/inventory.md), [reproduction and measurements](docs/reproduce.md), [packaging](docs/packaging.md), [delivery scope](docs/report.md), [design decisions](docs/decisions.md), [Linux CI](docs/ci.md) and [contributing](CONTRIBUTING.md). Code, [original art](docs/art.md), original 6×8 text font and synthesized sounds MIT. Pack-specific licenses are in each manifest. Display glyphs via `font8x8` (MIT, public-domain bitmap data).

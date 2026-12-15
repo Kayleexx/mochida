@@ -781,35 +781,54 @@ impl Scan {
         gpu: &mut Gpu,
         due: bool,
         previous: Option<&HashMap<u32, Track>>,
+        #[cfg(test)] forced: &HashMap<u32, io::ErrorKind>,
     ) -> io::Result<Self> {
         let mut scan = Self {
             live: Vec::with_capacity(ids.len()),
             ..Self::default()
         };
         let mut scratch = Vec::with_capacity(4096);
+        let mut file = PathBuf::with_capacity(128);
+        let mut pidbuf = String::with_capacity(12);
         let self_pid = fs::read_link(root.join("self"))
             .ok()
             .and_then(|target| target.to_str()?.parse::<u32>().ok());
         for pid in ids {
-            let path = root.join(pid.to_string());
+            pidbuf.clear();
+            use std::fmt::Write as _;
+            let _ = write!(pidbuf, "{pid}");
+            let path = root.join(&pidbuf);
+            #[cfg(test)]
+            if let Some(kind) = forced.get(&pid) {
+                match kind {
+                    io::ErrorKind::PermissionDenied => scan.restricted += 1,
+                    io::ErrorKind::NotFound => (),
+                    _ => scan.malformed += 1,
+                }
+                scan.missing.insert(pid, *kind);
+                continue;
+            }
             if Some(pid) != self_pid
                 && (!due || !gpu.probing())
                 && let Some(old) = previous.and_then(|map| map.get(&pid))
-                && let Some(light) = idle_stat(&path, &old.observed, &mut scratch)
+                && let Some(light) = idle_stat(&path, &mut file, &old.observed, &mut scratch)
             {
                 scan.live.push(light);
                 continue;
             }
             match observe(&path, pid, self_pid, &mut scratch, due.then_some(&mut *gpu)) {
                 Ok(o) => scan.live.push(o),
-                Err(error) => {
-                    match error.kind() {
-                        io::ErrorKind::PermissionDenied => scan.restricted += 1,
-                        io::ErrorKind::NotFound => (),
-                        _ => scan.malformed += 1,
+                Err(error) => match error.kind() {
+                    io::ErrorKind::PermissionDenied => {
+                        scan.restricted += 1;
+                        scan.missing.insert(pid, error.kind());
                     }
-                    scan.missing.insert(pid, error.kind());
-                }
+                    io::ErrorKind::NotFound => (),
+                    _ => {
+                        scan.malformed += 1;
+                        scan.missing.insert(pid, error.kind());
+                    }
+                },
             }
         }
         if scan.live.is_empty() {
@@ -824,7 +843,12 @@ impl Scan {
     }
 }
 
-fn idle_stat(path: &Path, old: &Observation, buf: &mut Vec<u8>) -> Option<Observation> {
+fn idle_stat(
+    path: &Path,
+    file: &mut PathBuf,
+    old: &Observation,
+    buf: &mut Vec<u8>,
+) -> Option<Observation> {
     if old.proc.stale
         || old.proc.kind == 7
         || !matches!(old.proc.state, 'S' | 'I')
@@ -834,7 +858,10 @@ fn idle_stat(path: &Path, old: &Observation, buf: &mut Vec<u8>) -> Option<Observ
         return None;
     }
     let now = Instant::now();
-    let mut o = decode(proc_record(File::open(path.join("stat")).ok()?, buf).ok()?)?;
+    file.clear();
+    file.push(path);
+    file.push("stat");
+    let mut o = decode(proc_record(File::open(&*file).ok()?, buf).ok()?)?;
     if o.proc.id != old.proc.id
         || o.ticks != old.ticks
         || o.proc.name != old.proc.name
@@ -864,6 +891,8 @@ pub struct Collector {
     gpu: Gpu,
     #[cfg(feature = "nvml")]
     nvml: crate::nvml::Provider,
+    #[cfg(test)]
+    forced: HashMap<u32, io::ErrorKind>,
 }
 
 impl Collector {
@@ -889,6 +918,8 @@ impl Collector {
             gpu: Gpu::new(gpu_interval),
             #[cfg(feature = "nvml")]
             nvml: Default::default(),
+            #[cfg(test)]
+            forced: HashMap::new(),
         }
     }
 
@@ -926,6 +957,8 @@ impl Collector {
             &mut self.gpu,
             due,
             elapsed.map(|_| &self.previous),
+            #[cfg(test)]
+            &self.forced,
         )?;
         let mut events = Events {
             time: wall.as_secs(),
@@ -1595,7 +1628,7 @@ mod tests {
         sample.time = 0;
         lifetime.evaluate(&sample, &exact);
         engine.evaluate(&sample, &rules);
-        fs::remove_file(root.join("8/stat"))?;
+        collector.forced.insert(8, io::ErrorKind::PermissionDenied);
         for time in 1..=10 {
             sample = collector.sample()?;
             sample.time = time;
@@ -1606,6 +1639,7 @@ mod tests {
             assert!(lifetime.evaluate(&sample, &exact).is_empty());
             assert!(engine.evaluate(&sample, &rules).is_empty());
         }
+        collector.forced.remove(&8);
         fs::remove_dir_all(root.join("8"))?;
         sample = collector.sample()?;
         sample.time = 11;
@@ -1614,6 +1648,49 @@ mod tests {
         let alerts = engine.evaluate(&sample, &rules);
         assert_eq!(alerts.len(), 1);
         assert_eq!(alerts[0].title, "No longer observed");
+        Ok(())
+    }
+
+    #[test]
+    fn vanished_record_is_a_departure_not_an_unreadable_record() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "mochida-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let _guard = Fixture(root.clone());
+        fs::create_dir_all(root.join("sys/kernel/random"))?;
+        fs::write(
+            root.join("sys/kernel/random/boot_id"),
+            "12345678-0000-1111-2222-0123456789ab",
+        )?;
+        fs::create_dir(root.join("pressure"))?;
+        fs::write(root.join("pressure/cpu"), "some avg10=0.0\n")?;
+        for pid in [60u32, 61] {
+            fs::create_dir(root.join(pid.to_string()))?;
+            fs::write(
+                root.join(pid.to_string()).join("stat"),
+                stat(pid, 1, 'S', "worker"),
+            )?;
+        }
+        let mut collector = Collector::new(1.0, 0);
+        collector.root.clone_from(&root);
+        assert_eq!(collector.sample()?.procs.len(), 2);
+        fs::remove_file(root.join("60/stat"))?;
+        let gone = collector.sample()?;
+        assert!(
+            gone.events.iter().any(|s| s == "no longer observed 60:1"),
+            "a vanished record is a departure: {:?}",
+            gone.events
+        );
+        assert!(!gone.events.iter().any(|s| s.starts_with("unobservable")));
+        assert!(!gone.unreadable_pids.contains(&60));
+        assert!(gone.procs.iter().all(|p| p.id.pid != 60));
+        assert!(!gone.degraded);
         Ok(())
     }
 

@@ -1033,6 +1033,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         audio_paused: false,
         sound: false,
         silent: silent || !cfg!(feature = "audio"),
+        caps: Vec::new(),
     };
     match start.as_str() {
         "residents" => stage.mode(Mode::Processes),
@@ -1204,6 +1205,7 @@ struct Stage {
     audio_paused: bool,
     sound: bool,
     silent: bool,
+    caps: Vec<crate::capability::Capability>,
 }
 impl Stage {
     fn alert(&mut self, text: impl Into<String>) {
@@ -1265,8 +1267,22 @@ impl Stage {
             Tab::Awards => self.request(Job::Awards),
             Tab::Diary => self.request(Job::Journal),
             Tab::Packs => self.request(Job::Packs),
+            Tab::Preferences => self.refresh_capabilities(),
             _ => (),
         }
+    }
+    fn refresh_capabilities(&mut self) {
+        let context = crate::capability::Context {
+            display: crate::capability::display_backend(),
+            recording: self.cfg.history,
+            journal: self.journal.len(),
+            #[cfg(feature = "audio")]
+            audio: self.audio.error(),
+            #[cfg(not(feature = "audio"))]
+            audio: None,
+            notifications: None,
+        };
+        self.caps = crate::capability::inspect(&self.sample, &context);
     }
     fn ms(&self) -> u64 {
         self.boot.elapsed().as_millis() as u64
@@ -1752,7 +1768,9 @@ impl Stage {
                 Mode::Processes => Mode::Services,
                 Mode::Services => Mode::Apps,
             }),
-            'v' if self.tab == Tab::Tree || self.selected.is_some() => self.toggle_watch(false),
+            'v' if !self.historical() && (self.tab == Tab::Tree || self.selected.is_some()) => {
+                self.toggle_watch(false)
+            }
             'y' if self.tab == Tab::Tree || self.selected.is_some() => self.toggle_watch(true),
             '?' => self.open(Tab::Help),
             'i' if self.selected.is_some() => self.advanced = !self.advanced,

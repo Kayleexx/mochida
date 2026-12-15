@@ -166,8 +166,9 @@ impl Config {
         if path.try_exists()? && !path.symlink_metadata()?.is_file() {
             return Err("configuration must be a regular file".into());
         }
+        let _guard = lock(path)?;
         if Self::load(path)?.session.revision != self.session.revision {
-            return Err("config changed on disk; reopen before saving".into());
+            return Err("preferences changed on disk; reopen before saving".into());
         }
         let mut saved = self.clone();
         if let Some(v) = self.session.history {
@@ -184,7 +185,12 @@ impl Config {
         if text.len() > 65536 {
             return Err("config exceeds 64 KiB".into());
         }
-        let tmp = parent.join(format!(".preferences-{}", std::process::id()));
+        let tmp = parent.join(format!(
+            ".preferences-{}.{}",
+            std::process::id(),
+            self.session.revision.unwrap_or(0)
+        ));
+        let _ = fs::remove_file(&tmp);
         let mut f = fs::OpenOptions::new()
             .create_new(true)
             .write(true)
@@ -239,6 +245,27 @@ pub fn xdg(var: &str, fallback: &str) -> Result<PathBuf> {
         .ok_or("set HOME or absolute XDG directories")?;
     Ok(base.join("mochida"))
 }
+fn lock(path: &Path) -> io::Result<fs::File> {
+    let f = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(path.with_extension("toml.lock"))?;
+    for _ in 0..200 {
+        match rustix::fs::flock(&f, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
+            Ok(()) => return Ok(f),
+            Err(rustix::io::Errno::WOULDBLOCK) => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            Err(e) => return Err(io::Error::from(e)),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "another instance is saving preferences",
+    ))
+}
 pub fn private(path: &Path) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
@@ -282,6 +309,42 @@ mod tests {
         fs::write(&p, "version=42")?;
         assert!(Config::default().save(&p).is_err());
         assert_eq!(fs::read_to_string(&p)?, "version=42");
+        Ok(())
+    }
+    #[test]
+    fn concurrent_saves_serialize_and_never_overwrite_newer_preferences() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("prefs/config.toml");
+        Config::default().save(&path)?;
+        let base = Config::load(&path)?;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
+        let wins = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut threads = Vec::new();
+        for i in 0..8u8 {
+            let mut c = base.clone();
+            c.ambient = i * 10;
+            let (path, barrier, wins) = (path.clone(), barrier.clone(), wins.clone());
+            threads.push(std::thread::spawn(move || {
+                barrier.wait();
+                if c.save(&path).is_ok()
+                    && let Ok(mut w) = wins.lock()
+                {
+                    w.push(i)
+                }
+            }));
+        }
+        for t in threads {
+            t.join().map_err(|_| "worker panicked")?;
+        }
+        let wins = wins.lock().map(|w| w.clone()).map_err(|_| "poisoned")?;
+        assert_eq!(
+            wins.len(),
+            1,
+            "exactly one writer may replace preferences: {wins:?}"
+        );
+        assert_eq!(Config::load(&path)?.ambient, wins[0] * 10);
+        assert!(d.path().join("prefs/config.toml.lock").exists());
+        assert_eq!(fs::read_dir(d.path().join("prefs"))?.count(), 2);
         Ok(())
     }
     #[test]

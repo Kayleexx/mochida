@@ -169,6 +169,14 @@ file length; it excludes user exports. Compressed records use checksummed gzip
 members. A missing key, malformed payload, disk-full condition or lock failure
 returns an error to the caller rather than a plausible but fake observation.
 
+The page cache is bounded to 1 MiB (`PRAGMA cache_size=-1024`) instead of
+SQLite's 8 MiB default, and the JSON, gzip and decode buffers are reused across
+commits. With an unbounded cache a recording session grew resident memory by
+about 5 MiB over fifteen minutes as the cache filled; with the bound the
+resident set plateaus after warmup. Reads and writes are small enough that the
+smaller cache costs nothing measurable, and no observation is dropped to keep
+memory low.
+
 ## Privacy, export and recovery
 
 The database is `$XDG_DATA_HOME/mochida/history.sqlite3`, normally

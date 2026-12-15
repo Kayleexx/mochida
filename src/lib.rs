@@ -6,6 +6,7 @@ mod art;
 #[cfg(all(feature = "gui", feature = "audio"))]
 mod audio;
 pub mod bench;
+pub mod capability;
 pub mod config;
 pub mod diagnostics;
 mod gpu;

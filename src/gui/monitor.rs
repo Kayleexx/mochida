@@ -431,8 +431,27 @@ impl Stage {
                     1,
                     w,
                 );
-                top += 15;
-                self.preferences()
+                b.label(
+                    l,
+                    top + 11,
+                    "Capabilities show detected state; unverified needs a real device.",
+                    MOSS,
+                    1,
+                    w,
+                );
+                top += 30;
+                let mut rows = self.preferences();
+                rows.push(String::new());
+                rows.push("Capabilities".into());
+                for cap in &self.caps {
+                    rows.push(format!(
+                        "{}  /  {}  /  {}",
+                        cap.name,
+                        cap.state.label(),
+                        cap.detail
+                    ))
+                }
+                rows
             }
             _ => {
                 for line in [

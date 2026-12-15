@@ -44,6 +44,8 @@ pub struct Store {
     zone: Option<TimeZone>,
     recent: Recent,
     previous: Option<(i64, u64, Option<Instant>)>,
+    scratch: Vec<u8>,
+    json: Vec<u8>,
 }
 
 fn clocks_agree(previous: Option<Instant>, current: Option<Instant>, delta: u64) -> bool {
@@ -75,8 +77,8 @@ fn replay_break(flags: i64, adjacent: bool) -> bool {
     }
 }
 
-fn replay(payload: &[u8], flags: i64, adjacent: bool) -> Result<Sample> {
-    let mut frame = decode(payload)?;
+fn replay(frame: Sample, flags: i64, adjacent: bool) -> Sample {
+    let mut frame = frame;
     if flags & !SIGNIFICANT == ORDINAL_ONLY && adjacent {
         frame.clock_break = true;
     } else if replay_break(flags, adjacent) && !frame.has_gap() {
@@ -86,7 +88,7 @@ fn replay(payload: &[u8], flags: i64, adjacent: bool) -> Result<Sample> {
             Evidence::Discontinuity,
         ));
     }
-    Ok(frame)
+    frame
 }
 
 #[derive(Default)]
@@ -116,7 +118,8 @@ impl Recent {
 
 fn initialize(db: &mut Connection) -> Result<()> {
     db.execute_batch(
-        "PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;",
+        "PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY; PRAGMA secure_delete=ON;
+         PRAGMA cache_size=-1024;",
     )?;
     let check: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     if check != "ok" {
@@ -251,6 +254,9 @@ fn displayable(c: char) -> bool {
 }
 
 fn clean(text: &mut String, chars: usize) {
+    if text.len() <= chars && !text.contains(['/', '~', '=']) && text.chars().all(displayable) {
+        return;
+    }
     text.retain(displayable);
     if let Some((end, _)) = text.char_indices().nth(chars) {
         text.truncate(end);
@@ -264,10 +270,10 @@ fn clean(text: &mut String, chars: usize) {
 }
 
 fn clean_label(text: &mut String) {
-    if text.contains(['/', '\\']) {
-        *text = "[redacted]".into();
-    } else {
+    if !text.contains(['/', '\\']) {
         clean(text, 128);
+    } else {
+        *text = "[redacted]".into();
     }
 }
 
@@ -319,30 +325,34 @@ fn sanitize(sample: &mut Sample) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn encode(sample: &Sample) -> Result<Vec<u8>> {
-    let bytes = serde_json::to_vec(sample)?;
+    encode_into(&mut Vec::new(), sample)
+}
+
+fn encode_into(bytes: &mut Vec<u8>, sample: &Sample) -> Result<Vec<u8>> {
+    bytes.clear();
+    serde_json::to_writer(&mut *bytes, sample)?;
     if bytes.len() as u64 > FRAME_LIMIT {
         return Err("history observation exceeds decoded size limit".into());
     }
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-    encoder.write_all(&bytes)?;
+    encoder.write_all(bytes)?;
     Ok(encoder.finish()?)
 }
 
 fn decode(payload: &[u8]) -> Result<Sample> {
-    Ok(decode_sized(payload)?.0)
+    Ok(decode_sized_into(&mut Vec::new(), payload)?.0)
 }
 
-fn decode_sized(payload: &[u8]) -> Result<(Sample, usize)> {
-    let mut bytes = Vec::new();
+fn decode_sized_into(bytes: &mut Vec<u8>, payload: &[u8]) -> Result<(Sample, usize)> {
+    bytes.clear();
     let mut decoder = GzDecoder::new(payload);
-    (&mut decoder)
-        .take(FRAME_LIMIT + 1)
-        .read_to_end(&mut bytes)?;
+    (&mut decoder).take(FRAME_LIMIT + 1).read_to_end(bytes)?;
     if bytes.len() as u64 > FRAME_LIMIT || !decoder.get_ref().is_empty() {
         return Err("invalid history checkpoint length".into());
     }
-    let mut sample = serde_json::from_slice(&bytes)?;
+    let mut sample = serde_json::from_slice(bytes)?;
     sanitize(&mut sample)?;
     Ok((sample, bytes.len()))
 }
@@ -870,6 +880,8 @@ impl Store {
             zone,
             recent: Recent::default(),
             previous: None,
+            scratch: Vec::new(),
+            json: Vec::new(),
         })
     }
 
@@ -883,7 +895,7 @@ impl Store {
                 .push(format!("Recording gap: {dropped} observations dropped"));
         }
         sanitize(&mut frame)?;
-        let payload = encode(&frame)?;
+        let payload = encode_into(&mut self.json, &frame)?;
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -997,6 +1009,10 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
 
+    fn frame(&mut self, payload: &[u8]) -> Result<Sample> {
+        Ok(decode_sized_into(&mut self.scratch, payload)?.0)
+    }
+
     pub fn load(&mut self, key: i64) -> Result<Sample> {
         let (payload, flags, adjacent): (Vec<u8>, i64, bool) = self.db.query_row(
             "SELECT payload,significant,EXISTS(SELECT 1 FROM frames WHERE id=?1-1)
@@ -1004,7 +1020,7 @@ impl Store {
             params![key, 2 * FRAME_LIMIT],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        replay(&payload, flags, adjacent)
+        Ok(replay(self.frame(&payload)?, flags, adjacent))
     }
 
     pub fn dex(&mut self) -> Result<Vec<Entry>> {
@@ -1060,6 +1076,7 @@ impl Store {
             "SELECT id,CASE WHEN length(payload)<=?1 THEN payload END,significant FROM frames ORDER BY id DESC LIMIT 300"
         )?;
         let mut rows = query.query([2 * FRAME_LIMIT])?;
+        let mut scratch = Vec::new();
         let mut report = Overview::default();
         let mut newer: Option<(i64, u64, String, bool)> = None;
         let mut latest_gap = None;
@@ -1068,7 +1085,7 @@ impl Store {
             (0, 0, 0, 0, 0, 0);
         while let Some(row) = rows.next()? {
             let key: i64 = row.get(0)?;
-            let (mut frame, size) = decode_sized(row.get_ref(1)?.as_blob()?)?;
+            let (mut frame, size) = decode_sized_into(&mut scratch, row.get_ref(1)?.as_blob()?)?;
             let flags: i64 = row.get(2)?;
             if flags & !SIGNIFICANT == 0 && frame.identity_incomplete {
                 frame.enumeration_incomplete = true;

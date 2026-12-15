@@ -6,12 +6,13 @@ use rustix::fs::{Mode, OFlags, openat, readlinkat_raw};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
+    env,
     ffi::CStr,
     fs::{self, File, ReadDir},
     hash::{DefaultHasher, Hash, Hasher},
     io::Read,
     os::unix::fs::OpenOptionsExt,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -44,6 +45,8 @@ fn family(identity: impl Hash, label: &str, evidence: &str, verified: bool) -> A
 const PROBES: usize = 16_384;
 const DESKTOP_LIMIT: usize = 512;
 
+type Pending = (Vec<PathBuf>, usize, Option<ReadDir>, Index, usize);
+
 #[derive(Default)]
 pub struct Resolver {
     cursor: usize,
@@ -52,7 +55,9 @@ pub struct Resolver {
     cache: HashMap<Id, Cached>,
     members: HashMap<u32, Member>,
     desktop: Index,
-    pending: Option<(ReadDir, Index, usize)>,
+    #[cfg(test)]
+    extra: Vec<PathBuf>,
+    pending: Option<Pending>,
     refreshed: Option<Instant>,
 }
 
@@ -87,9 +92,52 @@ struct Probe {
 struct Index {
     labels: HashMap<String, String>,
     commands: HashMap<String, Option<String>>,
+    local: HashSet<String>,
+}
+
+/// Desktop directories in bounded precedence order: the fixture root first for
+/// tests, then the system directory, then per-user and extra data directories.
+/// Only a real `/proc` root reads the session's own directories; fixtures stay
+/// hermetic.
+fn desktop_dirs(root: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(base) = root.parent() {
+        dirs.push(base.join("usr/share/applications"));
+    }
+    dirs.extend_from_slice(extra);
+    if root == Path::new("/proc") {
+        if let Some(home) = env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+        {
+            dirs.push(home.join("applications"));
+        }
+        let list = env::var_os("XDG_DATA_DIRS")
+            .and_then(|v| v.to_str().map(str::to_owned))
+            .unwrap_or_else(|| "/usr/local/share:/usr/share".into());
+        for part in list.split(':').filter(|p| !p.is_empty()).take(4) {
+            let path = Path::new(part).join("applications");
+            if !dirs.contains(&path) {
+                dirs.push(path)
+            }
+        }
+    }
+    dirs.truncate(8);
+    dirs
 }
 
 impl Resolver {
+    fn extra(&self) -> &[PathBuf] {
+        #[cfg(test)]
+        {
+            &self.extra
+        }
+        #[cfg(not(test))]
+        {
+            &[]
+        }
+    }
+
     fn publish(&mut self, index: Index) {
         if self.desktop != index {
             self.desktop = index;
@@ -106,32 +154,38 @@ impl Resolver {
                 return;
             }
             self.refreshed = Some(Instant::now());
-            let Some(entries) = root
-                .parent()
-                .and_then(|base| fs::read_dir(base.join("usr/share/applications")).ok())
-            else {
-                self.publish(Index::default());
-                return;
-            };
-            self.pending = Some((entries, Index::default(), 0));
+            let dirs = desktop_dirs(root, self.extra());
+            self.pending = Some((dirs, 0, None, Index::default(), 0));
         }
-        let Some((entries, index, count)) = self.pending.as_mut() else {
+        let Some((dirs, cursor, entries, index, count)) = self.pending.as_mut() else {
             return;
         };
         for _ in 0..16 {
-            match entries.next() {
-                Some(Ok(entry)) if *count < DESKTOP_LIMIT => {
-                    *count += 1;
-                    index.add(&entry.path());
+            if entries.is_none() {
+                let Some(dir) = dirs.get(*cursor) else {
+                    let ready = std::mem::take(index);
+                    self.pending = None;
+                    self.publish(ready);
+                    return;
+                };
+                *cursor += 1;
+                *entries = fs::read_dir(dir).ok();
+                if entries.is_none() {
                     continue;
                 }
-                Some(_) => index.commands.clear(),
-                None => (),
             }
-            let ready = std::mem::take(index);
-            self.pending = None;
-            self.publish(ready);
-            return;
+            let Some(entry) = entries.as_mut().and_then(Iterator::next) else {
+                *entries = None;
+                continue;
+            };
+            match entry {
+                Ok(entry) if *count < DESKTOP_LIMIT => {
+                    *count += 1;
+                    let local = *cursor > 1;
+                    index.add(&entry.path(), local);
+                }
+                _ => index.commands.clear(),
+            }
         }
     }
 
@@ -422,7 +476,8 @@ fn command(exec: &str) -> Option<String> {
         Some(format!("/usr/bin/{name}"))
     } else {
         (token.len() <= 256
-            && (token.starts_with("/usr/") || token.starts_with("/opt/"))
+            && token.starts_with('/')
+            && token[1..].split('/').count() >= 2
             && token[1..]
                 .split('/')
                 .all(|part| identifier(part) && !matches!(part, "." | "..")))
@@ -431,7 +486,7 @@ fn command(exec: &str) -> Option<String> {
 }
 
 impl Index {
-    fn add(&mut self, path: &Path) -> Option<()> {
+    fn add(&mut self, path: &Path, local: bool) -> Option<()> {
         let id = path.file_name()?.to_str()?.strip_suffix(".desktop")?;
         if !identifier(id) {
             return None;
@@ -471,6 +526,9 @@ impl Index {
                 .all(|c| c.is_alphanumeric() || " .-+&()_".contains(c))
         {
             return None;
+        }
+        if local {
+            self.local.insert(id.into());
         }
         self.labels.insert(id.into(), name.into());
         if let Some(exe) = exec {
@@ -517,11 +575,16 @@ impl Index {
             .and_then(|e| self.commands.get(e))
             .and_then(Option::as_deref)
         {
+            let local = self.local.contains(id);
             return Some(family(
                 ("desktop", id),
                 self.labels.get(id)?,
-                "Desktop entry + executable",
-                true,
+                if local {
+                    "User desktop entry + executable"
+                } else {
+                    "Desktop entry + executable"
+                },
+                !local,
             ));
         }
         if let Some(scope) = scope
@@ -885,6 +948,59 @@ mod tests {
             resolver.resolve(root, &mut s);
         }
         assert!(s.procs[0].app.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn user_local_desktop_entries_are_inferred_not_verified() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = &tmp.path().join("proc");
+        let system = tmp.path().join("usr/share/applications");
+        let user = tmp.path().join("home/user/.local/share/applications");
+        fs::create_dir_all(&system)?;
+        fs::create_dir_all(&user)?;
+        fs::write(
+            system.join("system-tool.desktop"),
+            "[Desktop Entry]\nType=Application\nName=System Tool\nExec=/usr/bin/system-tool\n",
+        )?;
+        fs::write(
+            user.join("user-tool.desktop"),
+            "[Desktop Entry]\nType=Application\nName=User Tool\nExec=/home/user/.local/bin/user-tool %U\n",
+        )?;
+        fs::write(
+            user.join("appimage.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Local Game\nExec=/home/user/Applications/game.AppImage\n",
+        )?;
+        let mut s = Sample::default();
+        for (i, exe) in [
+            "/usr/bin/system-tool",
+            "/home/user/.local/bin/user-tool",
+            "/home/user/Applications/game.AppImage",
+        ]
+        .iter()
+        .enumerate()
+        {
+            s.procs
+                .push(process(root, i as u32 + 5, 1, exe, "/user.slice/x.scope")?);
+        }
+        let mut resolver = Resolver {
+            extra: vec![user],
+            ..Resolver::default()
+        };
+        for _ in 0..3 {
+            resolver.resolve(root, &mut s);
+        }
+        let system_app = app(&s.procs[0])?;
+        assert_eq!(system_app.label, "System Tool");
+        assert!(system_app.verified);
+        let user_app = app(&s.procs[1])?;
+        assert_eq!(user_app.label, "User Tool");
+        assert!(
+            !user_app.verified,
+            "user metadata is evidence, not provenance"
+        );
+        assert_eq!(user_app.evidence, "User desktop entry + executable");
+        assert!(!app(&s.procs[2])?.verified);
         Ok(())
     }
 

@@ -149,9 +149,30 @@ python3 scripts/licenses.py
 cargo tree -d
 cargo tree -e features
 bash scripts/package.sh
+bash scripts/install.sh --destdir /tmp/stage --no-build
+bash scripts/install.sh --destdir /tmp/stage --uninstall
+python3 scripts/accuracy.py
+python3 scripts/scope.py
 xvfb-run -a -s '-screen 0 1440x900x24' python3 scripts/gui.py /tmp/shots
 xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/wayland.py /tmp/shots
 ```
+
+`scripts/qualify.py` is the machine-local hardware pass: it compares mochida
+against independent kernel interfaces (`/proc`, `sysfs`, `/proc/pressure`,
+`diskstats`, `smaps_rollup`) and against optional reference tools when they are
+installed, then writes a sanitised `qualification.json`/`qualification.md`.
+Groups with no local capability report `skipped`, never a pass. It requires no
+root and changes nothing on the host; `--notify` sends exactly one test
+notification and `--gpu-workload` runs one bounded child.
+
+`scripts/soak.py` is the bounded long-run pass with fixed ladders
+(`smoke` 15 min, `stability` 1 h, `long` 6 h, `release` 24 h). It records RSS,
+PSS, CPU, threads, frames, recorded breaks, database and WAL size and process
+population every five seconds into `soak.csv`, then writes `summary.md`. It
+churns only its own sleepers, navigates replay and pockets through keys, and
+inserts synthetic ordinal-only frames into its own isolated archive to prove
+conservative replay. It fails when resident memory grows after warmup, when the
+process exits early or when shutdown hangs.
 
 GUI tests send keys and clicks; **use an isolated display**. They exercise real processes in temporary XDG directories and capture real screens. They check shutdown and, on Wayland, protocol commits, not pixel-perfect golden images. Inspect captures manually. Don't publish unreviewed screenshots.
 

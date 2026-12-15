@@ -268,6 +268,7 @@ fn past_profile_uses_its_own_observation_and_cannot_watch() -> Result<()> {
     assert_eq!(ui.selected, Some(old.procs[2].id));
     ui.key('v');
     assert!(ui.cfg.watch.lifetimes.is_empty());
+    assert_eq!(ui.speed, 2, "replay speed stays reachable while inspecting");
     ui.live();
     assert_eq!(ui.sample.procs.len(), 2);
     Ok(())

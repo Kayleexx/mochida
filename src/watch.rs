@@ -528,6 +528,41 @@ mod tests {
     }
 
     #[test]
+    fn cpu_hysteresis_band_documents_when_a_condition_can_repeat() {
+        let mut engine = Engine::default();
+        let rules = Rules {
+            cpu_percent: 90,
+            samples: 3,
+            cooldown_secs: 10,
+            ..family()
+        };
+        let mut fired = Vec::new();
+        for time in 1..=40u64 {
+            let mut s = sample(time);
+            let cpu = match time {
+                1..=4 => 95.,
+                // Inside the 80% band: the streak resets but the condition stays armed.
+                5..=9 => 85.,
+                10..=20 => 95.,
+                // Below 80% of the threshold re-arms it.
+                21 => 60.,
+                22..=40 => 95.,
+                _ => 0.,
+            };
+            s.procs[0].cpu = Some(cpu);
+            s.procs[1].cpu = Some(0.);
+            if !engine.evaluate(&s, &rules).is_empty() {
+                fired.push(time)
+            }
+        }
+        assert_eq!(
+            fired,
+            vec![3, 24],
+            "an alert inside the 80% band stays quiet; clearing it re-arms"
+        );
+    }
+
+    #[test]
     fn partial_families_can_prove_high_subtotals_but_not_growth_or_recovery() {
         let mut engine = Engine::default();
         let rules = Rules {
