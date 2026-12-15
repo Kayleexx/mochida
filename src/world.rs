@@ -486,7 +486,7 @@ impl World {
         }
         let elapsed = self.last.as_ref().map_or(0, |last| ms - last.2);
         let mut occupied = HashSet::with_capacity(LIVE);
-        let mut taken = HashSet::with_capacity(LIVE);
+        let mut taken: HashSet<u64> = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
         let previous: [usize; 8] = std::array::from_fn(|k| {
             self.live
@@ -508,59 +508,87 @@ impl World {
             {
                 ps.swap(0, at);
             }
-            let home = habitat(&s.procs[ps[0]]);
-            let family = app_key(&s.procs[ps[0]]);
-            let free = |r: &&Resident| !taken.contains(&r.body);
-            let old = self
-                .live
-                .iter()
-                .filter(free)
-                .find(|r| {
-                    r.actor.kind == kind
-                        && r.actor.id == s.procs[ps[0]].id
-                        && (r.actor.y > 430) == (home == MOLE)
-                })
-                .or_else(|| {
-                    let key = family?;
-                    self.live.iter().filter(free).find(|r| {
-                        r.actor.kind == kind
-                            && r.family.as_deref() == Some(key)
-                            && (r.actor.y > 430) == (home == MOLE)
-                    })
-                })
-                // A crowd of unresolved processes has no family to follow, so
-                // it follows the members it shares with the body already drawn:
-                // the face can change without the creature moving.
-                .or_else(|| {
-                    let mut best: Option<(&Resident, usize)> = None;
-                    for r in self.live.iter().filter(free) {
-                        if r.actor.kind != kind || (r.actor.y > 430) != (home == MOLE) {
-                            continue;
-                        }
-                        if r.actor.members.len() > 512 || ps.len() > 512 {
-                            continue;
-                        }
-                        let shared = ps
-                            .iter()
-                            .filter(|i| {
-                                let id = s.procs[**i].id;
-                                r.actor.members.contains(&id)
-                            })
-                            .count();
-                        if shared * 2 <= r.actor.members.len().max(ps.len()) {
-                            continue;
-                        }
-                        if best.is_none_or(|(_, seen)| shared > seen) {
-                            best = Some((r, shared));
-                        }
-                    }
-                    best.map(|(r, _)| r)
-                });
+            batches.push((kind, habitat(&s.procs[ps[0]]), ps));
+        }
+        // Bodies are matched in strict order of confidence: the process that
+        // already owns a body first, then its application family, and only then
+        // a crowd that shares members. Later groups can never take a body that
+        // an earlier group owns by identity.
+        let band = |r: &Resident, home: u8| (r.actor.y > 430) == (home == MOLE);
+        let mut matched: Vec<Option<usize>> = vec![None; batches.len()];
+        let mut taken: HashSet<u64> = HashSet::with_capacity(LIVE);
+        for (bi, (kind, home, ps)) in batches.iter().enumerate() {
+            let face = s.procs[ps[0]].id;
+            if let Some(at) = (0..self.live.len()).find(|&i| {
+                let r = &self.live[i];
+                !taken.contains(&r.body)
+                    && r.actor.kind == *kind
+                    && r.actor.id == face
+                    && band(r, *home)
+            }) {
+                matched[bi] = Some(at);
+                taken.insert(self.live[at].body);
+            }
+        }
+        for (bi, (kind, home, ps)) in batches.iter().enumerate() {
+            if matched[bi].is_some() {
+                continue;
+            }
+            let Some(key) = app_key(&s.procs[ps[0]]) else {
+                continue;
+            };
+            if let Some(at) = (0..self.live.len()).find(|&i| {
+                let r = &self.live[i];
+                !taken.contains(&r.body)
+                    && r.actor.kind == *kind
+                    && r.family.as_deref() == Some(key)
+                    && band(r, *home)
+            }) {
+                matched[bi] = Some(at);
+                taken.insert(self.live[at].body);
+            }
+        }
+        // A crowd of unresolved processes has no family to follow, so it follows
+        // the members it shares with a body already drawn: the face can change
+        // without the creature moving.
+        for (bi, (kind, home, ps)) in batches.iter().enumerate() {
+            if matched[bi].is_some() || ps.len() > 512 {
+                continue;
+            }
+            let mut best: Option<(usize, usize)> = None;
+            for (i, r) in self.live.iter().enumerate() {
+                if taken.contains(&r.body)
+                    || r.actor.kind != *kind
+                    || !band(r, *home)
+                    || r.actor.members.len() > 512
+                {
+                    continue;
+                }
+                let shared = ps
+                    .iter()
+                    .filter(|j| r.actor.members.contains(&s.procs[**j].id))
+                    .count();
+                if shared * 2 <= r.actor.members.len().max(ps.len()) {
+                    continue;
+                }
+                if best.is_none_or(|(_, seen)| shared > seen) {
+                    best = Some((i, shared));
+                }
+            }
+            if let Some((i, _)) = best {
+                matched[bi] = Some(i);
+                taken.insert(self.live[i].body);
+            }
+        }
+        let batches: Vec<_> = batches
+            .into_iter()
+            .zip(matched)
+            .map(|((kind, home, ps), at)| (kind, home, ps, at.map(|i| &self.live[i])))
+            .collect();
+        for (_, _, _, old) in &batches {
             if let Some(r) = old {
                 occupied.insert((r.actor.x, r.actor.y));
-                taken.insert(r.body);
             }
-            batches.push((kind, home, ps, old));
         }
         let mut carried = HashSet::with_capacity(LIVE);
         let mut positions = vec![(Id::default(), 0); s.procs.len()];

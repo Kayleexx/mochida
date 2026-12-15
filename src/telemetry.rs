@@ -1021,7 +1021,9 @@ impl Collector {
             .filter(|_| !self.failed && !changed_boot);
         let due = self.gpu.begin(clock.now, elapsed.is_none());
         self.scans = self.scans.wrapping_add(1);
-        self.gpu.plan(ids_len);
+        if due {
+            self.gpu.plan(ids_len);
+        }
         let scan = Scan::read(
             &self.root,
             ids,
