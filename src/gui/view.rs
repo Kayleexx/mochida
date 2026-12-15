@@ -640,7 +640,6 @@ impl Stage {
         self.landmarks(b, (mx - ox * z, my - oy * z), z);
         let walk = std::time::Instant::now();
         let actors = self.world.display(ms, fixed);
-        crate::world::trace_frame(ms, &actors);
         self.part(2, walk);
         self.visible = 0;
         let mut tip = None;
@@ -731,20 +730,11 @@ impl Stage {
                 b.fill(x - 2, t - 8, 5, 1, GOLD)
             }
             if a.count > 1 {
-                // A crowd badge stays on the field: near the right edge it sits
-                // to the left of the creature instead of running out of the
-                // window, and it never climbs under the top bar.
                 let s = format!("x{}", a.count);
                 let w = s.len() as i32 * 6 + 6;
-                let bx = if x + 4 + w <= b.w - 4 {
-                    x + 4
-                } else {
-                    (x - 4 - w).max(4)
-                };
-                let by = (t - 3).clamp(30, b.h - 46);
-                b.fill(bx, by, w, 12, INK);
-                b.text(bx + 3, by + 2, &s, GOLD);
-                self.hit(bx, by, w, 12, Action::Group(a.id));
+                b.fill(x + 4, t - 3, w, 12, INK);
+                b.text(x + 7, t - 1, &s, GOLD);
+                self.hit(x + 4, t - 3, w, 12, Action::Group(a.id));
             } else if a.io {
                 b.fill(l, t + size / 2, 6, 6, SHADE);
                 b.fill(l + 1, t + size / 2, 4, 4, GOLD)

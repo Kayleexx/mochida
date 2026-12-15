@@ -7,40 +7,12 @@ const SPIRITS: usize = 32;
 const MOLE: u8 = 5;
 const MASCOT: u8 = 7;
 const FAREWELL: u8 = 8;
+const ARRIVAL_MS: u64 = 650;
 const FAREWELL_MS: u64 = 1500;
-/// Ghosts are drawn but are not bodies, so they carry their own id space.
-const GHOST: u64 = 1 << 62;
-/// How long a body takes to walk in from the edge of the village.
-const ENTER_MS: u64 = 1_700;
-/// How long a body takes to walk out once it has lost its place.
-const LEAVE_MS: u64 = 1_500;
-
-/// Where a body is in its own life. A body is never created in the middle of
-/// the meadow and never removed between two frames: it walks in, it lives, and
-/// it walks out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Life {
-    Arriving,
-    Active,
-    Departing,
-}
-
-impl Life {
-    pub fn index(self) -> u8 {
-        match self {
-            Self::Arriving => 0,
-            Self::Active => 1,
-            Self::Departing => 2,
-        }
-    }
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Actor {
     pub id: Id,
-    /// The body this actor is, stable for as long as the creature exists, so a
-    /// trace can follow one creature even when the process behind it changes.
-    pub body: u64,
     pub kind: u8,
     pub x: i32,
     pub y: i32,
@@ -55,11 +27,9 @@ pub struct Actor {
     pub count: usize,
     pub io: bool,
     pub gpu: bool,
-    pub life: Life,
     pub members: Vec<Id>,
 }
 
-#[derive(Clone)]
 struct Resident {
     /// A body's own identity, kept across every change of the process or face
     /// that stands behind it. It is what a reader is watching.
@@ -73,7 +43,7 @@ struct Resident {
     cpu: f32,
     phase: f32,
     leader: Option<(u64, i32)>,
-    life: Life,
+    arrival: Option<(u64, i32, i32)>,
     mind: Mind,
     home: (i32, i32),
     personality: Personality,
@@ -86,8 +56,6 @@ pub struct World {
     positions: Vec<(Id, usize)>,
     /// Counter for bodies, so each one has an identity of its own.
     bodies: u64,
-    /// Counter for farewell ghosts, which are drawn but are not bodies.
-    ghosts: u64,
     /// Bodies reused from the last update, so a face change is not a new body.
     carried: HashSet<Id>,
     spirits: VecDeque<(u64, Actor)>,
@@ -310,78 +278,35 @@ const MOLE_MEADOW: &[(i32, i32)] = &[
     (771, 504),
 ];
 
-/// The candidates a kind may stand on, before jitter.
-fn candidates(kind: u8) -> Vec<(i32, i32)> {
-    if kind == MOLE {
-        return (0..2)
-            .flat_map(|row| (0..18).map(move |col| (194 + col * 33 + row * 16, 462 + row * 42)))
-            .collect();
-    }
-    MEADOW.to_vec()
-}
-
-fn centroid(kind: u8) -> (i32, i32) {
-    match kind {
+fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
+    let (cx, cy) = match kind {
         1 => (660, 330),
         2 => (260, 300),
         3 => (590, 285),
         4 => (710, 375),
         MOLE => (480, 480),
         6 => (260, 380),
+        MASCOT if !taken.contains(&(480, 320)) => return (480, 320),
         _ => (440, 330),
-    }
-}
-
-/// A spot off the lattice the meadow is anchored on: the anchors keep every
-/// resident on walkable ground, the jitter keeps them out of rows, and the
-/// choice prefers room around the body so two creatures do not stand in one
-/// place.
-/// Keep a cosmetic destination inside the walkable part of the meadow, or the
-/// underground band for moles, so a jittered target can never land in a house,
-/// in the river or outside the village.
-fn walkable(x: i32, y: i32, underground: bool) -> (i32, i32) {
-    if underground {
-        (x.clamp(192, 775), y.clamp(455, 510))
-    } else {
-        (x.clamp(192, 775), y.clamp(266, 407))
-    }
-}
-
-fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
-    let (cx, cy) = centroid(kind);
-    if kind == MASCOT && !taken.contains(&(480, 320)) {
-        return (480, 320);
-    }
-    // Room is measured as the gap in both axes, the same distance a reader sees
-    // between two creatures, so a jitter can never put two of them in a pile.
-    let room = |p: (i32, i32)| {
-        taken
-            .iter()
-            .map(|t| (t.0 - p.0).abs().max((t.1 - p.1).abs()))
-            .min()
-            .unwrap_or(120)
-            .min(120)
     };
-    let mut best: Option<((i32, i32), i64)> = None;
-    for (n, node) in candidates(kind).into_iter().enumerate() {
-        let jitter = behaviour::mix(seed ^ (n as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let point = (
-            node.0 + (jitter % 25) as i32 - 12,
-            node.1 + ((jitter >> 21) % 17) as i32 - 8,
-        );
-        let point = walkable(point.0, point.1, kind == MOLE);
-        let gap = room(point);
-        // A jittered spot that crowds a neighbour is no better than the anchor
-        // it came from, so it is weighed down until nothing better is left.
-        let point = if gap >= 31 { point } else { node };
-        let gap = room(point);
-        let near = (point.0 - cx).abs() + (point.1 - cy).abs();
-        let score = i64::from(gap) * 1_000 - i64::from(near);
-        if best.is_none_or(|(_, seen)| score > seen) {
-            best = Some((point, score));
-        }
+    let target = (
+        cx + (seed % 301) as i32 - 150,
+        cy + ((seed >> 16) % 171) as i32 - 85,
+    );
+    let distance = |&(x, y): &(i32, i32)| (x - target.0).pow(2) + (y - target.1).pow(2);
+    if kind == MOLE {
+        return (0..2)
+            .flat_map(|row| (0..18).map(move |col| (194 + col * 33 + row * 16, 462 + row * 42)))
+            .filter(|p| !taken.contains(p))
+            .min_by_key(distance)
+            .unwrap_or((cx, cy));
     }
-    best.map_or((cx, cy), |(point, _)| point)
+    MEADOW
+        .iter()
+        .copied()
+        .filter(|p| !taken.contains(p))
+        .min_by_key(distance)
+        .unwrap_or((cx, cy))
 }
 
 impl Resident {
@@ -416,7 +341,6 @@ impl Resident {
         }
         let actor = Actor {
             id,
-            body: 0,
             kind,
             x,
             y,
@@ -429,7 +353,6 @@ impl Resident {
             gpu,
             mood: 0,
             routine: 0,
-            life: Life::Active,
             members,
         };
         Self {
@@ -444,14 +367,14 @@ impl Resident {
             cpu,
             phase: (seed % 1000) as f32 / 1000.0,
             leader: None,
-            life: Life::Active,
+            arrival: None,
             mind: Mind::settled(seed, (x, y), 0),
             home: (x, y),
             personality: Personality::of(seed),
         }
     }
 
-    fn continue_from(&mut self, prev: &Self, elapsed: u64, _ms: u64) {
+    fn continue_from(&mut self, prev: &Self, elapsed: u64, ms: u64) {
         let blend = elapsed as f32 / (elapsed as f32 + 700.0);
         self.cpu = prev.cpu + (self.cpu - prev.cpu) * blend;
         self.actor.size = self
@@ -459,73 +382,23 @@ impl Resident {
             .size
             .clamp(prev.actor.size - 1, prev.actor.size + 1);
         self.phase = prev.phase_at(elapsed);
-    }
-
-    /// Where a body enters and leaves the village: the point just off the
-    /// meadow on the side it belongs to, at its own walking lane.
-    fn edge(&self, from: (i32, i32)) -> (i32, i32) {
-        let jitter = (behaviour::mix(self.body.wrapping_add(self.actor.seed)) >> 11) % 90;
-        let left = from.0 < 480;
-        if from.1 > 440 {
-            // Moles come up from beyond the last row they may stand on.
-            let y = (from.1 + jitter as i32 - 45).clamp(455, 510);
-            (if left { 196 } else { 770 }, y)
-        } else {
-            let y = (from.1 + jitter as i32 - 45).clamp(266, 407);
-            (if left { 192 } else { 774 }, y)
-        }
-    }
-
-    /// A body that has just come into being walks in from the edge of the
-    /// village instead of appearing in the middle of the meadow.
-    fn begin_arrival(&mut self, ms: u64) {
-        let from = self.edge(self.home);
-        self.life = Life::Arriving;
-        self.actor.x = from.0;
-        self.actor.y = from.1;
-        self.mind = Mind::settled(self.actor.seed, from, ms);
-        self.mind.target = Some(self.home);
-        self.mind.start = ms;
-        self.mind.until = ms.saturating_add(ENTER_MS);
-        self.mind.next = u64::MAX;
-    }
-
-    /// A body that has lost its place walks out of the village before it is
-    /// gone. It keeps its face, its members and the position it was drawn at.
-    fn begin_departure(&mut self, ms: u64) {
-        let from = self.mind.position(ms, self.home);
-        self.life = Life::Departing;
-        self.actor.x = from.0;
-        self.actor.y = from.1;
-        self.mind = Mind::settled(self.actor.seed, from, ms);
-        self.mind.target = Some(self.edge(from));
-        self.mind.start = ms;
-        self.mind.until = ms.saturating_add(LEAVE_MS);
-        self.mind.next = u64::MAX;
+        self.arrival = prev.arrival.filter(|(at, _, _)| ms - at < ARRIVAL_MS);
     }
 
     /// Cosmetic state survives a telemetry update. A process update is not a
     /// reason to teleport a resident or restart its routine.
-    /// Movement state survives a telemetry update. A body that is matched to
-    /// the one drawn last frame keeps its position, its walk, its phase and its
-    /// reaction, whatever process now stands behind it: a sample is not a
-    /// reason to teleport a resident or restart its routine.
     fn carry(&mut self, prev: &Self) {
-        self.mind = prev.mind;
-        self.home = prev.home;
-        self.personality = prev.personality;
-        self.life = prev.life;
-        self.actor.mood = prev.actor.mood;
-        self.actor.routine = prev.actor.routine;
-    }
-
-    /// Where the body is in its life at this instant. A walk-in ends when its
-    /// walk ends, whether or not a fresh sample has arrived since.
-    fn life_at(&self, ms: u64) -> Life {
-        if self.life == Life::Arriving && ms >= self.mind.until {
-            Life::Active
-        } else {
-            self.life
+        let same_body = prev.actor.id == self.actor.id && prev.actor.kind == self.actor.kind;
+        // A family keeps its body when its oldest member exits: the new face is
+        // a different process, but the resident a reader is watching has not
+        // moved, woken up or changed character.
+        let same_family = prev.actor.kind == self.actor.kind
+            && prev.family.is_some()
+            && prev.family == self.family;
+        if same_body || same_family {
+            self.mind = prev.mind;
+            self.home = prev.home;
+            self.personality = prev.personality;
         }
     }
 
@@ -563,8 +436,6 @@ impl Resident {
             },
             ..self.actor
         };
-        a.life = self.life_at(ms);
-        a.body = self.body;
         if reduced {
             return a;
         }
@@ -590,6 +461,13 @@ impl Resident {
             }
             _ => a.y += (wave * 0.6).round() as i32,
         }
+        if let Some((born, x, y)) = self.arrival {
+            let t = ms.saturating_sub(born).min(ARRIVAL_MS) as f32 / ARRIVAL_MS as f32;
+            let remaining = 1.0 - t * t * (3.0 - 2.0 * t);
+            a.x += ((x - a.x) as f32 * remaining).round() as i32;
+            a.y += ((y - a.y) as f32 * remaining - 36.0 * t * (1.0 - t)).round() as i32;
+            a.size -= ((a.size - 20) as f32 * remaining).round() as i32;
+        }
         a
     }
 }
@@ -606,17 +484,13 @@ impl World {
         {
             *self = Self::default();
         }
-        // A body that has finished walking out is gone; until then it is still
-        // part of the village and still holds its place in the population.
-        self.live
-            .retain(|r| r.life != Life::Departing || ms < r.mind.until);
         let elapsed = self.last.as_ref().map_or(0, |last| ms - last.2);
         let mut occupied = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
         let previous: [usize; 8] = std::array::from_fn(|k| {
             self.live
                 .iter()
-                .filter(|r| r.life != Life::Departing && usize::from(r.actor.kind) == k)
+                .filter(|r| usize::from(r.actor.kind) == k)
                 .count()
         });
         for (kind, mut ps) in groups(s, &previous) {
@@ -639,19 +513,23 @@ impl World {
         // already owns a body first, then its application family, and only then
         // a crowd that shares members. Later groups can never take a body that
         // an earlier group owns by identity.
+        let band = |r: &Resident, home: u8| (r.actor.y > 430) == (home == MOLE);
         let mut matched: Vec<Option<usize>> = vec![None; batches.len()];
         let mut taken: HashSet<u64> = HashSet::with_capacity(LIVE);
-        for (bi, (_, _, ps)) in batches.iter().enumerate() {
+        for (bi, (kind, home, ps)) in batches.iter().enumerate() {
             let face = s.procs[ps[0]].id;
             if let Some(at) = (0..self.live.len()).find(|&i| {
                 let r = &self.live[i];
-                !taken.contains(&r.body) && r.life != Life::Departing && r.actor.id == face
+                !taken.contains(&r.body)
+                    && r.actor.kind == *kind
+                    && r.actor.id == face
+                    && band(r, *home)
             }) {
                 matched[bi] = Some(at);
                 taken.insert(self.live[at].body);
             }
         }
-        for (bi, (_, _, ps)) in batches.iter().enumerate() {
+        for (bi, (kind, home, ps)) in batches.iter().enumerate() {
             if matched[bi].is_some() {
                 continue;
             }
@@ -661,8 +539,9 @@ impl World {
             if let Some(at) = (0..self.live.len()).find(|&i| {
                 let r = &self.live[i];
                 !taken.contains(&r.body)
-                    && r.life != Life::Departing
+                    && r.actor.kind == *kind
                     && r.family.as_deref() == Some(key)
+                    && band(r, *home)
             }) {
                 matched[bi] = Some(at);
                 taken.insert(self.live[at].body);
@@ -671,14 +550,15 @@ impl World {
         // A crowd of unresolved processes has no family to follow, so it follows
         // the members it shares with a body already drawn: the face can change
         // without the creature moving.
-        for (bi, (_, _, ps)) in batches.iter().enumerate() {
+        for (bi, (kind, home, ps)) in batches.iter().enumerate() {
             if matched[bi].is_some() || ps.len() > 512 {
                 continue;
             }
             let mut best: Option<(usize, usize)> = None;
             for (i, r) in self.live.iter().enumerate() {
                 if taken.contains(&r.body)
-                    || r.life == Life::Departing
+                    || r.actor.kind != *kind
+                    || !band(r, *home)
                     || r.actor.members.len() > 512
                 {
                     continue;
@@ -745,24 +625,6 @@ impl World {
                 carried.insert(prev.actor.id);
                 resident.continue_from(prev, elapsed, ms);
                 resident.carry(prev);
-                if prev.actor.kind != kind || (prev.actor.y > 430) != (home == MOLE) {
-                    // The village classifies this process differently now, but
-                    // it is the same body: it keeps its identity, its face and
-                    // its mood, and only stands where its new kind lives.
-                    let target = pick_spot(home, resident.actor.seed, &occupied);
-                    occupied.insert(target);
-                    resident.actor.kind = kind;
-                    resident.actor.x = target.0;
-                    resident.actor.y = target.1;
-                    resident.home = target;
-                    resident.mind = Mind::settled(resident.actor.seed, target, ms);
-                    resident.mind.next = ms;
-                }
-            } else if self.last.is_some() {
-                // A new body walks in from the edge of the village. Only the
-                // very first sample places a village in one go, and that is the
-                // moment the window opens rather than a change while watching.
-                resident.begin_arrival(ms);
             }
             representatives.push(ps[0]);
             live.push(resident);
@@ -787,23 +649,41 @@ impl World {
             {
                 resident.leader = Some((seed(id), (px - a.x).signum()));
             }
+            if self.last.is_some() && self.position(a.id).is_none() {
+                let offset = if a.y > 490 { -6 } else { 6 };
+                let start = parent
+                    .map(|(_, p)| p)
+                    .map_or((a.x, a.y + offset), |(px, py)| {
+                        (px + if px < a.x { 24 } else { -24 }, py)
+                    });
+                resident.arrival = Some((ms, start.0, start.1));
+            }
         }
         self.behave(&mut live, ms);
         self.farewells(&positions, ms, s.degraded);
         // A body can lose its place to regrouping while every process behind it
         // is still alive. That is a change of what the village shows, not a
-        // death, so it walks out of the village and is only then forgotten --
-        // and a body that is still walking out is not retired a second time.
+        // death, so it drifts away over the same bounded farewell instead of
+        // blinking out between two frames.
         for prev in self.live.iter().filter(|_| !s.degraded) {
-            if prev.life == Life::Departing
-                || carried.contains(&prev.actor.id)
-                || live.iter().any(|r| r.body == prev.body)
-            {
+            // A body survives if the same body is still drawn, whatever process
+            // now stands behind it. Otherwise it drifts away, even when the
+            // processes it stood for simply joined another crowd.
+            if carried.contains(&prev.actor.id) || live.iter().any(|r| r.body == prev.body) {
                 continue;
             }
-            let mut leaving = prev.clone();
-            leaving.begin_departure(ms);
-            live.push(leaving);
+            if self.spirits.iter().any(|(_, a)| a.id == prev.actor.id) {
+                continue;
+            }
+            if self.spirits.len() == SPIRITS {
+                self.spirits.pop_front();
+            }
+            let mut leaving = prev.actor.clone();
+            let (x, y) = prev.mind.position(ms, prev.home);
+            leaving.x = x;
+            leaving.y = y;
+            leaving.count = 0;
+            self.spirits.push_back((ms, leaving));
         }
         self.positions = positions;
         self.live = live;
@@ -873,18 +753,6 @@ impl World {
                 .unwrap_or_else(|| resident.mind.position(ms, resident.home));
         }
         for (i, resident) in live.iter_mut().enumerate() {
-            // A body that is still walking in or out follows the path it was
-            // given; it does not take a new decision on the way.
-            if resident.life != Life::Active {
-                if resident.life == Life::Arriving && ms >= resident.mind.until {
-                    resident.life = Life::Active;
-                    resident.mind.next = resident
-                        .mind
-                        .until
-                        .saturating_add(behaviour::stagger(resident.actor.seed, ms / 1_000));
-                }
-                continue;
-            }
             if ms < resident.mind.next {
                 continue;
             }
@@ -901,29 +769,7 @@ impl World {
                 nodes,
                 &settled[..count],
             );
-            if let Some(picked) = mind.target {
-                // The anchors say where a resident may stand; the jitter keeps
-                // them off the lattice, and a spot already crowded by a
-                // neighbour is passed over so nobody walks into somebody's
-                // place and stands on them.
-                let mut target = picked;
-                for attempt in 0..4 {
-                    let salt =
-                        behaviour::mix(resident.actor.seed ^ ms.rotate_left(23) ^ (attempt as u64));
-                    let spot = walkable(
-                        picked.0 + (salt % 19) as i32 - 9,
-                        picked.1 + ((salt >> 17) % 13) as i32 - 6,
-                        underground,
-                    );
-                    target = spot;
-                    let room = settled[..count]
-                        .iter()
-                        .all(|p| (p.0 - spot.0).abs() >= 26 || (p.1 - spot.1).abs() >= 26);
-                    if room && spot != at {
-                        break;
-                    }
-                }
-                mind.target = Some(target);
+            if let Some(target) = mind.target {
                 mind.until = ms.saturating_add(behaviour::travel_ms(at, target));
             }
             // Keep an active reaction (petting, a treat) alive across a
@@ -965,12 +811,10 @@ impl World {
                     if self.spirits.len() == SPIRITS {
                         self.spirits.pop_front();
                     }
-                    self.ghosts = self.ghosts.wrapping_add(1);
                     self.spirits.push_back((
                         ms,
                         Actor {
                             id,
-                            body: GHOST | self.ghosts,
                             kind: FAREWELL,
                             x: a.x,
                             y: a.y,
@@ -983,7 +827,6 @@ impl World {
                             count: 1,
                             io: false,
                             gpu: false,
-                            life: Life::Departing,
                             members: Vec::new(),
                         },
                     ));
@@ -1084,7 +927,6 @@ impl World {
         actors.extend(
             self.live
                 .iter()
-                .filter(|r| r.life != Life::Departing || ms < r.mind.until)
                 .map(|r| r.draw(elapsed, ms, reduced, details)),
         );
         for (at, a) in &self.spirits {
@@ -1102,150 +944,8 @@ impl World {
                 actors.push(spirit);
             }
         }
-        separate(&mut actors);
         actors.sort_unstable_by_key(|a| (a.y, a.id));
         actors
-    }
-}
-
-/// Nudge drawn bodies apart so two creatures never stand in one place. The
-/// nudge is a function of where they already are, so it is stable from frame to
-/// frame: two residents that settle too close drift apart rather than jitter.
-/// It only ever moves what is drawn; no process data is touched.
-fn separate(actors: &mut [Actor]) {
-    const GAP: i32 = 20;
-    const PUSH: i32 = 6;
-    // A few passes settle a cluster of three or four bodies in one frame; the
-    // positions are recomputed from the mind every frame anyway.
-    for _ in 0..4 {
-        for i in 0..actors.len() {
-            for j in (i + 1)..actors.len() {
-                if actors[i].kind == FAREWELL || actors[j].kind == FAREWELL {
-                    continue;
-                }
-                let dy = actors[j].y - actors[i].y;
-                let dx = actors[j].x - actors[i].x;
-                if dx.abs() >= GAP || dy.abs() >= GAP {
-                    continue;
-                }
-                // A body pinned against the edge of the meadow cannot step that
-                // way, so the whole step goes to the neighbour that can move.
-                let free_x = |a: &Actor, dir: i32| {
-                    let room = walkable(a.x + dir, a.y, a.y > 430);
-                    (room.0 - a.x) * dir > 0
-                };
-                let free_y = |a: &Actor, dir: i32| {
-                    let room = walkable(a.x, a.y + dir, a.y > 430);
-                    (room.1 - a.y) * dir > 0
-                };
-                let way = |d: i32| if d == 0 { 1 } else { d.signum() };
-                // A body on its way in or out is nudged only along its lane,
-                // so a creature entering the meadow stays on the edge it came
-                // from until it has actually walked in.
-                let lanes = actors[i].life == Life::Active && actors[j].life == Life::Active;
-                let axes = if lanes && (dx.abs() >= dy.abs()) == !(dx == 0) {
-                    [0u8, 1]
-                } else {
-                    [1u8, 0]
-                };
-                for axis in axes {
-                    if axis == 0 && !lanes {
-                        continue;
-                    }
-                    let (d, a_free, b_free) = if axis == 0 {
-                        (
-                            dx,
-                            free_x(&actors[i], -way(dx)),
-                            free_x(&actors[j], way(dx)),
-                        )
-                    } else {
-                        (
-                            dy,
-                            free_y(&actors[i], -way(dy)),
-                            free_y(&actors[j], way(dy)),
-                        )
-                    };
-                    let gap = d.abs();
-                    if gap >= GAP || (!a_free && !b_free) {
-                        continue;
-                    }
-                    let need = GAP - gap;
-                    let step = need.min(PUSH * 2);
-                    let dir = way(d);
-                    match (a_free, b_free) {
-                        (true, true) => {
-                            let half = (step / 2).min(PUSH);
-                            if axis == 0 {
-                                actors[i].x -= dir * half;
-                                actors[j].x += dir * half;
-                            } else {
-                                actors[i].y -= dir * half;
-                                actors[j].y += dir * half;
-                            }
-                        }
-                        (true, false) => {
-                            if axis == 0 {
-                                actors[i].x -= dir * step;
-                            } else {
-                                actors[i].y -= dir * step;
-                            }
-                        }
-                        _ => {
-                            if axis == 0 {
-                                actors[j].x += dir * step;
-                            } else {
-                                actors[j].y += dir * step;
-                            }
-                        }
-                    }
-                    break;
-                }
-            }
-            if actors[i].life == Life::Active {
-                let (x, y) = walkable(actors[i].x, actors[i].y, actors[i].y > 430);
-                actors[i].x = x;
-                actors[i].y = y;
-            }
-        }
-    }
-}
-
-/// One JSON line per rendered frame when MOCHIDA_FRAME_TRACE names a file:
-/// the body, its face, its position, its sprite frame and where it is in its
-/// life. Diagnostics only; nothing in the village reads it.
-pub fn trace_frame(ms: u64, actors: &[Actor]) {
-    let Some(path) = std::env::var_os("MOCHIDA_FRAME_TRACE") else {
-        return;
-    };
-    use std::fmt::Write as _;
-    use std::io::Write as _;
-    let mut line = format!("{{\"ms\":{ms},\"n\":{},\"a\":[", actors.len());
-    for (i, a) in actors.iter().enumerate() {
-        if i > 0 {
-            line.push(',');
-        }
-        let _ = write!(
-            line,
-            "{{\"body\":{},\"pid\":{},\"start\":{},\"kind\":{},\"count\":{},\"life\":{},\"x\":{},\"y\":{},\"size\":{},\"frame\":{}}}",
-            a.body,
-            a.id.pid,
-            a.id.start,
-            a.kind,
-            a.count,
-            a.life.index(),
-            a.x,
-            a.y,
-            a.size,
-            a.frame
-        );
-    }
-    line.push_str("]}\n");
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-    {
-        let _ = file.write_all(line.as_bytes());
     }
 }
 
@@ -1894,8 +1594,7 @@ mod tests {
     }
 
     #[test]
-    fn nearby_children_follow_only_fresh_links_and_spirits_dissolve()
-    -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn nearby_children_follow_only_fresh_links_and_spirits_dissolve() {
         let mut s = chain(12);
         for p in &mut s.procs {
             p.kind = 0;
@@ -1910,36 +1609,13 @@ mod tests {
         assert!(world.live.iter().all(|r| r.leader.is_none()));
         world.update(&chain(0), 500);
         let early = world.display(500, false);
-        // A village that loses its population walks out: every body is still
-        // drawn, still itself, and heading for the edge of the meadow.
-        let mid = world.display(500 + LEAVE_MS / 2, false);
-        let end = world.display(500 + LEAVE_MS - 50, false);
-        assert_eq!(mid.len(), early.len());
-        for a in mid.iter().filter(|a| a.kind != FAREWELL) {
-            let before = early
+        let late = world.display(1800, false);
+        assert!(late.iter().all(|a| {
+            early
                 .iter()
-                .find(|b| b.id == a.id && b.kind != FAREWELL)
-                .ok_or("every body keeps its identity while leaving")?;
-            assert_eq!(a.life, Life::Departing);
-            let last = end
-                .iter()
-                .find(|b| b.id == a.id && b.kind != FAREWELL)
-                .ok_or("a leaving body is still drawn near the edge")?;
-            assert!(
-                (last.x - 480).abs() >= (before.x - 480).abs(),
-                "a leaving body walks towards the edge it is nearest to: before={:?} mid={:?} last={:?}",
-                (before.x, before.y),
-                (a.x, a.y),
-                (last.x, last.y)
-            );
-        }
-        assert!(
-            world
-                .display(500 + LEAVE_MS + 100, false)
-                .iter()
-                .all(|a| a.kind == FAREWELL)
-        );
-        Ok(())
+                .any(|b| a.id == b.id && a.y < b.y && a.size < b.size)
+        }));
+        assert_eq!(early, world.display(1800, true));
     }
 
     #[test]
@@ -1952,15 +1628,7 @@ mod tests {
         assert_eq!(actors.len(), LIVE);
         let mut seen = HashSet::new();
         for (index, a) in actors.iter().enumerate() {
-            assert!(
-                (190..=775).contains(&a.x),
-                "x={} y={} kind={} life={:?} count={}",
-                a.x,
-                a.y,
-                a.kind,
-                a.life,
-                a.count
-            );
+            assert!((190..=775).contains(&a.x));
             assert!(if a.kind == MOLE {
                 (455..=510).contains(&a.y)
             } else {
@@ -1996,27 +1664,8 @@ mod tests {
         fresh.update(&s, 1000);
         assert_eq!(actors, fresh.visible(1000, true));
         world.update(&chain(0), 2000);
-        let leaving = world.visible(2000, false);
-        let walking: Vec<_> = leaving
-            .iter()
-            .filter(|a| a.life == Life::Departing && a.kind != FAREWELL)
-            .collect();
-        let farewells: Vec<_> = leaving.iter().filter(|a| a.kind == FAREWELL).collect();
-        assert_eq!(
-            walking.len(),
-            LIVE,
-            "every body walks out of the village: {:?}",
-            leaving
-                .iter()
-                .map(|a| (a.id.pid, a.kind, a.life, a.count))
-                .collect::<Vec<_>>()
-        );
-        assert!(!farewells.is_empty() && farewells.len() <= SPIRITS);
-        assert!(
-            world
-                .visible(2000 + FAREWELL_MS + LEAVE_MS, false)
-                .is_empty()
-        );
+        assert_eq!(world.visible(2000, false).len(), SPIRITS);
+        assert!(world.visible(2000 + FAREWELL_MS, false).is_empty());
     }
 
     #[test]
@@ -2027,93 +1676,18 @@ mod tests {
         let old = world.visible(0, true);
         s.procs.extend((36..=100).map(process));
         world.update(&s, 1000);
-        let drawn = world.visible(1000, true);
-        let new: Vec<Actor> = drawn
-            .iter()
-            .filter(|a| a.count > 0 && a.life != Life::Departing)
-            .cloned()
+        let new: Vec<_> = world
+            .visible(1000, true)
+            .into_iter()
+            .filter(|a| a.count > 0)
             .collect();
         assert_eq!(new.len(), LIVE);
         assert_eq!(new.iter().map(|a| a.count).sum::<usize>(), 100);
         for a in new {
             if let Some(previous) = old.iter().find(|p| p.id == a.id) {
-                // A body keeps its place while the village grows; the only
-                // movement allowed is the nudge that keeps two creatures from
-                // standing in one spot.
-                assert!(
-                    (a.x - previous.x).abs() <= 20 && (a.y - previous.y).abs() <= 20,
-                    "a surviving body moved from {:?} to {:?}",
-                    (previous.x, previous.y),
-                    (a.x, a.y)
-                );
+                assert_eq!((a.x, a.y), (previous.x, previous.y));
             }
         }
-    }
-
-    #[test]
-    fn movement_state_survives_a_telemetry_update() -> std::result::Result<(), &'static str> {
-        let mut s = chain(20);
-        for p in &mut s.procs {
-            p.kind = 0;
-        }
-        let mut world = World::default();
-        world.update(&s, 0);
-        world.update(&s, 1_200);
-        let walking: Vec<_> = world
-            .live
-            .iter()
-            .filter(|r| r.mind.target.is_some() && r.mind.next > 1_300)
-            .map(|r| (r.body, r.mind.position(1_200, r.home), r.mind.until))
-            .collect();
-        assert!(!walking.is_empty(), "some resident is mid-stride");
-        world.update(&s, 1_300);
-        for (body, at, until) in walking {
-            let r = world
-                .live
-                .iter()
-                .find(|r| r.body == body)
-                .ok_or("the body survives a sample")?;
-            assert_eq!(r.mind.until, until, "a sample does not restart the walk");
-            let now = r.mind.position(1_300, r.home);
-            let step = (now.0 - at.0).abs() + (now.1 - at.1).abs();
-            assert!(step <= 40, "100 ms of walking moves a body {step} px");
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn a_population_change_never_moves_a_body_that_stays() {
-        let mut s = chain(20);
-        for p in &mut s.procs {
-            p.kind = 0;
-        }
-        let mut world = World::default();
-        world.update(&s, 0);
-        world.update(&s, 600);
-        let before: Vec<_> = world
-            .live
-            .iter()
-            .map(|r| (r.body, r.mind.position(600, r.home)))
-            .collect();
-        s.procs.extend((21..=60).map(process));
-        world.update(&s, 1_000);
-        let mut survived = 0;
-        for (body, at) in before {
-            let Some(r) = world.live.iter().find(|r| r.body == body) else {
-                continue;
-            };
-            survived += 1;
-            let now = r.mind.position(1_000, r.home);
-            let step = (now.0 - at.0).abs() + (now.1 - at.1).abs();
-            assert!(
-                step <= 90,
-                "400 ms after the village grew, a standing body moved {step} px"
-            );
-        }
-        assert!(
-            survived >= 10,
-            "most bodies are untouched by a population change"
-        );
     }
 
     #[test]
@@ -2201,58 +1775,40 @@ mod tests {
     }
 
     #[test]
-    fn spawn_by_parent_reuse_and_farewell_are_distinct()
-    -> std::result::Result<(), Box<dyn std::error::Error>> {
+    fn spawn_by_parent_reuse_and_farewell_are_distinct() {
         let mut world = World::default();
         let mut s = chain(1);
         world.update(&s, 0);
+        let p = &world.visible(0, true)[0];
         let mut child = process(2);
         child.rss = u64::MAX;
         child.kind = 6;
         child.state = 'Z';
         s.procs.push(child.clone());
         world.update(&s, 1000);
-        // A body that comes into being walks in from outside the meadow, so no
-        // creature is ever created standing in the middle of the village.
-        let born = world
-            .visible(1000, false)
-            .into_iter()
-            .find(|a| a.id == child.id)
-            .ok_or("the new body is drawn as soon as it is entitled")?;
-        assert_eq!(born.kind, 6);
-        assert_eq!(born.life, Life::Arriving);
+        assert!(world.visible(1000, false).iter().any(|a| a.id == child.id
+            && a.kind == 6
+            && a.size == 20
+            && (a.x - p.x).abs() == 24
+            && a.y == p.y));
         assert!(
-            born.x <= 200 || born.x >= 766,
-            "a new body starts at the edge of the meadow, not inside it"
-        );
-        let settled = world
-            .visible(1000 + ENTER_MS + 400, false)
-            .into_iter()
-            .find(|a| a.id == child.id)
-            .ok_or("the new body arrives and stays")?;
-        assert_eq!(settled.life, Life::Active);
-        assert!(
-            (1..1280).contains(&settled.x) && (200..520).contains(&settled.y),
-            "the body has walked into the meadow"
+            world
+                .visible(1000 + ARRIVAL_MS, false)
+                .iter()
+                .any(|a| a.id == child.id && a.size == 31)
         );
         s.procs[1].id.start += 10;
         world.update(&s, 2000);
         assert_eq!(world.position(child.id), None);
         assert!(world.position(s.procs[1].id).is_some());
         let visible = world.visible(2000, false);
+        assert_eq!(visible.len(), 3);
         assert!(
             visible
                 .iter()
                 .any(|a| a.id == child.id && a.kind == FAREWELL)
         );
-        // The body that lost its place walks out of the village: it is still
-        // drawn as it goes, and it is gone once its walk is over.
-        assert!(visible.iter().any(|a| a.life == Life::Departing));
-        // The body that lost its place is drawn on its way out and gone once the
-        // walk is over, so the village settles back to two.
-        assert_eq!(world.visible(2000 + LEAVE_MS + 200, false).len(), 2);
-        assert_eq!(world.visible(2000 + LEAVE_MS * 2, false).len(), 2);
-        Ok(())
+        assert_eq!(world.visible(3500, false).len(), 2);
     }
 
     #[test]
@@ -2404,74 +1960,5 @@ mod tests {
         assert_eq!(parent(&s, &s.procs[0]), None);
         assert_eq!(tree(&s, &HashSet::new()), [(0, 0), (1, 1), (2, 2), (3, 0)]);
         assert_eq!(tree(&s, &HashSet::from([s.procs[0].id])), [(0, 0), (3, 0)]);
-    }
-}
-
-#[cfg(test)]
-mod separation_tests {
-    use super::*;
-
-    fn actor(body: u64, x: i32, y: i32) -> Actor {
-        Actor {
-            id: Id {
-                pid: body as u32,
-                start: 1,
-            },
-            body,
-            kind: 0,
-            x,
-            y,
-            mood: 0,
-            routine: 0,
-            size: 20,
-            frame: 0,
-            sleep: false,
-            seed: body,
-            count: 1,
-            io: false,
-            gpu: false,
-            life: Life::Active,
-            members: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn two_bodies_in_one_place_are_pushed_apart_in_one_frame() {
-        let mut actors = vec![actor(1, 245, 326), actor(2, 258, 327)];
-        separate(&mut actors);
-        let gap = (actors[0].x - actors[1].x)
-            .abs()
-            .max((actors[0].y - actors[1].y).abs());
-        assert!(gap >= 18, "they end {gap} px apart");
-    }
-
-    #[test]
-    fn a_pair_in_the_open_meadow_is_pushed_apart() {
-        let mut actors = vec![actor(1, 560, 379), actor(2, 557, 366)];
-        separate(&mut actors);
-        let gap = (actors[0].x - actors[1].x)
-            .abs()
-            .max((actors[0].y - actors[1].y).abs());
-        assert!(gap >= 18, "they end {gap} px apart");
-    }
-
-    #[test]
-    fn a_body_pinned_on_the_bottom_edge_still_leaves_room() {
-        let mut actors = vec![actor(1, 251, 407), actor(2, 259, 394)];
-        separate(&mut actors);
-        let gap = (actors[0].x - actors[1].x)
-            .abs()
-            .max((actors[0].y - actors[1].y).abs());
-        assert!(gap >= 18, "they end {gap} px apart");
-    }
-
-    #[test]
-    fn a_pair_at_the_edge_steps_apart_in_depth() {
-        let mut actors = vec![actor(1, 192, 300), actor(2, 192, 305)];
-        separate(&mut actors);
-        assert!(
-            actors[0].y != actors[1].y,
-            "the queue spreads along the edge"
-        );
     }
 }

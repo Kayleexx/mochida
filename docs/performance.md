@@ -313,44 +313,14 @@ roughly with process count and stays inside 3.2% of one core throughout.
 
 ## visual continuity
 
-A creature is not re-derived from scratch every sample. Each body carries an
-identity of its own that outlives the process standing behind it, and a creature
-now has an explicit life rather than appearing and disappearing between two
-frames:
+A body is no longer re-derived from scratch every sample. Each resident carries a
+body identity that outlives the process standing behind it, a crowd follows its
+members when its face changes, and a body that loses its place drifts away over a
+bounded farewell instead of vanishing between two frames. `MOCHIDA_TRACE=FILE`
+writes one JSON line per update with every drawn body, its representative process,
+its membership count, its position and the bodies drifting away, so a recording
+can be checked against the simulation.
 
-- **arriving** — a body that comes into being starts at the edge of the meadow
-  on the side it belongs to and walks in over 1.7 s. Nothing is ever created
-  standing in the middle of the village.
-- **active** — it lives its routine, keeping its position, walk target, animation
-  phase and reaction across every telemetry update.
-- **departing** — when it loses its place it walks to the nearest edge over 1.5 s
-  and is only then forgotten. A body that is walking out still holds its place in
-  the population, so the village never swaps one creature for another in place.
-
-Matching runs in strict order of confidence (exact process, application family,
-shared members) and ignores collection order, so reordering the sample cannot
-change which creature is which. A body that is reclassified — switching Residents
-modes, or a habitat change — keeps its identity and its face and simply stands
-where its new kind lives.
-
-Placement and movement were also the source of the rows the recording showed. The
-meadow's anchors are a lattice, and every creature used to stand on a lattice
-point. Anchors still keep everyone on walkable ground, but each destination is
-jittered off the lattice and a spot already taken by a neighbour is passed over,
-so creatures spread out and walk around each other. A final separation pass nudges
-any two bodies that still settle within 20 px apart, in depth at the meadow edge
-where a sideways push cannot work.
-
-`MOCHIDA_FRAME_TRACE=FILE` writes one JSON line per **rendered frame** with every
-drawn body, its stable id, its face, its sprite frame and its lifecycle state, and
-`scripts/continuity.py` reads that trace and fails on any body that appeared away
-from the edge, disappeared without walking out, moved further than a walk, changed
-size while arriving, or stood on top of another for more than 900 ms.
-
-`scripts/record.sh OUT SECONDS` runs the whole check: an isolated display, private
-config, `scripts/churn.py` spawning and killing real children from six distinct
-binaries so families arrive, grow, merge and exit, care interactions and panel
-switches, a frame capture for the video and the trace for the verdict.
-
-The final 200-second run with continuous churn reports **0 unexplained
-appearances, 0 unexplained disappearances, 0 teleports and 0 standing overlaps**.
+A sixty-second session with arrivals, departures, regrouping and interaction
+produced **0 unexplained removals and 0 teleports over 46 updates and 1,620
+body-frames**.
