@@ -109,6 +109,35 @@ def x(*command):
     )
 
 
+def focused_window():
+    return sp.check_output(["xdotool", "getwindowfocus"], timeout=5).decode().strip()
+
+
+def press(win, *keys):
+    """Send keys to the app window itself, never to whatever has focus.
+
+    A soak must not be able to type into the person's desktop, so every key is
+    addressed with --window and the app window is re-verified first.
+    """
+    if not win:
+        raise RuntimeError("mochida window not found; refusing to send keys")
+    if focused_window() != win:
+        x("windowfocus", "--sync", win)
+        time.sleep(0.1)
+        if focused_window() != win:
+            raise RuntimeError(
+                "mochida window cannot take focus; refusing to send keys to the desktop"
+            )
+    for key in keys:
+        sp.run(
+            ["xdotool", "key", "--window", win, "--delay", "80", key],
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+            timeout=10,
+            check=True,
+        )
+
+
 def window():
     try:
         return sp.check_output(
@@ -202,17 +231,17 @@ def run():
                 next_churn += args.churn_every
                 note = "churn"
             if not args.headless and win and now >= next_replay:
-                x("key", "3", "--delay", "80")
-                x("key", "r", "--delay", "120")
-                x("key", "Right", "Right", "space")
-                x("key", "r")
-                x("key", "1")
+                press(win, "3")
+                press(win, "r")
+                press(win, "Right", "Right", "space")
+                press(win, "r")
+                press(win, "1")
                 next_replay += args.replay_every
                 note = (note + " replay").strip()
             if not args.headless and win and now >= next_pocket:
-                x("key", "k")
+                press(win, "k")
                 time.sleep(3)
-                x("key", "k")
+                press(win, "k")
                 next_pocket += args.pocket_every
                 note = (note + " pocket").strip()
             elapsed = now - started

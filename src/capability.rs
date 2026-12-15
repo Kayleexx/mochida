@@ -29,8 +29,11 @@ pub struct Capability {
     pub detail: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Context {
+    /// False while a recorded frame is on screen: the capabilities of *this*
+    /// machine cannot be read from an archive.
+    pub live: bool,
     pub display: String,
     pub recording: bool,
     pub journal: usize,
@@ -71,7 +74,27 @@ fn notifications() -> Capability {
     )
 }
 
+impl Default for Context {
+    fn default() -> Self {
+        Self {
+            live: true,
+            display: String::new(),
+            recording: false,
+            journal: 0,
+            audio: None,
+            notifications: None,
+        }
+    }
+}
+
 pub fn inspect(s: &Sample, c: &Context) -> Vec<Capability> {
+    if !c.live {
+        return vec![row(
+            "Capabilities",
+            State::Unverified,
+            "a recorded frame is on screen; return live to inspect this machine",
+        )];
+    }
     let unreadable = s.unreadable_pids.len();
     let collector = if s.degraded || s.enumeration_incomplete {
         row(

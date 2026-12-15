@@ -338,6 +338,16 @@ def group_temperature(frames):
         record("temperature", "reference sensors", "skipped", "no thermal interface exposed", "")
 
 
+def battery_matches(reported, reference):
+    """Compare numbers, not text prefixes: 9.0 is not 90%."""
+    try:
+        want = float(reference)
+        got = float(str(reported).rstrip("%"))
+    except (TypeError, ValueError):
+        return False
+    return abs(got - want) <= 1.0
+
+
 def group_power(frames):
     supplies = sorted(Path("/sys/class/power_supply").glob("*")) if Path("/sys/class/power_supply").exists() else []
     batteries = [s for s in supplies if (s / "capacity").exists()]
@@ -349,7 +359,7 @@ def group_power(frames):
     record(
         "power",
         "battery capacity",
-        "passed" if str(reported.get("battery")).startswith(cap) else "failed",
+        "passed" if battery_matches(reported.get("battery"), cap) else "failed",
         f"mochida {reported.get('battery')} charging {reported.get('charging')}",
         f"sysfs {cap}% {status}",
     )
@@ -445,7 +455,7 @@ def group_audio(frames):
         "info",
         f"{len(cards)} cards",
         out.strip()[:400],
-        "scripts/verify-audio.sh for a bounded manual listening check",
+        "play a cue with sound enabled and confirm it is audible",
     )
     record(
         "audio",
@@ -540,6 +550,7 @@ def environment():
         "cpu": model,
         "cores": os.cpu_count(),
         "mochida": sp.run([args.bin, "--version"], capture_output=True, text=True).stdout.strip(),
+        "binary": Path(args.bin).name,
         "session": "wayland" if os.environ.get("WAYLAND_DISPLAY") else ("x11" if os.environ.get("DISPLAY") else "none"),
         "container": Path("/.dockerenv").exists(),
     }
@@ -574,7 +585,11 @@ for name in GROUPS:
         except Exception as error:  # a probe must never abort the report
             record(name, "probe", "failed", str(error)[:200], "")
 env = environment()
-report = {"environment": env, "results": results, "collector_stderr": errors[:500]}
+report = {
+    "environment": {k: v for k, v in env.items() if k != "binary"},
+    "results": results,
+    "collector_stderr_lines": len(errors.splitlines()),
+}
 (out / "qualification.json").write_text(json.dumps(report, indent=2) + "\n")
 lines = [
     "# mochida hardware qualification",
