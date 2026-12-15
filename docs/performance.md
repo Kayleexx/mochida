@@ -207,3 +207,49 @@ the suite was removed or weakened to get there.
   larger share for frames, and the closed loop will spend it.
 * Nothing in this pass was verified on physical hardware (no battery, NVML, PSI,
   audio device, Wayland compositor or fractional scaling on this VM).
+
+## the same measurement on a busy desktop
+
+The numbers above come from a quiet 4 vCPU VM. The product is used on a desktop
+with several hundred processes, so the same matrix was run there: Ryzen 7 260,
+Radeon 780M, Arch Linux, 1280x720 window, about 500 system processes plus
+150-300 harness-owned `sleep` children, twenty seconds per scenario.
+
+| scenario | CPU (one core) | RSS MiB | presented |
+| --- | ---: | ---: | ---: |
+| idle village | 8.84 | 24.7 | 8.9 fps |
+| autonomous movement | 9.19 | 25.4 | 9.0 fps |
+| continuous interaction | 11.55 | 27.2 | 29.8 fps |
+| petting and treats | 8.89 | 26.2 | 8.0 fps |
+| bell gathering | 9.44 | 26.4 | 8.9 fps |
+| night | 9.99 | 26.1 | 8.9 fps |
+| churn | 11.83 | 25.5 | 29.9 fps |
+| pocket window | 9.84 | 21.5 | 4.0 fps |
+| reduced motion | 9.69 | 25.8 | static |
+| low power | 4.25 | 23.1 | 6.0 fps |
+| rest | 2.20 | 23.6 | 24.8 fps |
+| headless | 9.84 | 10.8 | — |
+| pace eco | 9.84 | 25.9 | 4.0 fps |
+| pace balanced | 10.34 | 25.8 | 9.0 fps |
+| pace smooth | 10.69 | 25.8 | 16.2 fps |
+
+Frames cost 595-722 us at p50 and at most 952 us at p95, with zero observation
+gaps and no dropped observations in any scenario.
+
+Two things follow from this table, and both are reported rather than tuned away.
+
+**The sampler, not the frames, is what the desktop pays for.** Drawing is about
+0.65 ms. The per-process walk over ~500 processes every two seconds is the rest.
+The adaptive guard used to watch *total* process CPU and close the frame rate
+when it passed ~2%, which on a busy machine meant drawing was throttled for the
+sampler's work: the idle village dropped to 4 fps and the creatures moved in
+visible jumps. The guard now watches the share of a core that drawing actually
+uses (frame cost x presented rate) and leaves the sampler's cost alone. The same
+idle village measures 8.9 fps instead of 4.0, and the three paces separate as
+designed (4 / 9 / 16 fps) instead of collapsing to the floor.
+
+**The documented 2% / 25 MiB budget does not hold here.** It was set against the
+cloud VM in the table above. On this desktop the floor is about 8.8% of one core
+and 24.7 MiB of RSS, most of it sampler time, and the honest answer is to report
+it. Trimming the sampler would mean sampling less often or reading fewer
+processes, which trades accuracy for a number; that trade is not taken.

@@ -21,6 +21,10 @@ pub(super) fn age(t: u64) -> String {
         _ => format!("{}d {}h", t / 86400, t / 3600 % 24),
     }
 }
+/// One of a thing, or several, without ever writing "1 things".
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
 pub(super) fn memory(n: u64) -> String {
     let (unit, size) = if n >= 1 << 30 {
         ("GiB", 1 << 30)
@@ -144,7 +148,7 @@ impl Stage {
                     .into(),
                 ]);
             } else {
-                lines.push(format!("{} descendants", self.branch.len()));
+                lines.push(plural(self.branch.len(), "descendant", "descendants"));
                 lines.push(format!("Start tick: {}", p.id.start));
                 if let Some(a) = &p.app {
                     lines.push(format!(
@@ -192,13 +196,17 @@ impl Stage {
                 b.text(x + 174, y + 51, "Recorded", SHADE)
             }
             b.text(left, y + 70, "CPU / one core", SHADE);
-            b.text(left + 119, y + 70, "Resident memory", SHADE);
+            b.text(left + 119, y + 70, "Memory usage", SHADE);
             b.bold(left, y + 82, &value(p.cpu.map(|n| format!("{n:.1}%"))), INK);
             b.bold(left + 119, y + 82, &memory(p.rss), INK);
             b.text(
                 left,
                 y + 101,
-                &format!("Age {}       {} threads", age(p.age), p.threads),
+                &format!(
+                    "Age {}       {}",
+                    age(p.age),
+                    plural(p.threads as usize, "thread", "threads")
+                ),
                 INK,
             );
             if self.replay {
@@ -222,7 +230,7 @@ impl Stage {
                 } else if p.kind == 7 {
                     "Performance in Details"
                 } else {
-                    "RSS can include shared memory."
+                    "Memory can include shared pages."
                 },
                 SHADE,
                 1,

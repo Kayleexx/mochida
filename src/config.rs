@@ -104,6 +104,17 @@ fn revision(text: &str) -> u64 {
     text.hash(&mut h);
     h.finish()
 }
+/// The words a person reads for a resident column, whatever the config key is.
+pub fn column_label(key: &str) -> &str {
+    match key {
+        "pid" => "PID",
+        "cpu" => "CPU",
+        "rss" => "memory",
+        "io" => "disk",
+        "gpu" => "GPU",
+        other => other,
+    }
+}
 impl Default for Config {
     fn default() -> Self {
         Self {

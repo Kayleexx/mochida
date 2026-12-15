@@ -249,9 +249,16 @@ impl Stage {
         let r = &c.watch;
         vec![
             format!("Start in  /  {}", c.default_view),
-            format!("Columns  /  {}", c.columns.join("  ")),
+            format!(
+                "Columns  /  {}",
+                c.columns
+                    .iter()
+                    .map(|c| column_label(c))
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            ),
             format!("Village indicators  /  {}", c.indicators.join("  ")),
-            format!("Highlight 90% core or 1 GiB RSS  /  {}", c.hotspots),
+            format!("Highlight 90% core or 1 GiB memory  /  {}", c.hotspots),
             format!("Automatic eco on battery  /  {}", c.auto_power),
             format!("Floating pocket on open  /  {}", c.floating),
             format!("Retention on restart  /  {} days", c.days),
@@ -260,7 +267,7 @@ impl Stage {
             format!("Effect volume  /  {}", c.effects),
             format!("Desktop notifications  /  {}", r.notify),
             format!("Watch CPU per core  /  {}%", r.cpu_percent),
-            format!("Watch RSS  /  {} MiB", r.rss_mib),
+            format!("Watch memory  /  {} MiB", r.rss_mib),
             format!("Watch duration  /  {} scans", r.samples),
             format!("Dense resident rows  /  {}", c.dense),
             format!(
@@ -493,7 +500,7 @@ impl Stage {
                 for line in [
                     "Creatures represent observed processes. Busy ones move faster; groups share a badge. Click to inspect or follow their family.",
                     "Residents includes everyone observed, even off the map. Apps group by evidence, not similar names. Expand with Enter.",
-                    "Choose a metric for a graph. CPU in the village covers all cores; a process can use over 100%. RSS can include shared pages.",
+                    "Choose a metric for a graph. CPU in the village covers all cores; a process can use over 100%. Memory can include shared pages.",
                     "Weather reflects pressure or a load proxy, not a diagnosis. Health shows the evidence. Journal replays recorded samples.",
                 ] {
                     top = b.wrap(l, top, line, INK, w, 3) + 7;

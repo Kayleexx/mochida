@@ -51,20 +51,44 @@ before any support claim, and nothing here stands in for that.
 
 ## what it costs
 
-Measured on a 4 vCPU Ubuntu 24.04 VM under Xvfb, 12 scenarios of 15 s each:
+Measured on a real Arch desktop (Ryzen 7 260, Radeon 780M, 1280x720 window)
+with about 500 system processes plus 150–300 harness children, twenty seconds
+per scenario, under Xvfb with private config directories:
 
-| scenario | CPU (one core) | memory |
-| --- | ---: | ---: |
-| idle village | 1.9% | 20.7 MiB |
-| creatures moving | 2.0% | 21.6 MiB |
-| interaction burst | 4.6% | 21.4 MiB |
-| rest mode | 0.5% | 21.0 MiB |
-| headless (no window) | 1.5% | 9.2 MiB |
+| scenario | CPU (one core) | memory | presented |
+| --- | ---: | ---: | ---: |
+| idle village | 8.8% | 24.7 MiB | 8.9 fps |
+| creatures moving | 9.2% | 25.4 MiB | 9.0 fps |
+| continuous interaction | 11.6% | 27.2 MiB | 29.8 fps |
+| churn | 11.8% | 25.5 MiB | 29.9 fps |
+| low power | 4.3% | 23.1 MiB | 6.0 fps |
+| rest | 2.2% | 23.6 MiB | 24.8 fps |
+| headless (no window) | 9.8% | 10.8 MiB | — |
 
-Frames are 632–842 µs, input-to-present is about 20 ms while a key is held, and
-a nine-minute churn run settles at 23.4–24.2 MiB with history enabled. Two
-longer runs and the attribution behind those numbers are in
-[performance](docs/performance.md).
+Frames cost 595–722 µs at p50 (p95 ≤ 952 µs) with no observation gaps. The three
+animation paces differ as intended: eco 4 fps, balanced 9 fps, smooth 16 fps of
+ambient frames, with the full 30 fps while you interact.
+
+The old 2% / 25 MiB budgets were measured on a 4 vCPU cloud VM with a few hundred
+processes. On a busy desktop they are not met, and the extra cost is the
+per-process sampler, not drawing: the same machine samples ~500 processes every
+two seconds. Rather than redefine the budget, the number is reported as it is.
+[performance](docs/performance.md) holds the attribution, the present-table
+comparison and the soak runs.
+
+![residents, applications first](docs/residents.png)
+
+![system health](docs/health.png)
+
+## how it was checked
+
+`scripts/audit.py` walks every screen and control of the running app — first
+launch, careful play, residents modes, sorting, filtering, freezing, search,
+row actions, watches, naming, lineage, departed residents, profile and technical
+detail, Petdex, packs, achievements, journal, diary, resources, health,
+preferences, watches, help, churn, restart — and photographs each stop, failing
+when the app stops responding or a screen does not change. It runs on a private
+display against harness-owned children and never touches the desktop session.
 
 ## keys
 
@@ -82,7 +106,8 @@ matrix, the soak runs and the resident-memory attribution.
 
 Format, clippy and the test suite must pass; `scripts/gui.py`,
 `scripts/village.py` and `scripts/frames.py` are the display harnesses CI runs,
-and `scripts/matrix.py`, `scripts/soak.py` and `scripts/bloat.py` measure cost.
+`scripts/audit.py` walks every screen end to end, and `scripts/matrix.py`,
+`scripts/soak.py` and `scripts/bloat.py` measure cost.
 First-party code contains no `unsafe`, `unwrap`, `expect` or recoverable panics,
 no fabricated values, and no procfs, storage or network work in a paint callback.
 
