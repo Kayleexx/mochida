@@ -664,8 +664,11 @@ impl Stage {
                         x,
                         y - size / 2 - 21,
                         if a.count > 1 {
-                            let (app, named) =
-                                crowd_app(&self.lookup, &self.lookup_sample, &a.members);
+                            let (app, named) = crowd_app(
+                                &self.lookup,
+                                &self.lookup_sample,
+                                self.world.members(a.id),
+                            );
                             group_tip(a.kind, a.count, app.as_deref(), named)
                         } else {
                             p.map_or_else(String::new, |p| single_tip(&self.label_of(p), p.kind))

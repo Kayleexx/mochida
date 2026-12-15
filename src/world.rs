@@ -708,6 +708,15 @@ impl World {
         self.frame(ms, reduced, true)
     }
 
+    /// The processes behind a displayed actor, so a tooltip can say what a
+    /// crowd has in common without copying membership into every frame.
+    pub fn members(&self, id: Id) -> &[Id] {
+        self.live
+            .iter()
+            .find(|r| r.actor.id == id)
+            .map_or(&[], |r| r.actor.members.as_slice())
+    }
+
     pub fn display(&self, ms: u64, reduced: bool) -> Vec<Actor> {
         self.frame(ms, reduced, false)
     }
@@ -950,6 +959,33 @@ mod tests {
             verified: true,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_displayed_crowd_can_still_be_asked_what_it_contains() {
+        let mut s = chain(40);
+        for p in &mut s.procs {
+            p.kind = 3;
+            p.app = Some(app("brave"));
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        let actors = world.display(0, true);
+        assert_eq!(actors.len(), 1, "one application is one resident");
+        let crowd = &actors[0];
+        assert_eq!(crowd.count, 40);
+        assert!(
+            crowd.members.is_empty(),
+            "display frames keep membership out of the hot path"
+        );
+        let members = world.members(crowd.id);
+        assert_eq!(members.len(), crowd.count, "the world still knows them");
+        assert!(members.contains(&crowd.id));
+        assert!(
+            s.procs.iter().all(|p| members.contains(&p.id)),
+            "every member of the application is reachable from the tooltip"
+        );
+        assert_eq!(world.members(Id { pid: 0, start: 0 }), &[] as &[Id]);
     }
 
     #[test]

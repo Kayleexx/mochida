@@ -19,7 +19,7 @@ fn column(name: &str) -> (&'static str, Option<Sort>, i32) {
         "pid" => ("PID", Some(Sort::Pid), 55),
         "state" => ("State", None, 67),
         "cpu" => ("CPU %", Some(Sort::Cpu), 57),
-        "rss" => ("Memory", Some(Sort::Rss), 62),
+        "rss" => ("Memory MiB", Some(Sort::Rss), 69),
         "io" => ("MiB/s", Some(Sort::Io), 63),
         "gpu" => ("DRM ms", Some(Sort::Gpu), 63),
         "age" => ("Age", Some(Sort::Age), 55),
