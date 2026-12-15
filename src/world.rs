@@ -1282,7 +1282,8 @@ mod tests {
     }
 
     #[test]
-    fn a_family_keeps_its_body_when_its_oldest_member_exits() {
+    fn a_family_keeps_its_body_when_its_oldest_member_exits()
+    -> std::result::Result<(), &'static str> {
         let family = crate::identity::AppId {
             key: "browser".into(),
             label: "Browser".into(),
@@ -1302,7 +1303,7 @@ mod tests {
             .into_iter()
             .find(|a| a.count >= 2)
             .map(|a| (a.kind, a.x, a.y));
-        let (kind, x, y) = before.expect("the family has a body");
+        let (kind, x, y) = before.ok_or("the family has a body")?;
         // The oldest member exits; a younger one becomes the face of the family.
         s.procs.remove(3);
         world.update(&s, 1000);
@@ -1314,6 +1315,7 @@ mod tests {
             after.is_some(),
             "the family keeps the body it was already standing in"
         );
+        Ok(())
     }
 
     #[test]
