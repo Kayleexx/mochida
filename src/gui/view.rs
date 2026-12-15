@@ -9,9 +9,6 @@ fn cpu(p: &Proc) -> String {
 fn mb(n: u64) -> f64 {
     n as f64 / 1048576.
 }
-fn num(n: Option<u64>) -> String {
-    n.map_or_else(|| "--".into(), |n| n.to_string())
-}
 fn date(t: u64) -> String {
     let z = t / 86400 + 719468;
     let day = z % 146097;
@@ -31,16 +28,6 @@ fn date(t: u64) -> String {
 fn short(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
-const NOTES: [&str; 8] = [
-    "Everyday resident",
-    "Build tools & compilers",
-    "Background service",
-    "Interactive applications",
-    "Compute workload",
-    "Kernel worker",
-    "Zombie process",
-    "The habitat keeper",
-];
 
 impl Stage {
     fn book(&mut self, b: &mut Canvas) {
@@ -48,21 +35,95 @@ impl Stage {
         let x = (b.w - width) / 2;
         let y = 34;
         let title = match self.tab {
-            Tab::Tree => "Process trail",
+            Tab::Tree => "Residents",
             Tab::Dex => "Petdex",
-            Tab::Diary => "Daily journal",
-            Tab::Packs => "Sprite market",
-            Tab::Options => "Field settings",
-            Tab::Events => "Field notes",
+            Tab::Diary | Tab::Feed => "Journal",
+            Tab::Packs | Tab::Awards => "Petdex",
+            Tab::Options => "Settings",
+            Tab::Events => "Diagnostics",
+            Tab::Help => "Field guide",
             _ => return,
         };
         b.panel(x, y, width, b.h - 69, MILK);
         b.label(x + 9, y + 8, title, MOSS, 2, width - 50);
         self.button(b, x + width - 30, y + 6, "X", Action::Close, PINK);
+        match self.tab {
+            Tab::Dex | Tab::Packs | Tab::Awards => {
+                let a = self.button(
+                    b,
+                    x + width - 252,
+                    y + 6,
+                    "Families",
+                    Action::Open(Tab::Dex),
+                    if self.tab == Tab::Dex { GOLD } else { PAPER },
+                );
+                let a = self.button(
+                    b,
+                    a,
+                    y + 6,
+                    "Achievements",
+                    Action::Open(Tab::Awards),
+                    if self.tab == Tab::Awards { GOLD } else { PAPER },
+                );
+                self.button(
+                    b,
+                    a,
+                    y + 6,
+                    "Packs",
+                    Action::Open(Tab::Packs),
+                    if self.tab == Tab::Packs { GOLD } else { PAPER },
+                );
+            }
+            Tab::Feed | Tab::Diary => {
+                let a = self.button(
+                    b,
+                    x + width - 226,
+                    y + 6,
+                    "Activity",
+                    Action::Open(Tab::Feed),
+                    if self.tab == Tab::Feed { GOLD } else { PAPER },
+                );
+                let a = self.button(
+                    b,
+                    a,
+                    y + 6,
+                    "Days",
+                    Action::Open(Tab::Diary),
+                    if self.tab == Tab::Diary { GOLD } else { PAPER },
+                );
+                self.button(
+                    b,
+                    a,
+                    y + 6,
+                    if self.historical() { "Live" } else { "Replay" },
+                    Action::Key('r'),
+                    MINT,
+                );
+                if self.tab == Tab::Feed {
+                    self.feed_page(b, x, y, width);
+                    return;
+                }
+            }
+            Tab::Options => {
+                self.button(
+                    b,
+                    x + width - 130,
+                    y + 6,
+                    "Diagnostics",
+                    Action::Open(Tab::Events),
+                    PAPER,
+                );
+            }
+            Tab::Help => {
+                self.help(b, x, y, width);
+                return;
+            }
+            _ => (),
+        }
         let left = x + 11;
         let mut top = y + 45;
         let mut step = 17;
-        let mut info = "Up / Down    Enter to select    Esc to close".to_string();
+        let mut info = "Use arrows or scroll to explore.".to_string();
         let mut order = Vec::new();
         let mut depth = std::collections::HashMap::new();
         let n = match self.tab {
@@ -88,7 +149,7 @@ impl Stage {
                     b,
                     left + 138,
                     y + 29,
-                    ["T Tree", "T CPU", "T RSS"][self.sort as usize],
+                    ["Sort: Tree", "Sort: CPU", "Sort: RSS"][self.sort as usize],
                     Action::Key('t'),
                     GOLD,
                 );
@@ -97,7 +158,7 @@ impl Stage {
                     end,
                     y + 29,
                     &format!(
-                        "F {}",
+                        "Show: {}",
                         if self.filter == 0 {
                             "All"
                         } else {
@@ -107,19 +168,32 @@ impl Stage {
                     Action::Key('f'),
                     PAPER,
                 );
+                if self.sort == 0 && self.query.is_empty() && self.members.is_empty() {
+                    self.button(
+                        b,
+                        x + width - 95,
+                        y + 29,
+                        "Fold branch",
+                        Action::Key('x'),
+                        PAPER,
+                    );
+                }
                 top = y + 65;
                 b.text(left + 2, y + 52, "Process", MOSS);
                 b.text(
-                    x + width - 245,
+                    x + width - 290,
                     y + 52,
-                    "PID     S   CPU/core  RSS MiB",
+                    "PID     State              CPU / core     RSS",
                     MOSS,
                 );
                 order = self.rows();
                 if self.sort == 0 {
                     depth.extend(world::tree(&self.sample, &HashSet::new()))
                 }
-                info = format!("{} found   X fold   Enter inspect", order.len());
+                info = format!(
+                    "{} found   /   Select a resident for their profile",
+                    order.len()
+                );
                 if !self.members.is_empty() {
                     let total = order
                         .iter()
@@ -137,6 +211,11 @@ impl Stage {
                 step = 42;
                 info = "Enter toggles pack. Import via packs install PATH".into();
                 self.packs.len()
+            }
+            Tab::Awards => {
+                step = 26;
+                info = "Milestones from recorded activity".into();
+                self.awards.len()
             }
             Tab::Dex => {
                 step = 34;
@@ -160,12 +239,12 @@ impl Stage {
                 };
                 b.text(left + 230, y + 36, title, MOSS);
                 top = y + 56;
-                info = "Enter: favorite   * saved   times in UTC".into();
+                info = "Select to favorite   /   * favorite   /   UTC".into();
                 self.dex.len()
             }
             Tab::Diary => {
                 step = 39;
-                info = "UTC / Enter to read a saved scene".into();
+                info = "Select a day entry to open the recorded scene.".into();
                 self.journal.len()
             }
             Tab::Options => {
@@ -175,7 +254,7 @@ impl Stage {
             }
             Tab::Events => {
                 b.label(left, y + 30, &self.sample.reason, MOSS, 1, width - 22);
-                info = "Latest sample / signatures are PID:start ticks".into();
+                info = "Latest raw sample / PID:start ticks".into();
                 self.sample.events.len()
             }
             _ => 0,
@@ -234,19 +313,27 @@ impl Stage {
                         },
                         p.name
                     );
-                    b.label(left + indent, j + 5, &s, INK, 1, width - 260 - indent);
+                    b.label(left + indent, j + 5, &s, INK, 1, width - 304 - indent);
                     b.text(
-                        x + width - 245,
+                        x + width - 290,
                         j + 5,
                         &format!(
-                            "{:<7} {}  {:>8} {:>8.1}",
+                            "{:<7} {:<18} {:>8} {:>10}",
                             p.id.pid,
-                            p.state,
+                            if p.stale {
+                                "Stale"
+                            } else {
+                                profile::state(p.state)
+                            },
                             cpu(p),
-                            mb(p.rss)
+                            profile::memory(p.rss)
                         ),
                         INK,
                     );
+                }
+                Tab::Awards => {
+                    b.stamp(left, j, 23, &art::sprite((i % 6) as u8, 2, 0, false));
+                    b.label(left + 30, j + 8, &self.awards[i], INK, 1, width - 54)
                 }
                 Tab::Dex => {
                     let e = &self.dex[i];
@@ -255,12 +342,12 @@ impl Stage {
                         left + 38,
                         j + 4,
                         &format!(
-                            "{} {} / {} x{} / max age {}s",
+                            "{} {} / {} / Encounters: {} / Looks: {}",
                             if e.favorite { "*" } else { "-" },
                             e.name,
                             species(e.kind),
                             e.count,
-                            e.max_age
+                            e.variants
                         ),
                         INK,
                         1,
@@ -269,7 +356,12 @@ impl Stage {
                     b.label(
                         left + 38,
                         j + 17,
-                        &format!("First {}  Last {}", date(e.first), date(e.last)),
+                        &format!(
+                            "First {}   Last {}   Oldest {}",
+                            date(e.first),
+                            date(e.last),
+                            profile::age(e.max_age)
+                        ),
                         SHADE,
                         1,
                         width - 60,
@@ -347,12 +439,7 @@ impl Stage {
                     } else {
                         "off"
                     };
-                    b.text(
-                        left + 3,
-                        j + 3,
-                        &format!("[{}] {:<22} {}", OPTIONS[i], label, value),
-                        INK,
-                    );
+                    b.text(left + 3, j + 3, &format!("  {:<27} {}", label, value), INK);
                     info = "Session only / edit config.toml for defaults".into();
                     #[cfg(feature = "audio")]
                     if let Some(e) = self.audio.error() {
@@ -374,11 +461,19 @@ impl Stage {
         }
         b.label(left, b.h - 51, &info, MOSS, 1, width - 22)
     }
-    fn hit(&mut self, i: i32, j: i32, w: i32, h: i32, action: Action) {
+    pub(super) fn hit(&mut self, i: i32, j: i32, w: i32, h: i32, action: Action) {
         self.hits.push(Hit { i, j, w, h, action })
     }
-    fn button(&mut self, b: &mut Canvas, x: i32, y: i32, s: &str, a: Action, col: u32) -> i32 {
-        let w = s.len() as i32 * 8 + 12;
+    pub(super) fn button(
+        &mut self,
+        b: &mut Canvas,
+        x: i32,
+        y: i32,
+        s: &str,
+        a: Action,
+        col: u32,
+    ) -> i32 {
+        let w = s.len() as i32 * 6 + 12;
         let hit = Hit {
             i: x,
             j: y,
@@ -392,7 +487,7 @@ impl Stage {
         self.hits.push(hit);
         x + w + 4
     }
-    fn pixels(&self, p: &Proc, seed: u64, frame: u8, sleep: bool) -> [u32; 576] {
+    pub(super) fn pixels(&self, p: &Proc, seed: u64, frame: u8, sleep: bool) -> [u32; 576] {
         if p.kind < 6
             && let Some(pack) = self
                 .packs
@@ -416,40 +511,48 @@ impl Stage {
         let oy = (self.center.1 - span.1 / 2).clamp(0, (540 - span.1).max(0));
         let mx = (b.w - 960 * z).max(0) / 2;
         let my = (b.h - 540 * z).max(0) / 2;
+        if self.cfg.reduced_motion
+            || self.cfg.low_power
+            || self
+                .previous_land
+                .as_ref()
+                .is_some_and(|(_, start)| start.elapsed() >= Duration::from_millis(1200))
+        {
+            self.previous_land = None
+        }
+        let fade = self
+            .previous_land
+            .as_ref()
+            .map(|(old, start)| (old, (start.elapsed().as_millis() / 75).min(16) as usize));
         for (y, row) in b.data.chunks_exact_mut(b.w as usize).enumerate() {
             let wy = ((y as i32 - my) / z + oy).clamp(0, 539);
             let start = (wy * 960 + ox) as usize;
+            let land = match fade {
+                Some((old, step)) if (wy as usize * 7) % 16 >= step => old,
+                _ => &self.land,
+            };
             if z == 1 && b.w <= 960 {
-                row.copy_from_slice(&self.land[start..start + b.w as usize])
+                row.copy_from_slice(&land[start..start + b.w as usize])
             } else {
                 for (x, c) in row.iter_mut().enumerate() {
-                    *c = self.land[(wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize]
+                    *c = land[(wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize]
                 }
             }
         }
         let ms = self.ms();
         let fixed = self.cfg.reduced_motion || self.replay;
-        if self.cfg.weather && !fixed && !self.cfg.low_power {
-            let (n, dx, dy, c) = match self.sample.weather.as_str() {
-                "Rain" => (95, 1, 7, 0xa8cfde),
-                "Wind" => (50, 6, 1, MILK),
-                "Fog" => (38, 16, 0, 0xd4dec7),
-                _ => (18, 2, 1, PINK),
-            };
-            for i in 0..n {
-                let t = (ms / 55 % 1000000) as i32;
-                let x = (i * 131 + t * dx / 2) % b.w;
-                let y = (i * i * 23 + t * dy) % b.h;
-                b.fill(
-                    x,
-                    y,
-                    if dy == 7 { 1 } else { dx },
-                    if dy == 7 { 5 } else { 2 },
-                    c,
-                );
-            }
+        if !fixed && !self.cfg.low_power {
+            crate::ambience::decorate(
+                b,
+                (mx - ox * z, my - oy * z),
+                z,
+                ms,
+                self.cfg.night,
+                self.cfg.weather.then_some(self.sample.weather.as_str()),
+            );
         }
-        let actors = self.world.visible(ms, fixed);
+        self.landmarks(b, (mx - ox * z, my - oy * z), z);
+        let actors = self.world.display(ms, fixed);
         self.visible = 0;
         let mut tip = None;
         for a in &actors {
@@ -482,7 +585,7 @@ impl Stage {
                         x,
                         y - size / 2 - 21,
                         if a.count > 1 {
-                            format!("{} x{}", species(a.kind), a.count)
+                            format!("{} group / {} residents", species(a.kind), a.count)
                         } else {
                             p.map_or_else(String::new, |p| format!("{} #{}", p.name, p.id.pid))
                         },
@@ -499,19 +602,34 @@ impl Stage {
                 b.fill(l + size / 4, t + size - 5, size / 2, 6, shade);
                 self.hits.push(hit);
             }
-            let pixels = if let Some(p) = p
+            let mut pixels = if let Some(p) = p
                 && a.kind != 8
             {
                 self.pixels(p, a.seed, a.frame, a.sleep)
             } else {
                 art::sprite(a.kind, a.seed, a.frame, a.sleep)
             };
+            if !fixed && self.active.is_none() {
+                crate::ambience::pose(a, &mut pixels, ms)
+            }
             b.stamp(l, t, size, &pixels);
+            if a.kind != 8 && p.is_some_and(|p| self.favorite.contains(&p.name)) {
+                b.fill(l, t + 1, 7, 4, INK);
+                b.fill(l + 1, t + 1, 5, 3, GOLD);
+                b.fill(l + 2, t, 3, 5, GOLD)
+            }
+            if Some(a.id) == self.selected {
+                for i in 0..4 {
+                    b.fill(x - 4 + i, t - 9 + i, 9 - 2 * i, 1, INK)
+                }
+                b.fill(x - 2, t - 8, 5, 1, GOLD)
+            }
             if a.count > 1 {
-                let s = a.count.to_string();
-                let w = s.len() as i32 * 8 + 4;
-                b.fill(x + 4, t - 1, w, 11, INK);
-                b.text(x + 6, t + 1, &s, MILK)
+                let s = format!("x{}", a.count);
+                let w = s.len() as i32 * 6 + 6;
+                b.fill(x + 4, t - 3, w, 12, INK);
+                b.text(x + 7, t - 1, &s, GOLD);
+                self.hit(x + 4, t - 3, w, 12, Action::Group(a.id));
             } else if a.io {
                 b.fill(l, t + size / 2, 6, 6, SHADE);
                 b.fill(l + 1, t + size / 2, 4, 4, GOLD)
@@ -519,280 +637,17 @@ impl Stage {
         }
         if let Some((x, y, name)) = tip {
             let s = short(&name, 28);
-            let w = s.len() as i32 * 8 + 12;
+            let w = s.chars().count() as i32 * 6 + 12;
             let l = (x - w / 2).clamp(0, (b.w - w).max(0));
             b.panel(l, y, w, 17, MILK);
             b.text(l + 6, y + 5, &s, INK)
         }
     }
-    fn bar(&mut self, b: &mut Canvas) {
-        let w = b.w;
-        let h = b.h;
-        b.fill(0, 0, w, 27, INK);
-        b.fill(0, 0, w, 25, MILK);
-        b.stamp(6, 0, 24, &art::sprite(7, 0, 0, false));
-        b.label(34, 5, "mochida", MOSS, 2, 116);
-        if w >= 560 {
-            b.text(
-                162,
-                9,
-                &format!("{} residents", self.sample.procs.len()),
-                SHADE,
-            );
-        }
-        let status = if self.replay {
-            "REPLAY"
-        } else if self.stale {
-            "STALE"
-        } else if self.sample.degraded {
-            "Partial"
-        } else if self.sample.time == 0 {
-            "Reading"
-        } else {
-            "LIVE"
-        };
-        let climate = short(&self.sample.weather, 9);
-        b.text(w - 270, 9, &format!("{status} / {climate}"), MOSS);
-        self.button(b, w - 122, 3, "/ Find", Action::Key('/'), PAPER);
-        self.button(
-            b,
-            w - 58,
-            3,
-            if self.cfg.low_power { "Eco" } else { "Full" },
-            Action::Key('l'),
-            GOLD,
-        );
-        b.fill(0, h - 27, w, 27, INK);
-        let wide = w >= 606;
-        let labels = if wide {
-            [
-                "World", "Tree", "Petdex", "Diary", "Packs", "Setup", "Log", "Rewind",
-            ]
-        } else {
-            ["Map", "PID", "Dex", "Day", "Art", "Set", "Log", "<<"]
-        };
-        let mut x = 5;
-        for (i, label) in labels.iter().enumerate() {
-            let active = if i == 7 {
-                self.replay
-            } else {
-                self.tab as usize == i
-            };
-            let k = if i == 7 {
-                'r'
-            } else {
-                (b'1' + i as u8) as char
-            };
-            let s = if i == 7 && self.historical() {
-                "Live".to_string()
-            } else if wide {
-                format!("{k} {label}")
-            } else {
-                label.to_string()
-            };
-            x = self.button(
-                b,
-                x,
-                h - 23,
-                &s,
-                Action::Key(k),
-                if active { GOLD } else { MILK },
-            )
-        }
-        if self.tab == Tab::Field && self.selected.is_none() && !self.historical() {
-            self.button(b, 8, 34, "-", Action::Key('-'), MILK);
-            self.button(b, 32, 34, "+", Action::Key('+'), MILK);
-            self.button(b, 56, 34, "Home", Action::Key('0'), MILK);
-            self.button(b, w - 90, 34, "C Pocket", Action::Key('c'), MILK);
-            if let Some(e) = self.sample.events.iter().find(|e| e.starts_with("alert")) {
-                b.panel(7, h - 49, 305, 16, GOLD);
-                b.label(12, h - 45, e, INK, 1, 296);
-                self.hit(7, h - 49, 305, 16, Action::Open(Tab::Events))
-            }
-        }
-        if self.replay && self.tab == Tab::Field && self.selected.is_none() {
-            self.hits
-                .retain(|h| h.j >= b.h - 27 || h.j + h.h < b.h - 62);
-            b.fill(0, h - 62, w, 35, SHADE);
-            let n = self.history.len();
-            b.text(
-                8,
-                h - 55,
-                &replay::label(
-                    self.sample.time,
-                    self.trail.back().map_or(self.sample.time, |s| s.time),
-                    &self.zone,
-                ),
-                MILK,
-            );
-            if n > 0 {
-                let x = self.button(
-                    b,
-                    168,
-                    h - 60,
-                    if self.playing { "Pause" } else { "Play" },
-                    Action::Key(' '),
-                    GOLD,
-                );
-                let x = self.button(
-                    b,
-                    x,
-                    h - 60,
-                    &format!("{}x", self.speed),
-                    Action::Key('v'),
-                    MILK,
-                );
-                self.button(b, x, h - 60, "[", Action::Key('['), PAPER);
-                self.button(b, x + 24, h - 60, "]", Action::Key(']'), PAPER);
-                b.fill(10, h - 36, w - 20, 3, PAPER);
-                let len = n.saturating_sub(1).max(1);
-                for i in 0..w - 20 {
-                    self.hit(
-                        10 + i,
-                        h - 42,
-                        1,
-                        15,
-                        Action::Seek(i as usize * len / (w - 21) as usize),
-                    )
-                }
-                b.fill(
-                    8 + ((w - 21) as usize * self.at / len) as i32,
-                    h - 40,
-                    5,
-                    11,
-                    GOLD,
-                )
-            }
-        }
-    }
-    fn inspector(&mut self, b: &mut Canvas, id: Id) {
-        self.hits.retain(|h| h.j >= b.h - 27 || h.j < 26);
-        let span = b.w / self.zoom;
-        let origin = (self.center.0 - span / 2).clamp(0, (960 - span).max(0));
-        let right = self
-            .world
-            .position(id)
-            .is_some_and(|(x, _)| (x - origin) * self.zoom > b.w - 268);
-        let x = if right { 6 } else { b.w - 250 };
-        let y = 31;
-        b.panel(x, y, 244, b.h - 64, MILK);
-        self.button(b, x + 216, y + 5, "X", Action::Close, PINK);
-        let Some(p) = self.sample.procs.iter().find(|p| p.id == id) else {
-            b.text(x + 8, y + 10, "No longer observed", SHADE);
-            return;
-        };
-        b.stamp(
-            x + 6,
-            y + 3,
-            36,
-            &self.pixels(p, id.start, 0, p.state == 'S'),
-        );
-        b.text(x + 47, y + 8, species(p.kind), SHADE);
-        b.label(x + 47, y + 21, &p.name, INK, 1, 186);
-        let mut lines = vec![
-            format!("PID {}  PPID {}", p.id.pid, p.parent),
-            format!("{}  {} threads  age {}s", p.state, p.threads, p.age),
-            format!("CPU {} / one core", cpu(p)),
-            format!("RSS {:.2} MiB (shared too)", mb(p.rss)),
-            format!("I/O {} B/s", num(p.io)),
-            format!("GPU {} ns/last poll", num(p.gpu)),
-            format!(
-                "UID {} / {}",
-                num(p.uid.map(u64::from)),
-                if self.replay {
-                    "history"
-                } else if p.stale || self.stale {
-                    "stale"
-                } else {
-                    "observed"
-                }
-            ),
-            NOTES
-                .get(p.kind as usize)
-                .copied()
-                .unwrap_or("Unknown")
-                .into(),
-        ];
-        if p.kind == 7 && !self.replay {
-            let m = &self.workers.stats;
-            lines.extend([
-                format!("PSS {} KiB", num(p.pss.map(|n| n / 1024))),
-                format!("{:.1} fps  {} us/frame", self.fps, self.draw_us),
-                format!(
-                    "scan {} us / {} seen",
-                    self.sample.latency_us,
-                    self.sample.procs.len()
-                ),
-                format!(
-                    "{} drawn / queue {}/6",
-                    self.visible,
-                    m.queued.load(Relaxed)
-                ),
-                format!(
-                    "gaps {} / merged {}",
-                    m.lost.load(Relaxed),
-                    m.skipped.load(Relaxed)
-                ),
-                format!(
-                    "disk {:.1} MiB / {}",
-                    mb(m.bytes.load(Relaxed)),
-                    if self.cfg.low_power {
-                        "eco"
-                    } else if self.cfg.adaptive && self.slow {
-                        "CPU guard"
-                    } else {
-                        "normal"
-                    }
-                ),
-            ])
-        }
-        if p.kind != 7 {
-            for device in &self.sample.devices {
-                for (task, records) in
-                    [("compute", &device.compute), ("graphics", &device.graphics)]
-                {
-                    if let Some((_, bytes)) = records
-                        .as_ref()
-                        .and_then(|rows| rows.iter().find(|(key, _)| *key == p.id))
-                    {
-                        lines.push(format!(
-                            "NV{} {task} {} MiB",
-                            device.index,
-                            bytes.map_or_else(|| "--".into(), |v| format!("{:.1}", mb(v)))
-                        ));
-                    }
-                }
-            }
-            lines.push(format!("D descendants: {}", self.branch.len()));
-            if lines.len() > 14 {
-                lines.truncate(13);
-                lines.push("More in JSON output".into())
-            }
-        }
-        let step = ((b.h - 161) / lines.len() as i32).clamp(9, 13);
-        for (i, line) in lines.iter().enumerate() {
-            b.label(x + 9, y + 41 + i as i32 * step, line, INK, 1, 228)
-        }
-        let base = b.h - 82;
-        if !self.replay {
-            b.text(x + 9, base, "CPU", MOSS);
-            for (i, s) in self.trail.iter().enumerate() {
-                if let Some(cpu) = s.procs.iter().find(|q| q.id == id).and_then(|q| q.cpu) {
-                    let height = (cpu.min(100.) * 0.13) as i32 + 1;
-                    b.fill(x + 42 + i as i32 * 8, base + 8 - height, 6, height, MOSS)
-                }
-            }
-        }
-        let a = self.button(b, x + 7, b.h - 58, "B Parent", Action::Key('b'), PAPER);
-        let a = self.button(b, a, b.h - 58, "J Child", Action::Key('j'), PAPER);
-        if !self.historical() {
-            self.button(b, a, b.h - 58, "C Pin", Action::Key('c'), GOLD);
-        }
-    }
     pub(super) fn draw(&mut self, b: &mut Canvas) {
         self.hits.clear();
         if self.companion {
-            b.data.fill(MILK);
+            let fg = if self.cfg.night { MILK } else { INK };
+            b.data.fill(if self.cfg.night { INK } else { MILK });
             if let Some(p) = self.sample.procs.iter().find(|p| Some(p.id) == self.pinned) {
                 let frame = if self.cfg.reduced_motion {
                     0
@@ -805,10 +660,18 @@ impl Stage {
                     44,
                     &self.pixels(p, p.id.start, frame, p.state == 'S'),
                 );
-                b.text(6, 49, &short(&p.name, 16), INK);
-                b.text(6, 61, &format!("CPU {}", cpu(p)), MOSS)
+                let name = short(&p.name, 15);
+                b.bold((b.w - 8 * name.chars().count() as i32) / 2, 47, &name, fg);
+                let info = if p.stale || self.stale {
+                    "Stale observation".into()
+                } else {
+                    format!("{} / CPU {}", profile::state(p.state), cpu(p))
+                };
+                b.label(5, 61, &info, fg, 1, b.w - 10)
             } else {
-                b.text(5, 12, "Not observed", INK)
+                b.stamp((b.w - 36) / 2, 3, 36, &art::sprite(8, 0, 0, false));
+                b.text(6, 43, "No longer observed", fg);
+                b.text(6, 57, "Click to return", fg)
             }
             return;
         }

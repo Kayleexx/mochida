@@ -67,8 +67,41 @@ interval or a discrepancy of 250 ms or more between monotonic and boot-time
 elapsed clocks restarts rate, weather and anomaly baselines. The collector
 records a gap rather than synthesizing transitions across it. Each scan emits
 at most 64 strings including an omission count if needed. Alerts take
-precedence over routine changes. Events use numeric `PID:start` keys and
-never interpolate process names.
+precedence over routine changes. The legacy `events` strings use numeric
+`PID:start` keys and never interpolate process names.
+
+## Activity journal
+
+`Sample.activity` captures the same bounded observations at their source;
+the journal never infers facts from `events` text. Each `Activity` has Unix
+`time` in seconds, `category`, `severity` and typed `evidence`. For a process,
+`id` holds PID and start ticks, `name` is the observed short name, and the
+enclosing sample supplies `boot`. Departures use the **previous** record, even
+when another process has already taken the PID. System events have no `id`.
+Activity names and old names are bounded, stripped of controls and directional
+formatting, and redacted if they contain path separators. Names can still
+identify a person or project; handle recordings and exports accordingly.
+
+CPU evidence is percent of one logical CPU. RSS and storage use bytes and
+bytes per second respectively, converted to MiB for display. Sustained CPU
+and storage warnings carry both the observed minimum and the trigger floor;
+CPU also records the earlier median. Weather transitions include the measured
+indicator and value when available. A warning is an observation, not a
+diagnosis. A missing record does not establish that a program exited.
+
+`gap` is the number of observations missed by recording before this frame.
+`Sample::has_gap()` also recognizes a typed collector `Discontinuity`, which
+is independent of recording loss. Empty `activity` and zero `gap` are omitted
+in JSON and default on read. Older frames therefore keep their raw events
+without acquiring invented identities, metrics or continuity markers.
+
+`activity::Feed` keeps at most 150 stories, newest first. It groups more than
+three arrivals or departures in a scan, suppresses routine running/sleeping
+changes, and filters duplicate stories. Ordinary CPU and RSS jumps are limited
+to one per metric and identity per ten seconds; this does not suppress sustained
+warnings. Identical diagnostics, unreadable counts and omission notices have a
+30-second cooldown. Grouped stories have no single process target. These display
+rules do not alter the stored measurements or raw events.
 
 ## Weather
 

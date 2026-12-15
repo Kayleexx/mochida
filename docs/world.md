@@ -1,8 +1,10 @@
 # World simulation and process families
 
 `World::update(&sample, ms)` consumes a complete snapshot, not the UI's filtered
-list. Call it once per observation. `World::visible(ms, reduced)` returns
-centered actors in back-to-front order for the 960 × 540 canvas. Both clocks
+list. Call it once per observation. `World::display(ms, reduced)` returns
+centered actors in back-to-front order for the 960 × 540 canvas. It includes
+each count and representative but leaves `members` empty. For inspection,
+`World::visible(ms, reduced)` adds the exact memberships. Both clocks
 are elapsed milliseconds from the same monotonic origin. Neither method reads
 the host, the wall clock or a random source.
 
@@ -12,12 +14,12 @@ the host, the wall clock or a random source.
    The Mochida mascot is a separate species; Moguras live in the tunnels.
 2. Reserve one slot per populated species. Award remaining slots to the
    species with the largest population divided by its prospective slot count,
-   up to 36 live slots overall and 12 tunnel slots.
+   up to 36 live slots overall and 12 Mogura slots.
 3. Within each species, show the newest processes individually, reserving one
    slot for the remainder. Sort by kernel start tick, then PID. The oldest
    process represents that remainder. Grouping does **not** imply kinship.
 
-For a single process, `Actor::count` is one and `members` is empty. Otherwise
+In `visible`, a single process has `count == 1` and empty `members`. Otherwise
 `members` contains **every** ID, including `actor.id`, exactly once. Resolve
 these IDs against the same snapshot to inspect or expand the group. Do not
 apply an action to a representative on behalf of its group.
@@ -25,10 +27,13 @@ apply an action to a representative on behalf of its group.
 actor, not its momentary animation offset. Selection can follow an individual
 even when its group changes. Hit testing should use the drawn frame.
 
-Placement reserves existing centers before filling vacancies. A stable hash
-of PID and start tick picks a target near a species-specific habitat; the
-nearest free staggered spot wins. The middle of the meadow is reserved for
-the mascot. Moving and arriving actors can briefly overlap.
+Placement reserves existing centers before filling vacancies. A replacement
+representative can inherit its former group's spot. The stable `seed(id)`
+hash of PID and start tick picks a target near a species-specific habitat;
+the nearest free anchor wins. The hand-placed meadow mask leaves the houses,
+river, bridge and central mascot spot clear. Packs can guide non-moles into
+the tunnels, so that layer can also accommodate all 36 representatives.
+Moving and arriving actors can briefly overlap or cross landmarks.
 
 ## Reading the animation
 
@@ -38,24 +43,34 @@ the mascot. Moving and arriving actors can briefly overlap.
   400% for visualization. Neither value is a resource total.
 - A running member takes precedence over a waiting (`D`) member, then the
   representative's state is used. Sleepers breathe; stopped processes hold a
-  pose; `D` uses a two-frame wait. Disk and GPU cues each require at least
-  one fresh positive measurement.
+  pose; `D` uses a two-frame wait. Walkers take short excursions around
+  their anchors. Nearby children can echo a parent's pace with a delay;
+  this is cosmetic, not a scheduling or process-affinity measurement.
+  Disk and GPU sparks each require at least one fresh positive measurement.
 - The first sample establishes a baseline. A new representative arrives over
-  650 ms, starting beside its observed parent when in the same habitat layer.
+  a 650 ms arc, starting beside its observed parent when in the same habitat layer.
   A zombie (kind 6) is still a process. A departing spirit (kind 8) is not:
-  it lasts 1.5 seconds and is not returned by `position`. Exits are sampled
-  visually at most once per former actor, with 32 spirits retained. This is
-  not an exit log. Degraded observations do not generate farewells.
+  it drifts upward and shrinks for 1.5 seconds and is not returned by `position`.
+  Exits are sampled visually at most once per former actor, with 32 spirits
+  retained. This is not an exit log. Degraded observations do not generate
+  farewells.
 - Reduced motion skips travel, breathing, frame cycling and rising. Timed
   spirits still expire. A boot change, backward snapshot time or backward
   update clock resets simulation history; reset `World` explicitly for
   unrelated forward replay seeks.
 
+`ambience::decorate` paints before sprites, with a screen-space origin plus
+integer-scaled world coordinates. Day petals, night fireflies and lantern
+light, reeds and river glints are scenery, not pressure signals. Only the
+observed `Wind`, `Rain` or `Fog` state adds weather effects. Disabled,
+unknown and clear weather add none. `ambience::pose` adds timed blinks to
+awake base-art faces and puts activity sparks in transparent tile corners.
+
 The limit of 68 actors bounds sprite work, **not** membership storage.
 Placement sorts in O(n log n) worst case. The lookup table, snapshot indices
-and exact memberships need O(n) space; returning owned memberships copies IDs
-but not names or full process records. Camera transforms and culling belong
-to the renderer.
+and exact memberships need O(n) space. Only `visible` copies membership IDs;
+`display` does not allocate per-group vectors. Camera transforms and culling
+belong to the renderer.
 
 ## Family navigation
 

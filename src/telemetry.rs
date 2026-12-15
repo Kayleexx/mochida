@@ -208,37 +208,52 @@ fn rates(o: &mut Observation, prev: &Observation, elapsed: Duration, hz: u64) {
 
 #[derive(Default)]
 struct Events {
+    time: u64,
+    activity: Vec<Activity>,
     items: Vec<String>,
     alerts: Vec<String>,
     omitted: usize,
 }
 
 impl Events {
-    fn add(&mut self, text: impl FnOnce() -> String) {
+    fn add(&mut self, p: Option<&Proc>, evidence: Evidence, text: impl FnOnce() -> String) {
         if self.items.len() + self.alerts.len() < EVENT_LIMIT - 1 {
+            self.activity
+                .insert(self.items.len(), Activity::new(self.time, p, evidence));
             self.items.push(text());
         } else {
             self.omitted += 1;
         }
     }
 
-    fn alert(&mut self, text: impl FnOnce() -> String) {
+    fn alert(&mut self, p: Option<&Proc>, evidence: Evidence, text: impl FnOnce() -> String) {
         if self.items.len() + self.alerts.len() == EVENT_LIMIT - 1 {
             self.omitted += 1;
-            if self.items.pop().is_none() {
+            if self.items.is_empty()
+                || (self.items.len() == 1
+                    && matches!(self.activity[0].evidence, Evidence::Discontinuity))
+            {
                 return;
             }
+            self.items.pop();
+            self.activity.remove(self.items.len());
         }
+        self.activity.push(Activity::new(self.time, p, evidence));
         self.alerts.push(text());
     }
 
-    fn finish(mut self) -> Vec<String> {
+    fn finish(&mut self) -> Vec<String> {
         self.items.append(&mut self.alerts);
         if self.omitted > 0 {
+            self.activity.push(Activity::new(
+                self.time,
+                None,
+                Evidence::Omitted(self.omitted),
+            ));
             self.items
                 .push(format!("{} additional events omitted", self.omitted));
         }
-        self.items
+        std::mem::take(&mut self.items)
     }
 }
 
@@ -249,31 +264,63 @@ fn label(id: Id) -> String {
 fn changes(before: &Proc, after: &Proc, events: &mut Events) {
     let key = || label(after.id);
     if before.name != after.name {
-        events.add(|| format!("renamed {}", key()));
+        events.add(Some(after), Evidence::Renamed(before.name.clone()), || {
+            format!("renamed {}", key())
+        });
     }
     if before.parent != after.parent {
-        events.add(|| format!("parent {} {} -> {}", key(), before.parent, after.parent));
+        events.add(
+            Some(after),
+            Evidence::Parent {
+                from: before.parent,
+                to: after.parent,
+            },
+            || format!("parent {} {} -> {}", key(), before.parent, after.parent),
+        );
     }
     if before.kind != after.kind {
-        events.add(|| format!("class {} {} -> {}", key(), before.kind, after.kind));
+        events.add(
+            Some(after),
+            Evidence::Species {
+                from: before.kind,
+                to: after.kind,
+            },
+            || format!("class {} {} -> {}", key(), before.kind, after.kind),
+        );
     }
     if before.state != after.state {
-        events.add(|| format!("state {} {} -> {}", key(), before.state, after.state));
+        events.add(
+            Some(after),
+            Evidence::State {
+                from: before.state,
+                to: after.state,
+            },
+            || format!("state {} {} -> {}", key(), before.state, after.state),
+        );
     }
     if before.rss.abs_diff(after.rss) >= 64 * MIB {
-        events.add(|| {
-            format!(
-                "resource {} RSS {} -> {} MiB",
-                key(),
-                before.rss / MIB,
-                after.rss / MIB
-            )
-        });
+        events.add(
+            Some(after),
+            Evidence::Rss {
+                from: before.rss,
+                to: after.rss,
+            },
+            || {
+                format!(
+                    "resource {} RSS {} -> {} MiB",
+                    key(),
+                    before.rss / MIB,
+                    after.rss / MIB
+                )
+            },
+        );
     }
     if let Some((a, b)) = before.cpu.zip(after.cpu)
         && (a - b).abs() >= 75.0
     {
-        events.add(|| format!("resource {} CPU {a:.0} -> {b:.0}% core", key()));
+        events.add(Some(after), Evidence::Cpu { from: a, to: b }, || {
+            format!("resource {} CPU {a:.0} -> {b:.0}% core", key())
+        });
     }
 }
 
@@ -346,30 +393,62 @@ impl Detector {
             .iter()
             .all(|pt| pt.io.is_some_and(|v| v >= bandwidth));
         if spike && !self.latched[0] {
-            events.alert(|| {
-                format!(
-                    "alert {} CPU >= {floor:.1}% core for 4 samples; prior median {median:.1}%",
-                    label(p.id)
-                )
-            });
+            let minimum = recent
+                .iter()
+                .filter_map(|p| p.cpu)
+                .reduce(f32::min)
+                .unwrap_or(floor);
+            events.alert(
+                Some(p),
+                Evidence::SustainedCpu {
+                    median,
+                    floor,
+                    minimum,
+                },
+                || {
+                    format!(
+                        "alert {} CPU >= {floor:.1}% core for 4 samples; prior median {median:.1}%",
+                        label(p.id)
+                    )
+                },
+            );
         }
         if growing && !self.latched[1] {
-            events.alert(|| {
-                format!(
-                    "alert {} possible RSS growth +{} MiB over 8 samples",
-                    label(p.id),
-                    growth / MIB
-                )
-            });
+            events.alert(
+                Some(p),
+                Evidence::Growth {
+                    from: initial,
+                    to: p.rss,
+                },
+                || {
+                    format!(
+                        "alert {} possible RSS growth +{} MiB over 8 samples",
+                        label(p.id),
+                        growth / MIB
+                    )
+                },
+            );
         }
         if busy && !self.latched[2] {
-            events.alert(|| {
-                format!(
-                    "alert {} IO >= {} MiB/s for 4 samples",
-                    label(p.id),
-                    bandwidth / MIB
-                )
-            });
+            let minimum = recent
+                .iter()
+                .filter_map(|p| p.io)
+                .min()
+                .unwrap_or(bandwidth);
+            events.alert(
+                Some(p),
+                Evidence::Storage {
+                    floor: bandwidth,
+                    minimum,
+                },
+                || {
+                    format!(
+                        "alert {} IO >= {} MiB/s for 4 samples",
+                        label(p.id),
+                        bandwidth / MIB
+                    )
+                },
+            );
         }
         self.latched = [spike, growing, busy];
     }
@@ -391,8 +470,9 @@ impl Churn {
         let total = self.counts.iter().sum::<usize>();
         let high = total as f32 >= 16.0 / sensitivity && self.counts.iter().all(|&n| n > 0);
         if high && !self.active {
-            events
-                .alert(|| format!("alert churn {total} short-lived disappearances over 4 samples"));
+            events.alert(None, Evidence::Churn(total), || {
+                format!("alert churn {total} short-lived disappearances over 4 samples")
+            });
         }
         self.active = high;
     }
@@ -512,6 +592,7 @@ impl Weather {
                 .changed
                 .is_some_and(|t| now.duration_since(t).as_secs() >= 10);
         self.candidate = Some(next);
+        let previous = self.current;
         if self.current != Some(next)
             && (self.current.is_none()
                 || self.current == Some(4)
@@ -519,9 +600,6 @@ impl Weather {
                 || next == 4
                 || can_switch)
         {
-            if let Some(old) = self.current {
-                events.add(|| format!("weather {} -> {}", SKIES[old], SKIES[next]));
-            }
             self.current = Some(next);
             self.changed = Some(now);
         }
@@ -531,6 +609,19 @@ impl Weather {
             .copied()
             .flatten()
             .or_else(|| peak.and_then(|(i, _)| input[i]));
+        if let Some(old) = previous
+            && old != sky
+        {
+            events.add(
+                None,
+                Evidence::Weather {
+                    from: SKIES[old].into(),
+                    to: SKIES[sky].into(),
+                    reading: primary.map(|s| (s.source.into(), s.value)),
+                },
+                || format!("weather {} -> {}", SKIES[old], SKIES[sky]),
+            );
+        }
         let why = match primary {
             None => "No system pressure indicators available".to_owned(),
             Some(s) => {
@@ -794,13 +885,18 @@ impl Collector {
             due,
             elapsed.map(|_| &self.previous),
         )?;
-        let mut events = Events::default();
+        let mut events = Events {
+            time: wall.as_secs(),
+            ..Events::default()
+        };
         if changed_boot {
             self.previous.clear();
         }
         if elapsed.is_none() {
             if self.last.is_some() || self.failed {
-                events.add(|| "observation gap".to_owned());
+                events.add(None, Evidence::Discontinuity, || {
+                    "observation gap".to_owned()
+                });
             }
             self.weather = Weather::default();
             self.churn = Churn::default();
@@ -811,22 +907,37 @@ impl Collector {
         let degraded =
             unknown_boot || scan.restricted > 0 || scan.malformed > 0 || weather == "Unknown";
         if self.degraded != degraded || self.failed {
-            events.add(|| {
+            events.add(
+                None,
                 if degraded {
-                    "collection degraded"
+                    Evidence::Degraded
                 } else {
-                    "collection recovered"
-                }
-                .to_owned()
-            });
+                    Evidence::Recovered
+                },
+                || {
+                    if degraded {
+                        "collection degraded"
+                    } else {
+                        "collection recovered"
+                    }
+                    .to_owned()
+                },
+            );
         }
         if scan.restricted + scan.malformed > 0 {
-            events.add(|| {
-                format!(
-                    "unreadable: {} restricted, {} invalid or failed",
-                    scan.restricted, scan.malformed
-                )
-            });
+            events.add(
+                None,
+                Evidence::Unreadable {
+                    restricted: scan.restricted,
+                    invalid: scan.malformed,
+                },
+                || {
+                    format!(
+                        "unreadable: {} restricted, {} invalid or failed",
+                        scan.restricted, scan.malformed
+                    )
+                },
+            );
         }
         let procs = self.reconcile(scan, clock, elapsed, &mut events);
         self.last = Some(clock);
@@ -843,6 +954,8 @@ impl Collector {
             weather,
             reason,
             events: events.finish(),
+            activity: events.activity,
+            gap: 0,
             degraded,
             latency_us: clock
                 .now
@@ -864,7 +977,9 @@ impl Collector {
         let mut rows = Vec::with_capacity(scan.live.len());
         let hz = clock_ticks_per_second();
         if self.previous.is_empty() {
-            events.add(|| format!("discovered {} processes", scan.live.len()));
+            events.add(None, Evidence::Discovered(scan.live.len()), || {
+                format!("discovered {} processes", scan.live.len())
+            });
         }
         let mut short = 0;
         for mut current in scan.live {
@@ -885,17 +1000,22 @@ impl Collector {
                         detector = old.detector;
                         changes(&old.observed.proc, &current.proc, events);
                     } else if old.misses > 0 {
-                        events.add(|| format!("observable again {}", label(id)));
+                        events.add(Some(&current.proc), Evidence::VisibleAgain, || {
+                            format!("observable again {}", label(id))
+                        });
                     }
                 }
                 old if elapsed.is_some() => {
                     if let Some(old) = old {
-                        events
-                            .add(|| format!("no longer observed {}", label(old.observed.proc.id)));
+                        events.add(Some(&old.observed.proc), Evidence::LastSeen, || {
+                            format!("no longer observed {}", label(old.observed.proc.id))
+                        });
                         short +=
                             usize::from(old.observed.proc.age < 10 && !old.observed.proc.stale);
                     }
-                    events.add(|| format!("first observed {}", label(id)));
+                    events.add(Some(&current.proc), Evidence::FirstSeen, || {
+                        format!("first observed {}", label(id))
+                    });
                 }
                 _ => (),
             }
@@ -921,7 +1041,13 @@ impl Collector {
                     } else {
                         "unobservable"
                     };
-                    events.add(|| format!("{status} {}", label(p.id)));
+                    events.add(
+                        Some(p),
+                        Evidence::Missing {
+                            restricted: *error == io::ErrorKind::PermissionDenied,
+                        },
+                        || format!("{status} {}", label(p.id)),
+                    );
                 }
                 track.misses += 1;
                 p.stale = true;
@@ -931,7 +1057,9 @@ impl Collector {
                 rows.push(p.clone());
                 next.insert(pid, track);
             } else if elapsed.is_some() {
-                events.add(|| format!("no longer observed {}", label(p.id)));
+                events.add(Some(p), Evidence::LastSeen, || {
+                    format!("no longer observed {}", label(p.id))
+                });
                 short += usize::from(p.age < 10 && !p.stale);
             }
         }
@@ -951,6 +1079,134 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discontinuity_is_recorded_at_recovery_without_inventing_lifecycle() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut collector = Collector::new(0.0, 0);
+        collector.root = dir.path().to_owned();
+        let row = dir.path().join("52");
+        fs::create_dir(&row)?;
+        fs::write(row.join("stat"), stat(52, 2, 'S', "old"))?;
+        assert!(!collector.sample()?.has_gap());
+        fs::remove_file(row.join("stat"))?;
+        assert!(collector.sample().is_err());
+        fs::write(row.join("stat"), stat(52, 4, 'R', "replacement"))?;
+        let sample = collector.sample()?;
+        assert!(sample.has_gap());
+        assert_eq!(sample.gap, 0);
+        assert!(
+            sample
+                .activity
+                .iter()
+                .any(|a| a.evidence == Evidence::Discontinuity
+                    && a.time == sample.time
+                    && a.id.is_none())
+        );
+        assert!(
+            !sample
+                .activity
+                .iter()
+                .any(|a| matches!(a.evidence, Evidence::LastSeen | Evidence::FirstSeen))
+        );
+        assert_eq!(sample.procs[0].cpu, None);
+        Ok(())
+    }
+
+    #[test]
+    fn typed_departure_keeps_last_observed_name_across_pid_reuse() -> io::Result<()> {
+        let mut collector = Collector::new(0.0, 0);
+        let clock = Clock::read()?;
+        let mut events = Events {
+            time: 1234,
+            ..Events::default()
+        };
+        let scan = |name: &str, start: u64| Scan {
+            live: vec![Observation {
+                proc: Proc {
+                    id: Id { pid: 51, start },
+                    name: name.into(),
+                    ..Proc::default()
+                },
+                ..Observation::default()
+            }],
+            ..Scan::default()
+        };
+        collector.reconcile(scan("old", 3), clock, None, &mut Events::default());
+        collector.reconcile(
+            scan("new", 4),
+            clock,
+            Some(Duration::from_secs(1)),
+            &mut events,
+        );
+        assert_eq!(
+            events.finish(),
+            ["no longer observed 51:3", "first observed 51:4"]
+        );
+        assert_eq!(events.activity.len(), 2);
+        let departure = &events.activity[0];
+        assert_eq!(departure.id, Some(Id { pid: 51, start: 3 }));
+        assert_eq!(departure.time, 1234);
+        assert_eq!(departure.name, "old");
+        assert_eq!(departure.category, Category::Departure);
+        assert_eq!(events.activity[1].name, "new");
+        assert_eq!(events.activity[1].id, Some(Id { pid: 51, start: 4 }));
+        Ok(())
+    }
+
+    #[test]
+    fn evidence_and_legacy_events_share_budget_and_priority() {
+        let mut events = Events::default();
+        for _ in 0..100 {
+            events.add(None, Evidence::Degraded, || "collection degraded".into());
+        }
+        let now = Instant::now();
+        let mut detector = Detector::default();
+        for i in 0..8 {
+            let proc = Proc {
+                name: "renderer".into(),
+                age: 60,
+                cpu: Some(if i < 4 { 8.0 } else { 80.0 + i as f32 }),
+                io: Some((50 + i) * MIB),
+                rss: (120 + i * 10) * MIB,
+                ..Proc::default()
+            };
+            detector.push(&proc, now + Duration::from_secs(i), 1.0, &mut events);
+        }
+        let raw = events.finish();
+        assert_eq!(raw.len(), EVENT_LIMIT);
+        assert_eq!(raw.len(), events.activity.len());
+        let alerts = &events.activity[60..63];
+        assert!(
+            alerts
+                .iter()
+                .all(|a| a.name == "renderer" && a.severity == Severity::Warning)
+        );
+        assert_eq!(
+            alerts[0].evidence,
+            Evidence::SustainedCpu {
+                median: 8.0,
+                floor: 68.0,
+                minimum: 84.0
+            }
+        );
+        assert_eq!(
+            alerts[1].evidence,
+            Evidence::Growth {
+                from: 120 * MIB,
+                to: 190 * MIB
+            }
+        );
+        assert_eq!(
+            alerts[2].evidence,
+            Evidence::Storage {
+                floor: 32 * MIB,
+                minimum: 54 * MIB
+            }
+        );
+        assert_eq!(events.activity[63].evidence, Evidence::Omitted(40));
+        assert_eq!(raw[63], "40 additional events omitted");
+    }
 
     fn stat(pid: u32, start: u64, state: char, name: &str) -> String {
         format!(

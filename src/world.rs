@@ -30,6 +30,7 @@ struct Resident {
     state: char,
     cpu: f32,
     phase: f32,
+    leader: Option<(u64, i32)>,
     arrival: Option<(u64, i32, i32)>,
 }
 
@@ -41,7 +42,11 @@ pub struct World {
     spirits: VecDeque<(u64, Actor)>,
 }
 
-fn seed(id: Id) -> u64 {
+pub(crate) fn sprite_style(seed: u64) -> u64 {
+    let hash = seed.wrapping_mul(0x9e3779b97f4a7c15);
+    hash ^ (hash >> 47) ^ (hash >> 23)
+}
+pub fn seed(id: Id) -> u64 {
     let mut n = id.start ^ u64::from(id.pid).rotate_left(32);
     n = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
     n = (n ^ (n >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
@@ -83,6 +88,19 @@ fn groups(sample: &Sample) -> Vec<(u8, Vec<usize>)> {
     result
 }
 
+#[rustfmt::skip]
+const MEADOW: &[(i32, i32)] = &[
+    (431, 283), (468, 280), (604, 278),
+    (408, 318), (443, 317), (511, 315),
+    (204, 336), (238, 331), (273, 333), (310, 328), (344, 332),
+    (193, 369), (227, 368), (261, 367), (295, 365), (329, 365),
+    (363, 364), (397, 365), (431, 363), (465, 366), (499, 361),
+    (211, 406), (245, 401), (279, 403), (313, 398), (347, 403),
+    (381, 396), (415, 402), (449, 398), (551, 395),
+    (687, 353), (723, 359), (762, 352),
+    (709, 393), (741, 399), (773, 406),
+];
+
 fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
     let (cx, cy) = match kind {
         1 => (660, 330),
@@ -98,27 +116,19 @@ fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
         cx + (seed % 301) as i32 - 150,
         cy + ((seed >> 16) % 171) as i32 - 85,
     );
-    let rows: i32 = if kind == MOLE { 2 } else { 4 };
-    (0..rows)
-        .flat_map(|row| {
-            (0..13).map(move |col| {
-                let x = 196 + col * 46 + (row % 2) * 19;
-                let y = if kind == MOLE {
-                    462 + row * 42
-                } else {
-                    278 + row * 39
-                };
-                (
-                    x + (row * 3 + col * 5) % 9 - 4,
-                    y + (col * 3 + row * 7) % 9 - 4,
-                )
-            })
-        })
-        .filter(|&(x, y)| (x - 480).abs() >= 38 || (y - 320).abs() >= 38)
-        .filter(|&(x, y)| y >= 310 || (375..635).contains(&x) || x < 235)
-        .filter(|&(x, y)| y > 430 || !(547..622).contains(&x) || (339..370).contains(&y))
+    let distance = |&(x, y): &(i32, i32)| (x - target.0).pow(2) + (y - target.1).pow(2);
+    if kind == MOLE {
+        return (0..2)
+            .flat_map(|row| (0..18).map(move |col| (194 + col * 33 + row * 16, 462 + row * 42)))
+            .filter(|p| !taken.contains(p))
+            .min_by_key(distance)
+            .unwrap_or((cx, cy));
+    }
+    MEADOW
+        .iter()
+        .copied()
         .filter(|p| !taken.contains(p))
-        .min_by_key(|&(x, y)| (x - target.0).pow(2) + (y - target.1).pow(2))
+        .min_by_key(distance)
         .unwrap_or((cx, cy))
 }
 
@@ -167,6 +177,7 @@ impl Resident {
             state,
             cpu,
             phase: (seed % 1000) as f32 / 1000.0,
+            leader: None,
             arrival: None,
         }
     }
@@ -194,8 +205,15 @@ impl Resident {
         (self.phase + elapsed as f32 * 0.001 * self.speed()).fract()
     }
 
-    fn draw(&self, elapsed: u64, ms: u64, reduced: bool) -> Actor {
-        let mut a = self.actor.clone();
+    fn draw(&self, elapsed: u64, ms: u64, reduced: bool, details: bool) -> Actor {
+        let mut a = Actor {
+            members: if details {
+                self.actor.members.clone()
+            } else {
+                Vec::new()
+            },
+            ..self.actor
+        };
         if reduced {
             return a;
         }
@@ -207,15 +225,20 @@ impl Resident {
             'D' => a.frame %= 2,
             _ if a.sleep => a.y += (wave * 0.8).round() as i32,
             _ => {
-                a.x += (wave * 3.0).round() as i32;
-                a.y -= (wave.abs() * 2.0).round() as i32;
+                let (pace, direction) = self.leader.unwrap_or((a.seed, 0));
+                let delay = if direction == 0 { 0 } else { 360 };
+                let step = (ms.saturating_sub(delay) % 6400 + pace % 6400) % 6400;
+                let walk = (step as i32 - 3200).abs() - 1600;
+                a.x += walk / 400 + direction;
+                a.y -= (1.0 - wave.abs()).round() as i32;
             }
         }
         if let Some((born, x, y)) = self.arrival {
-            let remaining = ARRIVAL_MS.saturating_sub(ms.saturating_sub(born)) as i32;
-            a.x += (x - a.x) * remaining / ARRIVAL_MS as i32;
-            a.y += (y - a.y) * remaining / ARRIVAL_MS as i32;
-            a.size -= (a.size - 20) * remaining / ARRIVAL_MS as i32;
+            let t = ms.saturating_sub(born).min(ARRIVAL_MS) as f32 / ARRIVAL_MS as f32;
+            let remaining = 1.0 - t * t * (3.0 - 2.0 * t);
+            a.x += ((x - a.x) as f32 * remaining).round() as i32;
+            a.y += ((y - a.y) as f32 * remaining - 36.0 * t * (1.0 - t)).round() as i32;
+            a.size -= ((a.size - 20) as f32 * remaining).round() as i32;
         }
         a
     }
@@ -237,24 +260,32 @@ impl World {
         let mut occupied = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
         for (kind, ps) in groups(s) {
-            let old = self
-                .live
-                .iter()
-                .find(|r| r.actor.kind == kind && r.actor.id == s.procs[ps[0]].id);
+            let home = habitat(&s.procs[ps[0]]);
+            let old = self.live.iter().find(|r| {
+                r.actor.kind == kind
+                    && r.actor.id == s.procs[ps[0]].id
+                    && (r.actor.y > 430) == (home == MOLE)
+            });
             if let Some(r) = old {
                 occupied.insert((r.actor.x, r.actor.y));
             }
-            batches.push((kind, ps, old));
+            batches.push((kind, home, ps, old));
         }
         let mut positions = HashMap::with_capacity(s.procs.len());
         let mut live = Vec::with_capacity(batches.len());
-        let mut arrivals = Vec::new();
-        for (kind, ps, old) in batches {
+        let mut representatives = Vec::with_capacity(batches.len());
+        for (kind, home, ps, old) in batches {
             let id = s.procs[ps[0]].id;
-            let (x, y) = old.map_or_else(
-                || pick_spot(habitat(&s.procs[ps[0]]), seed(id), &occupied),
-                |r| (r.actor.x, r.actor.y),
-            );
+            let (x, y) = old
+                .map(|r| (r.actor.x, r.actor.y))
+                .or_else(|| {
+                    self.position(id).filter(|p| {
+                        !occupied.contains(p)
+                            && (p.1 > 430) == (home == MOLE)
+                            && (*p != (480, 320) || home == MASCOT)
+                    })
+                })
+                .unwrap_or_else(|| pick_spot(home, seed(id), &occupied));
             occupied.insert((x, y));
             for &i in &ps {
                 positions.insert(s.procs[i].id, (x, y));
@@ -262,20 +293,27 @@ impl World {
             let mut resident = Resident::new(s, kind, &ps, (x, y));
             if let Some(prev) = old {
                 resident.continue_from(prev, elapsed, ms);
-            } else if self.last.is_some() && !self.positions.contains_key(&id) {
-                arrivals.push((live.len(), ps[0]));
             }
+            representatives.push(ps[0]);
             live.push(resident);
         }
-        if !arrivals.is_empty() {
-            let links = parents(s);
-            for (actor, process) in arrivals {
-                let resident = &mut live[actor];
-                let a = &resident.actor;
-                let offset = if a.kind == MOLE && a.y > 490 { -6 } else { 6 };
-                let start = links[process]
-                    .and_then(|i| positions.get(&s.procs[i].id).copied())
-                    .filter(|&(_, py)| (py > 430) == (a.kind == MOLE))
+        let links = parents(s);
+        for (resident, process) in live.iter_mut().zip(representatives) {
+            let a = &resident.actor;
+            let parent = links[process]
+                .map(|i| s.procs[i].id)
+                .and_then(|id| positions.get(&id).map(|&p| (id, p)))
+                .filter(|&(_, (px, py))| (px, py) != (a.x, a.y) && (py > 430) == (a.y > 430));
+            if let Some((id, (px, py))) = parent
+                && (px - a.x).abs() <= 100
+                && (py - a.y).abs() <= 50
+            {
+                resident.leader = Some((seed(id), (px - a.x).signum()));
+            }
+            if self.last.is_some() && !self.positions.contains_key(&a.id) {
+                let offset = if a.y > 490 { -6 } else { 6 };
+                let start = parent
+                    .map(|(_, p)| p)
                     .map_or((a.x, a.y + offset), |(px, py)| {
                         (px + if px < a.x { 24 } else { -24 }, py)
                     });
@@ -328,18 +366,34 @@ impl World {
     }
 
     pub fn visible(&self, ms: u64, reduced: bool) -> Vec<Actor> {
+        self.frame(ms, reduced, true)
+    }
+
+    pub fn display(&self, ms: u64, reduced: bool) -> Vec<Actor> {
+        self.frame(ms, reduced, false)
+    }
+
+    fn frame(&self, ms: u64, reduced: bool, details: bool) -> Vec<Actor> {
         let elapsed = self
             .last
             .as_ref()
             .map_or(0, |last| ms.saturating_sub(last.2));
         let mut actors = Vec::with_capacity(self.live.len() + self.spirits.len());
-        actors.extend(self.live.iter().map(|r| r.draw(elapsed, ms, reduced)));
+        actors.extend(
+            self.live
+                .iter()
+                .map(|r| r.draw(elapsed, ms, reduced, details)),
+        );
         for (at, a) in &self.spirits {
             let age = ms.saturating_sub(*at);
             if age < FAREWELL_MS {
                 let mut spirit = a.clone();
                 if !reduced {
-                    spirit.y -= (age / 40) as i32;
+                    let t = age as f32 / FAREWELL_MS as f32;
+                    spirit.y -= (t * (22.0 + 20.0 * t)).round() as i32;
+                    let drift = if spirit.seed & 1 == 0 { 1 } else { -1 };
+                    spirit.x += drift * (t * (32.0 - 28.0 * t)).round() as i32;
+                    spirit.size -= (13.0 * t * t).round() as i32;
                     spirit.frame = (age * 4 / FAREWELL_MS) as u8;
                 }
                 actors.push(spirit);
@@ -467,6 +521,109 @@ mod tests {
             procs: (1..=n).map(process).collect(),
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn meadow_anchors_clear_landmarks_and_each_other() {
+        let mut slots = MEADOW.to_vec();
+        assert!(slots.len() >= LIVE);
+        slots.push((480, 320));
+        for (i, &(x, y)) in slots.iter().enumerate() {
+            assert!(
+                slots[..i]
+                    .iter()
+                    .all(|&(u, v)| (x - u).abs().max((y - v).abs()) >= 31)
+            );
+            assert!(y >= 325 || !(228..380).contains(&x));
+            assert!(y >= 338 || !(620..795).contains(&x));
+            let water = match y {
+                ..=290 => 487..589,
+                291..=333 => 522..606,
+                334..=378 => 520..670,
+                _ => 570..700,
+            };
+            assert!(!water.contains(&x));
+        }
+    }
+
+    #[test]
+    fn pack_tunnel_moves_and_display_cost_are_bounded() {
+        let s = chain(10_000);
+        let mut world = World::default();
+        world.update(&s, 0);
+        world.place(&s, 100, |_| MOLE);
+        let display = world.display(400, false);
+        assert_eq!(display.len(), LIVE);
+        assert_eq!(
+            display.iter().map(|a| a.count).sum::<usize>(),
+            s.procs.len()
+        );
+        let positions: HashSet<_> = world
+            .display(400, true)
+            .iter()
+            .map(|a| (a.x, a.y))
+            .collect();
+        assert_eq!(positions.len(), LIVE);
+        assert!(positions.iter().all(|p| p.1 > 430));
+        let mut detailed = world.visible(400, false);
+        assert!(detailed.iter().any(|a| a.members.len() > 100));
+        for a in &mut detailed {
+            a.members.clear();
+        }
+        assert_eq!(display, detailed);
+    }
+
+    #[test]
+    fn handover_keeps_the_group_anchor_and_only_the_exit_becomes_a_spirit() {
+        let mut s = chain(100);
+        for p in &mut s.procs {
+            p.kind = MOLE;
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        let previous = s.procs.remove(0).id;
+        let replacement = s.procs[0].id;
+        let center = world.position(previous);
+        world.update(&s, 1000);
+        assert_eq!(world.position(previous), None);
+        assert_eq!(world.position(replacement), center);
+        let visible = world.visible(1000, false);
+        let spirits: Vec<_> = visible
+            .iter()
+            .filter(|a| a.kind == FAREWELL)
+            .map(|a| a.id)
+            .collect();
+        assert_eq!(spirits, [previous]);
+        assert!(
+            visible
+                .iter()
+                .any(|a| a.id == replacement && a.count == 88 && !a.members.contains(&previous))
+        );
+    }
+
+    #[test]
+    fn nearby_children_follow_only_fresh_links_and_spirits_dissolve() {
+        let mut s = chain(12);
+        for p in &mut s.procs {
+            p.kind = 0;
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        assert!(world.live.iter().any(|r| r.leader.is_some()));
+        for p in &mut s.procs {
+            p.stale = true;
+        }
+        world.update(&s, 300);
+        assert!(world.live.iter().all(|r| r.leader.is_none()));
+        world.update(&chain(0), 500);
+        let early = world.display(500, false);
+        let late = world.display(1800, false);
+        assert!(late.iter().all(|a| {
+            early
+                .iter()
+                .any(|b| a.id == b.id && a.y < b.y && a.size < b.size)
+        }));
+        assert_eq!(early, world.display(1800, true));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+pub use crate::activity::{Activity, Category, Evidence, Severity};
 use serde::{Deserialize, Serialize};
 pub const SPECIES: [&str; 8] = [
     "Mochi", "Crabbie", "Shroomie", "Nekomata", "Dorami", "Mogura", "Ghost", "Mochida",
@@ -36,8 +37,25 @@ pub struct Sample {
     pub weather: String,
     pub reason: String,
     pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub activity: Vec<Activity>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub gap: u64,
     pub degraded: bool,
     pub latency_us: u64,
+}
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+impl Sample {
+    pub fn has_gap(&self) -> bool {
+        self.gap != 0
+            || self
+                .activity
+                .iter()
+                .any(|a| matches!(a.evidence, Evidence::Discontinuity))
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Device {
