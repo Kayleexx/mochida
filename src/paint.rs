@@ -218,11 +218,17 @@ impl Canvas {
         (_, y0, _, y1): (i32, i32, i32, i32),
     ) {
         let first = y0.max(0) as usize;
-        let last = (y1 as usize).min(self.h as usize);
-        if first >= last {
+        let mut last = (y1 as usize).min(self.h as usize);
+        // A canvas is rounded up to the window when it is scaled down, so the
+        // last band can reach past the presented buffer.
+        while last > first && last * k * stride > dest.len() {
+            last -= 1;
+        }
+        if first >= last || first * self.w as usize >= self.data.len() {
             return;
         }
-        let source = &self.data[first * self.w as usize..last * self.w as usize];
+        let source =
+            &self.data[first * self.w as usize..(last * self.w as usize).min(self.data.len())];
         let target = &mut dest[first * k * stride..last * k * stride];
         for (src, rows) in source
             .chunks_exact(self.w as usize)
@@ -378,5 +384,31 @@ mod tests {
         let mut dest = [0; 15];
         c.expand(&mut dest, 5, 2);
         assert_eq!(dest, [1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn a_band_never_writes_past_the_presented_buffer() {
+        // A rounded-up canvas row can reach past a buffer that only has room for
+        // the window, which must clip instead of panicking.
+        let mut c = Canvas::new(3, 3);
+        c.fill(0, 0, 3, 3, 7);
+        let mut dest = [0; 10];
+        c.expand_band(&mut dest, 3, 2, (0, 0, 3, 3));
+        assert_eq!(
+            dest,
+            [7, 7, 7, 7, 7, 7, 0, 0, 0, 0],
+            "the band stops where the buffer does"
+        );
+    }
+
+    #[test]
+    fn marks_report_only_what_was_drawn() {
+        let mut c = Canvas::new(64, 64);
+        c.clear_marks();
+        c.fill(10, 10, 4, 4, 1);
+        let bands = c.bands();
+        assert_eq!(bands, vec![(0, 0, 20, 20)], "one cell holds the mark");
+        c.clear_marks();
+        assert!(c.bands().is_empty());
     }
 }
