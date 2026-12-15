@@ -192,8 +192,9 @@ plus a gate, measured on the pull request that introduced them:
 | gui | release build, benchmark, `gui.py`, `wayland.py`, package, artifact | 2 m 27 s |
 
 Wall clock is the slowest job, 2 m 27 s, against 4 m 25 s for the sequential
-job — about 1 m 58 s saved — and a documentation-only push runs `changes`,
-`format` and `audit` only (46 s) because every heavy step carries the same
+job — about 1 m 58 s saved. A documentation-only push took 52 s start to finish
+(changes 11 s, format 15 s, audit 22 s, and the two gated jobs finishing in 19 s
+and 14 s without compiling anything) because every heavy step carries the same
 code-change gate. sccache and the dependency cache are unchanged; nothing in
 the suite was removed or weakened to get there.
 
