@@ -93,6 +93,17 @@ struct Probe {
 struct Index {
     labels: HashMap<String, String>,
     commands: HashMap<String, Option<String>>,
+    /// Executable basenames whose desktop path is a wrapper — a script or a
+    /// link that starts another file. Brave on Arch runs `/opt/brave-bin/brave`
+    /// from the script `/usr/bin/brave`, so the absolute path alone cannot name
+    /// it. Only wrappers are recorded here, and only when exactly one entry
+    /// claims that basename: a name shared by two entries matches nothing,
+    /// because a guess is worse than an unknown.
+    wrappers: HashMap<String, Option<String>>,
+    /// The desktop entry that owns each executable basename. A name is only
+    /// matchable when exactly one entry claims it, so a second, different entry
+    /// with the same basename takes the name away.
+    claims: HashMap<String, String>,
     local: HashSet<String>,
 }
 
@@ -190,6 +201,8 @@ impl Resolver {
                     // command matches stop being trustworthy.
                     if dir.exists() {
                         index.commands.clear();
+                        index.wrappers.clear();
+                        index.claims.clear();
                     }
                     continue;
                 }
@@ -205,9 +218,13 @@ impl Resolver {
                     // otherwise only the session's own data home qualifies.
                     let local = *cursor > 1
                         && (*cursor <= self.local_dirs + 1 || user_dir(root, &dirs[*cursor - 1]));
-                    index.add(&entry.path(), local);
+                    index.add(&entry.path(), local, root);
                 }
-                _ => index.commands.clear(),
+                _ => {
+                    index.commands.clear();
+                    index.wrappers.clear();
+                    index.claims.clear()
+                }
             }
         }
     }
@@ -460,6 +477,42 @@ fn known(exe: &str) -> Option<&'static str> {
     })
 }
 
+/// A desktop entry can name a launcher rather than a program: a shell script or
+/// a symlink whose target has a different name. Following it is the only way to
+/// connect `/usr/bin/brave` to the browser that actually runs as
+/// `/opt/brave-bin/brave`, and it is a fact of the filesystem, not a guess.
+fn launches_elsewhere(root: &Path, exe: &str) -> bool {
+    // Fixtures keep the same tree under their own root, so the probe follows
+    // the executable inside it rather than touching the host's own files.
+    let probe = if root == Path::new("/proc") {
+        PathBuf::from(exe)
+    } else {
+        root.join(exe.trim_start_matches('/'))
+    };
+    let path = probe.as_path();
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return fs::read_link(path)
+            .ok()
+            .and_then(|t| {
+                t.file_name()
+                    .map(|n| n != path.file_name().unwrap_or_default())
+            })
+            .unwrap_or(true);
+    }
+    let Ok(file) = File::options()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut head = [0u8; 2];
+    use std::io::Read as _;
+    file.take(2).read_exact(&mut head).is_ok() && &head == b"#!"
+}
+
 fn identifier(s: &str) -> bool {
     (1..=128).contains(&s.len())
         && s.bytes()
@@ -509,7 +562,7 @@ fn command(exec: &str) -> Option<String> {
 }
 
 impl Index {
-    fn add(&mut self, path: &Path, local: bool) -> Option<()> {
+    fn add(&mut self, path: &Path, local: bool, root: &Path) -> Option<()> {
         let id = path.file_name()?.to_str()?.strip_suffix(".desktop")?;
         if !identifier(id) {
             return None;
@@ -555,6 +608,27 @@ impl Index {
         }
         self.labels.insert(id.into(), name.into());
         if let Some(exe) = exec {
+            if let Some(base) = exe.rsplit('/').next() {
+                // Two entries naming the same program leave the basename
+                // unusable, and so does one entry that names a real binary:
+                // only a lone entry whose path merely launches another file
+                // can speak for that basename. Counting every claim means the
+                // order the entries are read in cannot change the answer.
+                // The same entry can be read twice — a user copy overrides the
+                // system one — so only a different entry takes the name away.
+                match self.claims.get(base) {
+                    None => {
+                        self.claims.insert(base.to_owned(), id.to_owned());
+                        if launches_elsewhere(root, &exe) {
+                            self.wrappers.insert(base.to_owned(), Some(id.into()));
+                        }
+                    }
+                    Some(owner) if owner == id => (),
+                    Some(_) => {
+                        self.wrappers.insert(base.to_owned(), None);
+                    }
+                }
+            }
             self.commands
                 .entry(exe)
                 .and_modify(|v| *v = None)
@@ -608,6 +682,23 @@ impl Index {
                     "Desktop entry + executable"
                 },
                 !local,
+            ));
+        }
+        if let Some(id) = exe
+            .and_then(|e| e.rsplit('/').next())
+            .filter(|base| {
+                self.claims.get(*base).is_some_and(|owner| {
+                    self.wrappers.get(*base).and_then(Option::as_deref) == Some(owner)
+                })
+            })
+            .and_then(|base| self.wrappers.get(base))
+            .and_then(Option::as_deref)
+        {
+            return Some(family(
+                ("desktop", id),
+                self.labels.get(id)?,
+                "Desktop entry wrapper",
+                false,
             ));
         }
         if let Some(scope) = scope
@@ -1024,6 +1115,54 @@ mod tests {
         );
         assert_eq!(user_app.evidence, "User desktop entry + executable");
         assert!(!app(&s.procs[2])?.verified);
+        Ok(())
+    }
+
+    #[test]
+    fn a_wrapper_basename_is_dropped_by_a_second_entry() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = tmp.path().join("proc");
+        let apps = tmp.path().join("applications");
+        fs::create_dir_all(root.join("usr/bin"))?;
+        fs::create_dir_all(&apps)?;
+        // A launcher that starts another file speaks for its basename.
+        fs::write(
+            root.join("usr/bin/browser"),
+            "#!/bin/sh\nexec /opt/browser/browser\n",
+        )?;
+        fs::write(
+            apps.join("org.example.Browser.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Example Browser\nExec=/usr/bin/browser\n",
+        )?;
+        let mut index = Index::default();
+        index.add(&apps.join("org.example.Browser.desktop"), false, &root);
+        let app = index
+            .identify(Some("/opt/browser/browser"), None)
+            .ok_or_else(|| io::Error::other("a wrapper basename should match"))?;
+        assert_eq!(
+            (app.label.as_str(), app.verified),
+            ("Example Browser", false)
+        );
+        // A second entry naming a real binary at that basename means the name
+        // no longer identifies one program, so it stops matching.
+        fs::write(
+            apps.join("org.example.Other.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Other Browser\nExec=/tmp/browser\n",
+        )?;
+        index.add(&apps.join("org.example.Other.desktop"), false, &root);
+        assert!(
+            index.identify(Some("/opt/browser/browser"), None).is_none(),
+            "an ambiguous basename matches nothing"
+        );
+        // Reading the real binary first changes nothing: the claim count decides.
+        let mut reversed = Index::default();
+        reversed.add(&apps.join("org.example.Other.desktop"), false, &root);
+        reversed.add(&apps.join("org.example.Browser.desktop"), false, &root);
+        assert!(
+            reversed
+                .identify(Some("/opt/browser/browser"), None)
+                .is_none()
+        );
         Ok(())
     }
 

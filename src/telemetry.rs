@@ -1,6 +1,6 @@
 use crate::{gpu::Gpu, model::*};
 use rustix::{
-    fs::{Mode, OFlags, openat},
+    fs::{Mode, OFlags, fstat, openat},
     param::{clock_ticks_per_second, page_size},
     time::{ClockId, clock_gettime},
 };
@@ -15,6 +15,11 @@ use std::{
 
 const MIB: u64 = 1024 * 1024;
 const EVENT_LIMIT: usize = 64;
+/// A resident at least this large is one a reader is likely to inspect, so its
+/// proportional memory is worth a `smaps_rollup` read.
+const PSS_MIN: u64 = 128 * 1024 * 1024;
+/// Reads per sample, whatever the machine holds: this is the whole cost bound.
+const PSS_CAP: u32 = 16;
 const GAP: Duration = Duration::from_secs(30);
 const MAX_TASKS: usize = 65_536;
 
@@ -180,6 +185,7 @@ fn observe(
     self_pid: Option<u32>,
     buf: &mut Vec<u8>,
     gpu: Option<&mut Gpu>,
+    pss: bool,
 ) -> io::Result<Observation> {
     let dir = process_dir(path)?;
     let at = Instant::now();
@@ -187,10 +193,15 @@ fn observe(
         .filter(|o| o.proc.id.pid == pid)
         .ok_or(io::ErrorKind::InvalidData)?;
     o.at = Some(at);
+    // `Uid:` carries the real user, which is the one a reader expects; the
+    // owner of the process directory is only the effective user, and root for a
+    // non-dumpable process such as a setuid helper. The directory is therefore
+    // a fallback for a record whose status cannot be read.
     o.proc.uid = read_at(&dir, c"status", buf)
         .ok()
         .and_then(|b| number(b, b"Uid:", b""))
-        .and_then(|n| n.try_into().ok());
+        .and_then(|n| n.try_into().ok())
+        .or_else(|| fstat(&dir).ok().map(|meta| meta.st_uid));
     o.disk_at = Some(Instant::now());
     o.disk = read_at(&dir, c"io", buf).ok().and_then(|b| {
         Some((
@@ -198,7 +209,10 @@ fn observe(
             number(b, b"write_bytes:", b"")?,
         ))
     });
-    if o.proc.kind == 7 {
+    // Proportional memory costs a separate read of `smaps_rollup`, so it is
+    // read for this program itself and for the large residents a reader
+    // actually inspects, always within a fixed budget per sample.
+    if o.proc.kind == 7 || pss {
         o.proc.pss = read_at(&dir, c"smaps_rollup", buf)
             .ok()
             .and_then(|b| kib(b, b"Pss:"));
@@ -789,6 +803,7 @@ impl Scan {
         };
         let mut scratch = Vec::with_capacity(4096);
         let mut file = PathBuf::with_capacity(128);
+        let mut pss_left = PSS_CAP;
         let mut pidbuf = String::with_capacity(12);
         let self_pid = fs::read_link(root.join("self"))
             .ok()
@@ -808,15 +823,33 @@ impl Scan {
                 scan.missing.insert(pid, *kind);
                 continue;
             }
+            // A large resident whose proportional memory is due takes the full
+            // path: the idle shortcut cannot read `smaps_rollup`, so its PSS
+            // would otherwise drop to unavailable whenever it fell asleep.
+            let large = previous
+                .and_then(|map| map.get(&pid))
+                .is_some_and(|o| o.observed.proc.rss >= PSS_MIN);
+            let pss = large && pss_left > 0;
             if Some(pid) != self_pid
                 && (!due || !gpu.probing())
+                && !pss
                 && let Some(old) = previous.and_then(|map| map.get(&pid))
                 && let Some(light) = idle_stat(&path, &mut file, &old.observed, &mut scratch)
             {
                 scan.live.push(light);
                 continue;
             }
-            match observe(&path, pid, self_pid, &mut scratch, due.then_some(&mut *gpu)) {
+            if pss {
+                pss_left -= 1
+            }
+            match observe(
+                &path,
+                pid,
+                self_pid,
+                &mut scratch,
+                due.then_some(&mut *gpu),
+                pss,
+            ) {
                 Ok(o) => scan.live.push(o),
                 Err(error) => match error.kind() {
                     io::ErrorKind::PermissionDenied => {
@@ -1202,6 +1235,9 @@ mod tests {
         for _ in 0..2 {
             let sample = c.sample()?;
             assert_eq!((sample.procs[0].kind, sample.procs[0].pss), (0, None));
+            // The fixture writes no `Uid:` line, so the reading comes from the
+            // owner of the process directory, whichever runner this is.
+            assert!(sample.procs[0].uid.is_some());
             assert_eq!(
                 (sample.procs[1].kind, sample.procs[1].pss),
                 (7, Some(17 * 1024))
@@ -1732,6 +1768,9 @@ mod tests {
         let mut c = Collector::new(1.0, 0);
         c.root.clone_from(&root);
         let first = c.sample()?;
+        // The user comes from the owner of the process directory, so the
+        // fixture's own owner is the expected value.
+        // `Uid:` carries the real user, which is what a reader expects.
         assert_eq!(first.procs[0].uid, Some(42));
         assert_eq!(first.procs[0].cpu, None);
         assert_eq!(first.procs[0].io, None);
@@ -1793,7 +1832,14 @@ mod tests {
     fn kernel_records_for_self_and_an_owned_child() -> io::Result<()> {
         let mut buf = Vec::new();
         let own = std::process::id();
-        let myself = observe(Path::new("/proc/self"), own, Some(own), &mut buf, None)?;
+        let myself = observe(
+            Path::new("/proc/self"),
+            own,
+            Some(own),
+            &mut buf,
+            None,
+            false,
+        )?;
         assert_eq!(myself.proc.kind, 7);
         assert_eq!(myself.proc.id.pid, own);
         let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn()?;
@@ -1801,13 +1847,13 @@ mod tests {
         let path = Path::new("/proc").join(pid.to_string());
         let record = (|| -> io::Result<_> {
             let dir = File::open(&path)?;
-            let mut snapshot = observe(&path, pid, Some(own), &mut buf, None)?;
+            let mut snapshot = observe(&path, pid, Some(own), &mut buf, None, true)?;
             for _ in 0..50 {
                 if snapshot.proc.state == 'S' {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
-                snapshot = observe(&path, pid, Some(own), &mut buf, None)?;
+                snapshot = observe(&path, pid, Some(own), &mut buf, None, true)?;
             }
             Ok((snapshot.proc, dir))
         })();
