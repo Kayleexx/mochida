@@ -481,7 +481,13 @@ fn narrow_panels_and_static_motion() -> Result<()> {
     let first = b.data.clone();
     ui.boot -= Duration::from_secs(5);
     ui.draw(&mut b);
-    assert_eq!(first, b.data);
+    if let Some(n) = first.iter().zip(&b.data).position(|(a, b)| a != b) {
+        return Err(format!(
+            "frame changed at pixel {} ({}x): {:x} -> {:x}",
+            n, b.w, first[n], b.data[n]
+        )
+        .into());
+    }
     Ok(())
 }
 #[test]

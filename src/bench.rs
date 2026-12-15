@@ -95,6 +95,46 @@ pub fn run() -> Result<()> {
                 Ok(())
             })?;
         }
+        #[cfg(feature = "gui")]
+        {
+            let land: Vec<u32> = (0..960 * 540).map(|n| (n % 251) as u32).collect();
+            let mut b = crate::paint::Canvas::new(640, 360);
+            measure("terrain copy", 100, || {
+                let (ox, oy, z, mx, my) = (0i32, 0i32, 2i32, 0i32, 0i32);
+                for (y, row) in b.data.as_chunks_mut::<640>().0.iter_mut().enumerate() {
+                    let wy = ((y as i32 - my) / z + oy).clamp(0, 539);
+                    let source = &land[(wy * 960) as usize..][..960];
+                    if z == 2 && mx == 0 {
+                        for (pair, c) in row
+                            .as_chunks_mut::<2>()
+                            .0
+                            .iter_mut()
+                            .zip(&source[ox as usize..])
+                        {
+                            *pair = [*c; 2]
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            measure("terrain divide", 100, || {
+                let (ox, oy, z, mx, my) = (0i32, 0i32, 2i32, 0i32, 0i32);
+                for (y, row) in b.data.as_chunks_mut::<640>().0.iter_mut().enumerate() {
+                    let wy = ((y as i32 - my) / z + oy).clamp(0, 539);
+                    for (x, c) in row.iter_mut().enumerate() {
+                        *c = land[(wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize]
+                    }
+                }
+                Ok(())
+            })?;
+            measure("36 stamps", 100, || {
+                for n in 0..36u64 {
+                    let pixels = crate::art::sprite((n % 8) as u8, n, (n % 4) as u8, false, 1);
+                    b.stamp(n as i32 * 8, 40, 24, &pixels)
+                }
+                Ok(())
+            })?;
+        }
         let mut db = Store::open(&path, 7, 100)?;
         measure("store", 20, || {
             s.time += 1;

@@ -118,7 +118,7 @@ pub fn decorate(
             field.glow(x, y, (12, 12), 0xffba56, 62 + sway(t + x, 24));
             field.mark(x - 2, y - 1, 2, 3, 0xffed9a);
         }
-        for i in 0..30 {
+        for i in 0..14 {
             let x = 22 + (i * 197) % 910 + sway(t / 2 + i * 5, 9);
             let y = 266 + (i * i * 43) % 146 + sway(t / 3 + i * 7, 6);
             let pulse = sway(t + i * 7, 65);
@@ -128,7 +128,7 @@ pub fn decorate(
             }
         }
     } else {
-        for i in 0..44 {
+        for i in 0..22 {
             let age = (t + i * 47) % 201;
             let x = (i * 173 + age * if windy { 3 } else { 1 } + sway(t / 2 + i, 6)) % 960;
             let y = 124 + (i * 73) % 98 + age;
@@ -139,7 +139,7 @@ pub fn decorate(
     let tick = (ms / 40 % 1_000_000) as i32;
     match weather {
         Some("Rain") => {
-            for i in 0..190 {
+            for i in 0..120 {
                 let x = (i * 223 + tick) % 960;
                 let y = (i * i * 41 + tick * 6) % 422;
                 let c = if night { 0x839ec5 } else { 0xbddcea };

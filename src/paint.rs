@@ -10,10 +10,16 @@ pub const MOSS: u32 = 0x315952;
 pub const PINK: u32 = 0xffaca3;
 pub const SHADE: u32 = 0x674959;
 pub const PAPER: u32 = 0xefd6ad;
+/// Side of the square cells a frame records its damage in. Twenty pixels keeps
+/// the band list short without widening what has to be re-presented.
+const CELL: i32 = 20;
+
 pub struct Canvas {
     pub w: i32,
     pub h: i32,
     pub data: Vec<u32>,
+    marks: Vec<u64>,
+    cells: i32,
 }
 impl Canvas {
     pub fn new(w: i32, h: i32) -> Self {
@@ -21,9 +27,58 @@ impl Canvas {
             w,
             h,
             data: vec![0; (w * h) as usize],
+            marks: vec![0; (w.max(1) / CELL + 2) as usize],
+            cells: (w.max(1) / CELL + 2).max(1),
         }
     }
+    /// Record the cells a draw touched, so the frame can present only them.
+    fn mark(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let x0 = (x.max(0) / CELL).min(self.cells - 1);
+        let x1 = ((x + w - 1).max(0) / CELL).min(self.cells - 1);
+        let y0 = (y.max(0) / CELL).min(self.h / CELL);
+        let y1 = ((y + h - 1).max(0) / CELL).min(self.h / CELL);
+        let width = (x1 - x0 + 1).max(1) as u32;
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            ((1u64 << width) - 1) << (x0 as u32).min(63)
+        };
+        for row in y0..=y1 {
+            if let Some(slot) = self.marks.get_mut(row as usize) {
+                *slot |= mask;
+            }
+        }
+    }
+    /// Forget the damage of the frame that is about to be drawn.
+    pub fn clear_marks(&mut self) {
+        self.marks.fill(0);
+    }
+    /// Damage as horizontal bands in canvas coordinates, one per touched row of
+    /// cells, so a frame that only moved sprites presents a small region.
+    pub fn bands(&self) -> Vec<(i32, i32, i32, i32)> {
+        let mut out: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(8);
+        for (row, bits) in self.marks.iter().enumerate() {
+            if *bits == 0 {
+                continue;
+            }
+            let first = bits.trailing_zeros() as i32;
+            let last = 63 - bits.leading_zeros() as i32;
+            let y0 = row as i32 * CELL;
+            let band = (first * CELL, y0, (last + 1) * CELL, (y0 + CELL).min(self.h));
+            match out.last_mut() {
+                Some(open) if open.1 == band.1 && open.0 == band.0 && open.2 == band.2 => {
+                    open.3 = band.3
+                }
+                _ => out.push(band),
+            }
+        }
+        out
+    }
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        self.mark(x, y, w, h);
         let left = x.max(0);
         let right = (x + w).min(self.w);
         if left >= right {
@@ -47,6 +102,7 @@ impl Canvas {
         self.scaled(x, y, s, c, 1, self.w - x)
     }
     pub fn label(&mut self, x: i32, y: i32, s: &str, c: u32, k: i32, width: i32) {
+        self.mark(x, y, width.min(self.w - x).max(0), HEIGHT);
         if k != 1 {
             return self.scaled(x, y, s, c, k, width);
         }
@@ -129,12 +185,65 @@ impl Canvas {
         }
     }
     pub fn stamp(&mut self, x: i32, y: i32, size: i32, pixels: &[u32; 576]) {
+        self.mark(x, y, size, size);
+        if size <= 0 {
+            return;
+        }
+        let left = x.max(0);
+        let right = (x + size).min(self.w);
+        if left >= right {
+            return;
+        }
         for dy in 0..size {
-            for dx in 0..size {
-                let c = pixels[((dy * 24 / size) * 24 + dx * 24 / size) as usize];
+            let py = y + dy;
+            if !(0..self.h).contains(&py) {
+                continue;
+            }
+            let source = (dy * 24 / size) as usize * 24;
+            let row = &mut self.data[(py * self.w) as usize..][..self.w as usize];
+            for px in left..right {
+                let c = pixels[source + ((px - x) * 24 / size) as usize];
                 if c != 0 {
-                    self.fill(x + dx, y + dy, 1, 1, c)
+                    row[px as usize] = c
                 }
+            }
+        }
+    }
+    /// Expand one band of rows, which is what a damaged frame needs.
+    pub fn expand_band(
+        &self,
+        dest: &mut [u32],
+        stride: usize,
+        k: usize,
+        (_, y0, _, y1): (i32, i32, i32, i32),
+    ) {
+        let first = y0.max(0) as usize;
+        let last = (y1 as usize).min(self.h as usize);
+        if first >= last {
+            return;
+        }
+        let source = &self.data[first * self.w as usize..last * self.w as usize];
+        let target = &mut dest[first * k * stride..last * k * stride];
+        for (src, rows) in source
+            .chunks_exact(self.w as usize)
+            .zip(target.chunks_mut(stride * k))
+        {
+            let Some((top, rest)) = rows.split_at_mut_checked(stride) else {
+                break;
+            };
+            match k {
+                1 => top.copy_from_slice(&src[..stride]),
+                2 => stretch::<2>(src, top),
+                3 => stretch::<3>(src, top),
+                4 => stretch::<4>(src, top),
+                _ => {
+                    for (d, c) in top.chunks_mut(k).zip(src) {
+                        d.fill(*c)
+                    }
+                }
+            }
+            for line in rest.chunks_exact_mut(stride) {
+                line.copy_from_slice(top)
             }
         }
     }

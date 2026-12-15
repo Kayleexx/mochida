@@ -473,7 +473,9 @@ impl Stage {
         }
         art::sprite(p.kind, seed, frame, sleep, mood)
     }
+
     fn field(&mut self, b: &mut Canvas) {
+        self.refresh_lookup();
         let z = self.zoom;
         let span = (b.w / z, b.h / z);
         self.center.0 = self.center.0.clamp(0, 960);
@@ -496,24 +498,52 @@ impl Stage {
             .previous_land
             .as_ref()
             .map(|(old, start)| (old, (start.elapsed().as_millis() / 75).min(16) as u32));
+        let started = std::time::Instant::now();
+        // The landscape is copied by source pixel and expanded into spans, so
+        // no pixel needs a division and the writes stay in row order.
         for (y, row) in b.data.chunks_exact_mut(b.w as usize).enumerate() {
             let wy = ((y as i32 - my) / z + oy).clamp(0, 539);
-            let start = (wy * 960 + ox) as usize;
+            let source = &self.land[(wy * 960) as usize..][..960];
             if let Some((old, step)) = fade {
+                let old = &old[(wy * 960) as usize..][..960];
                 for (x, c) in row.iter_mut().enumerate() {
-                    let idx = (wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize;
-                    *c = twilight(old[idx], self.land[idx], step)
+                    let idx = ((x as i32 - mx) / z + ox).clamp(0, 959) as usize;
+                    *c = twilight(old[idx], source[idx], step)
                 }
             } else if z == 1 && b.w <= 960 {
-                row.copy_from_slice(&self.land[start..start + b.w as usize])
+                row.copy_from_slice(&source[ox as usize..ox as usize + b.w as usize])
+            } else if z == 2 && mx == 0 {
+                for (pair, c) in row
+                    .as_chunks_mut::<2>()
+                    .0
+                    .iter_mut()
+                    .zip(&source[ox as usize..])
+                {
+                    *pair = [*c; 2]
+                }
+            } else if mx == 0 {
+                // Whole columns are visible: one pass per source column.
+                let mut wx = ox;
+                let mut left = 0;
+                while left < b.w as usize && wx < 960 {
+                    let right = ((left as i32 + z) as usize).min(b.w as usize);
+                    row[left..right].fill(source[wx as usize]);
+                    left = right;
+                    wx += 1;
+                }
+                if left < b.w as usize {
+                    row[left..].fill(source[959]);
+                }
             } else {
-                for (x, c) in row.iter_mut().enumerate() {
-                    *c = self.land[(wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize]
+                for (x, slot) in row.iter_mut().enumerate() {
+                    *slot = source[((x as i32 - mx) / z + ox).clamp(0, 959) as usize];
                 }
             }
         }
+        self.part(6, started);
         let ms = self.ms();
         let fixed = self.cfg.reduced_motion || self.replay;
+        let ambient = std::time::Instant::now();
         if !fixed && !self.cfg.low_power {
             crate::ambience::decorate(
                 b,
@@ -524,8 +554,11 @@ impl Stage {
                 self.cfg.weather.then_some(self.sample.weather.as_str()),
             );
         }
+        self.part(7, ambient);
         self.landmarks(b, (mx - ox * z, my - oy * z), z);
+        let walk = std::time::Instant::now();
         let actors = self.world.display(ms, fixed);
+        self.part(2, walk);
         self.visible = 0;
         let mut tip = None;
         for a in &actors {
@@ -538,7 +571,7 @@ impl Stage {
                 continue;
             }
             self.visible += 1;
-            let p = self.sample.procs.iter().find(|p| p.id == a.id);
+            let p = super::observed(&self.lookup, &self.lookup_sample, a.id);
             if a.kind != 8 {
                 let hit = Hit {
                     i: l,
@@ -582,7 +615,7 @@ impl Stage {
             {
                 self.pixels(p, a.seed, a.frame, a.sleep, a.mood)
             } else {
-                art::sprite(a.kind, a.seed, a.frame, a.sleep, a.mood)
+                cached_sprite(&mut self.sprites, a.kind, a.seed, a.frame, a.sleep, a.mood)
             };
             if !fixed && self.active.is_none() {
                 crate::ambience::pose(a, &mut pixels, ms)
@@ -746,11 +779,16 @@ impl Stage {
             }
             return;
         }
+        let started = std::time::Instant::now();
         self.field(b);
+        self.part(0, started);
         if self.tab != Tab::Field {
             self.hits.clear();
-            self.book(b)
+            let started = std::time::Instant::now();
+            self.book(b);
+            self.part(3, started);
         }
+        let started = std::time::Instant::now();
         self.bar(b);
         if let Some(id) = self.selected {
             self.inspector(b, id)
@@ -768,8 +806,38 @@ impl Stage {
             b.panel(6, 3, b.w - 158, 25, PINK);
             b.wrap(12, 6, msg, INK, b.w - 170, 2);
         }
+        self.part(4, started);
+        let started = std::time::Instant::now();
         self.bind_rows();
+        self.part(5, started);
     }
+}
+
+/// Sprites are pure functions of these five values, so a frame that only moves
+/// residents reuses the pixels drawn last time. The cache is bounded: it is
+/// dropped whole once it outgrows a screen's worth of distinct looks.
+pub(super) fn cached_sprite(
+    cache: &mut std::collections::HashMap<u64, [u32; 576]>,
+    kind: u8,
+    seed: u64,
+    frame: u8,
+    sleep: bool,
+    mood: u8,
+) -> [u32; 576] {
+    let key = world::sprite_style(seed)
+        ^ u64::from(kind) << 1
+        ^ u64::from(frame) << 40
+        ^ u64::from(sleep) << 48
+        ^ u64::from(mood) << 52;
+    if let Some(pixels) = cache.get(&key) {
+        return *pixels;
+    }
+    let pixels = art::sprite(kind, seed, frame, sleep, mood);
+    if cache.len() >= 192 {
+        cache.clear()
+    }
+    cache.insert(key, pixels);
+    pixels
 }
 
 #[cfg(test)]

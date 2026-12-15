@@ -449,9 +449,11 @@ impl Workers {
                 let mut sampler = Sampler::default();
                 let mut watches = crate::watch::Engine::default();
                 let mut current = c.watch.clone();
+                let mut seen = 0u64;
                 while !m.stop.load(Relaxed) {
                     let now = Instant::now();
                     let mut result = sampler.observe(&c);
+                    let observed = now.elapsed().as_micros();
                     if let Ok(mut slot) = changes.try_lock()
                         && let Some(new) = slot.take()
                     {
@@ -469,6 +471,15 @@ impl Workers {
                     }
                     if let Ok(mut slot) = out.lock() {
                         slot.publish(result, &m);
+                    }
+                    seen += 1;
+                    if std::env::var_os("MOCHIDA_TIMING").is_some() && seen.is_multiple_of(10) {
+                        eprintln!(
+                            "loop: observe {} us, rest of the tick {} us, period {} s",
+                            observed,
+                            now.elapsed().as_micros().saturating_sub(observed),
+                            sampler.period(m.period.load(Relaxed)).as_secs()
+                        );
                     }
                     if sampler.crashes > RESTARTS {
                         break;

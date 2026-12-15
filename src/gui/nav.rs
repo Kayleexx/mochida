@@ -7,6 +7,10 @@ const SIGNS: [[u8; 9]; 4] = [
 ];
 impl Stage {
     pub(super) fn bar(&mut self, b: &mut Canvas) {
+        self.paint_bar(b)
+    }
+
+    fn paint_bar(&mut self, b: &mut Canvas) {
         let (w, h) = (b.w, b.h);
         let village = self.tab == Tab::Field;
         let frozen = self.browser.frozen.is_some();

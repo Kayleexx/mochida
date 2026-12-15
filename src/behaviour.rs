@@ -157,7 +157,10 @@ impl Mind {
         if now >= self.until {
             return target;
         }
+        // Ease in and out, so a resident accelerates away and settles instead
+        // of changing direction at a constant speed.
         let t = (now - self.start) as f32 / span as f32;
+        let t = t * t * (3. - 2. * t);
         (
             self.from.0 + ((target.0 - self.from.0) as f32 * t).round() as i32,
             self.from.1 + ((target.1 - self.from.1) as f32 * t).round() as i32,
