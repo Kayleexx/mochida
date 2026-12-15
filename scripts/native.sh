@@ -54,4 +54,6 @@ sleep 1
 echo "recorded $(ls -l "$OUT/native.mp4" | awk '{print $5}') bytes" >>"$OUT/summary.txt"
 "$(dirname "$0")/continuity.py" "$OUT/frames.jsonl" --json "$OUT/continuity.json" \
   >"$OUT/continuity.txt" 2>&1
-echo "continuity_exit=$?" >>"$OUT/summary.txt"
+status=$?
+echo "continuity_exit=$status" >>"$OUT/summary.txt"
+exit "$status"

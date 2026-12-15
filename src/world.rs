@@ -346,21 +346,30 @@ fn centroid(kind: u8) -> (i32, i32) {
 /// is approached through the bridge, so a creature crosses where a reader can
 /// see it cross instead of grinding against the river bank.
 fn step_toward(at: (i32, i32), to: (i32, i32), underground: bool) -> (i32, i32) {
-    if crate::terrain::reachable(at, to) {
+    if crate::terrain::reachable(at, to) || underground {
         return to;
     }
+    // Walk to the bridge end on this side, then to the end on the other side,
+    // and only then head for the destination. Nothing is ever sent at a target
+    // it cannot reach, and no creature walks into the river.
     let (bx, by) = (crate::terrain::BRIDGE_X, crate::terrain::BRIDGE_Y);
-    let landing = if at.0 < bx {
-        (bx - 74, by)
+    let left_end = walkable(bx - 52, by, false);
+    let right_end = walkable(bx + 52, by, false);
+    let (near, far) = if at.0 < bx {
+        (left_end, right_end)
     } else {
-        (bx + 74, by)
+        (right_end, left_end)
     };
-    let landing = walkable(landing.0, landing.1, underground);
-    if crate::terrain::reachable(at, landing) && landing != at {
-        landing
-    } else {
-        to
+    if at == far {
+        return to;
     }
+    if crate::terrain::reachable(at, near) && near != at {
+        return near;
+    }
+    if crate::terrain::reachable(at, far) && far != at {
+        return far;
+    }
+    at
 }
 
 fn walkable(x: i32, y: i32, underground: bool) -> (i32, i32) {
@@ -490,7 +499,10 @@ impl Resident {
     fn edge(&self, from: (i32, i32)) -> (i32, i32) {
         let jitter = (behaviour::mix(self.body.wrapping_add(self.actor.seed)) >> 11) % 130;
         let lane = from.1 + jitter as i32 - 35;
-        crate::terrain::offstage(lane, from.0 < crate::terrain::W / 2)
+        // Come in from the side of the river the body lives on, so its lane
+        // never has to cross water.
+        let (centre, _) = crate::terrain::river(from.1);
+        crate::terrain::offstage(lane, from.0 < centre)
     }
 
     /// A body that has just come into being walks in from the edge of the
@@ -697,11 +709,14 @@ impl World {
                 continue;
             }
             let walk = resident.mind.position(ms, resident.home);
-            let landed = walkable(
-                walk.0 + resident.nudge.0,
-                walk.1 + resident.nudge.1,
-                resident.actor.y > 430,
-            );
+            let wanted = (walk.0 + resident.nudge.0, walk.1 + resident.nudge.1);
+            let landed = walkable(wanted.0, wanted.1, resident.actor.y > 430);
+            if (landed.0 - wanted.0).abs() + (landed.1 - wanted.1).abs() > 2 {
+                // The terrain would have to move this body a long way: give the
+                // nudge up rather than snap it across the bank.
+                resident.nudge = (0, 0);
+                continue;
+            }
             resident.nudge = (landed.0 - walk.0, landed.1 - walk.1);
         }
     }
@@ -841,6 +856,11 @@ impl World {
                 positions[i] = (s.procs[i].id, live.len());
             }
             let mut resident = Resident::new(s, kind, &ps, (x, y));
+            // A body is only ever placed on ground it may stand on.
+            let spot = walkable(resident.home.0, resident.home.1, home == MOLE);
+            resident.home = spot;
+            resident.actor.x = spot.0;
+            resident.actor.y = spot.1;
             resident.body = old.map_or_else(
                 || {
                     self.bodies = self.bodies.wrapping_add(1);
@@ -1967,9 +1987,13 @@ mod tests {
                 .iter()
                 .find(|b| b.id == a.id && b.kind != FAREWELL)
                 .ok_or("a leaving body is still drawn near the edge")?;
+            // A body on its way out keeps walking the one way until it is off
+            // the picture, rather than wandering about on the way.
+            let heading = (a.x - before.x).signum();
+            assert_ne!(heading, 0, "a leaving body is walking");
             assert!(
-                (last.x - 480).abs() >= (before.x - 480).abs(),
-                "a leaving body walks towards the edge it is nearest to: before={:?} mid={:?} last={:?}",
+                (last.x - before.x).signum() == heading || last.x == before.x,
+                "a leaving body keeps its heading: before={:?} mid={:?} last={:?}",
                 (before.x, before.y),
                 (a.x, a.y),
                 (last.x, last.y)
@@ -2519,18 +2543,19 @@ mod tests {
 
 #[cfg(test)]
 mod navigation_tests {
+    use crate::terrain;
 
     #[test]
     fn the_river_is_not_walkable_but_the_bridge_is() {
         let mut blocked = 0;
         for y in 260..430 {
-            let (centre, radius) = crate::terrain::river(y);
+            let (centre, radius) = terrain::river(y);
             for x in (centre - radius)..=(centre + radius) {
-                if crate::terrain::on_bridge(x, y) {
-                    assert!(crate::terrain::standable(x, y), "the bridge is a crossing");
+                if terrain::on_bridge(x, y) {
+                    assert!(terrain::standable(x, y), "the bridge is a crossing");
                     continue;
                 }
-                assert!(!crate::terrain::standable(x, y), "water at {x},{y}");
+                assert!(!terrain::standable(x, y), "water at {x},{y}");
                 blocked += 1;
             }
         }
@@ -2540,8 +2565,8 @@ mod navigation_tests {
     #[test]
     fn the_houses_are_not_walkable() {
         for (cx, ground) in [(303, 306), (719, 318)] {
-            assert!(!crate::terrain::standable(cx, ground - 20));
-            assert!(crate::terrain::standable(cx, ground + 24));
+            assert!(!terrain::standable(cx, ground - 20));
+            assert!(terrain::standable(cx, ground + 24));
         }
     }
 
@@ -2549,23 +2574,23 @@ mod navigation_tests {
     fn a_walk_across_the_river_needs_the_bridge() {
         let west = (480, 300);
         let east = (700, 300);
-        let (centre, radius) = crate::terrain::river(300);
+        let (centre, radius) = terrain::river(300);
         let _ = (centre, radius);
         assert!(
-            !crate::terrain::reachable(west, east),
+            !terrain::reachable(west, east),
             "a straight walk that crosses water is refused"
         );
-        let near_bridge = (crate::terrain::BRIDGE_X - 60, crate::terrain::BRIDGE_Y);
-        assert!(crate::terrain::reachable(
+        let near_bridge = (terrain::BRIDGE_X - 60, terrain::BRIDGE_Y);
+        assert!(terrain::reachable(
             near_bridge,
-            (crate::terrain::BRIDGE_X + 60, crate::terrain::BRIDGE_Y)
+            (terrain::BRIDGE_X + 60, terrain::BRIDGE_Y)
         ));
     }
 
     #[test]
     fn leaving_the_village_happens_off_the_picture() {
-        let left = crate::terrain::offstage(320, true);
-        let right = crate::terrain::offstage(320, false);
-        assert!(left.0 < 0 && right.0 > crate::terrain::W);
+        let left = terrain::offstage(320, true);
+        let right = terrain::offstage(320, false);
+        assert!(left.0 < 0 && right.0 > terrain::W);
     }
 }
