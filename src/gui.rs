@@ -28,6 +28,8 @@ mod journal;
 mod nav;
 mod profile;
 mod replay;
+#[cfg(test)]
+mod tests;
 mod view;
 use crate::activity::{Feed, Story};
 use journal::Destination;
@@ -915,6 +917,14 @@ impl Stage {
                 Reply::Frame(k, s) => {
                     if self.pending == Some(k) {
                         self.pending = None;
+                        if let Some(Destination::Story(story)) = &self.jump
+                            && !story.boot.is_empty()
+                            && s.boot != story.boot
+                        {
+                            self.jump = None;
+                            self.alert("This timestamp belongs to another boot.");
+                            continue;
+                        }
                         self.frame_key = Some(k);
                         if s.has_gap() {
                             self.playing = false;
@@ -940,6 +950,7 @@ impl Stage {
                     if self.pending == Some(-1) {
                         self.pending = None;
                         if t.is_empty() {
+                            self.jump = None;
                             self.alert("No recorded frames yet")
                         } else {
                             self.history = t;
@@ -949,14 +960,22 @@ impl Stage {
                                     self.history.iter().position(|v| v.0 == *k)
                                 }
                                 Some(Destination::Story(story)) => {
-                                    self.history.iter().rposition(|v| v.1 == story.time)
+                                    let mut matches = self
+                                        .history
+                                        .iter()
+                                        .enumerate()
+                                        .filter(|(_, v)| v.1 == story.time);
+                                    matches
+                                        .next()
+                                        .map(|(i, _)| i)
+                                        .filter(|_| matches.next().is_none())
                                 }
                             };
                             if let Some(n) = dest {
                                 self.seek(n)
                             } else {
                                 self.jump = None;
-                                self.alert("That observation is no longer in the archive.")
+                                self.alert("No unique checkpoint for this event.")
                             }
                         }
                     }

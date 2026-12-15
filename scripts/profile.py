@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import subprocess as sp
+import sqlite3
 from tempfile import TemporaryDirectory
 from statistics import median
 import time
@@ -31,7 +32,8 @@ def run(mode):
         try:
             time.sleep(3)
             if mode=="rest":
-                sp.run(["xdotool","search","--name","^mochida$","windowfocus","key","h"],check=True)
+                sp.run(["xdotool","search","--onlyvisible","--name","^mochida$","windowfocus","--sync"],check=True,timeout=4)
+                sp.run(["xdotool","key","h"],check=True)
                 time.sleep(2)
             t,c=read(root)
             mem=[]
@@ -48,6 +50,12 @@ def run(mode):
             end,cpu=read(root)
             peak=(root/"status").read_text().split("VmHWM:")[1].split()[0]
             disk=sum(f.stat().st_size for f in Path(d).rglob("*") if f.is_file())
+            if mode=="rest" and args.seconds>=15:
+                with sqlite3.connect(f"file:{d}/mochida/history.sqlite3?mode=ro",uri=True) as db:
+                    stamps=[row[0] for row in db.execute("select stamp from frames order by id desc limit 3")]
+                if len(stamps)<3 or not all(4<=a-b<=6 for a,b in zip(stamps,stamps[1:])):
+                    raise RuntimeError("rest sampling cadence not confirmed")
+                print("rest intervals:",stamps[0]-stamps[1],stamps[1]-stamps[2])
             print(f"{mode} n={count()} {end-t:.1f}s cpu={100*(cpu-c)/(end-t):.2f}% rss={median(mem)} pss={median(pss)} HWM={peak} KiB db={disk}B",flush=True)
         finally:
             if p.poll() is None:p.terminate()

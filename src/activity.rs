@@ -177,6 +177,7 @@ pub struct Story {
     pub detail: String,
     pub category: Category,
     pub severity: Severity,
+    family: Option<(String, u64, u32)>,
 }
 
 fn mib(bytes: u64) -> f64 {
@@ -361,6 +362,7 @@ fn story(boot: &str, a: &Activity) -> Option<Story> {
         title.into()
     };
     Some(Story {
+        family: matches!(a.evidence, FirstSeen | LastSeen).then_some((name, a.time, 1)),
         time: a.time,
         boot: clean(boot, 128),
         id: a.id,
@@ -389,6 +391,7 @@ impl Feed {
     pub fn diagnostic(&mut self, time: u64, title: &str, text: &str) {
         self.insert(
             Story {
+                family: None,
                 time,
                 boot: String::new(),
                 id: None,
@@ -402,7 +405,7 @@ impl Feed {
         );
     }
 
-    fn insert(&mut self, story: Story, interval: u64) {
+    fn insert(&mut self, mut story: Story, interval: u64) {
         if self.entries.iter().any(|old| {
             old.boot == story.boot
                 && old.id == story.id
@@ -412,6 +415,35 @@ impl Feed {
                     || story.category == Category::Resource && story.severity == Severity::Info)
         }) {
             return;
+        }
+        if let Some((name, start, n)) = &mut story.family
+            && !name.is_empty()
+            && name != "[redacted]"
+            && let Some(index) = self.entries.iter().position(|old| {
+                old.category == story.category
+                    && old.boot == story.boot
+                    && old.family.as_ref().is_some_and(|(other, since, _)| {
+                        other == name && story.time >= *since && story.time - *since < 15
+                    })
+            })
+            && let Some((_, since, total)) = self.entries.remove(index).and_then(|s| s.family)
+        {
+            *start = since;
+            *n = total.saturating_add(1);
+            story.title = if story.category == Category::Arrival {
+                "New faces in the village"
+            } else {
+                "A group moved on"
+            }
+            .into();
+            let change = if story.category == Category::Arrival {
+                "first seen"
+            } else {
+                "no longer visible"
+            };
+            story.summary = format!("{name}: {n} processes {change} in {}s.", story.time - since);
+            story.detail="Grouped by short name. The scene links to the latest observation, not a confirmed start or exit.".into();
+            story.id = None;
         }
         let at = self.entries.partition_point(|s| s.time > story.time);
         self.entries.insert(at, story);
@@ -439,6 +471,7 @@ impl Feed {
                 };
                 self.insert(
                     Story {
+                        family: None,
                         time: s.time,
                         boot: clean(&s.boot, 128),
                         id: None,
@@ -474,6 +507,7 @@ impl Feed {
         if s.gap > 0 {
             self.insert(
                 Story {
+                    family: None,
                     time: s.time,
                     boot: clean(&s.boot, 128),
                     id: None,
@@ -561,6 +595,24 @@ mod tests {
         assert!(burst.title.contains("10 processes"));
         assert!(burst.summary.contains("worker-10"));
         assert_eq!(burst.id, None);
+    }
+
+    #[test]
+    fn repeated_short_names_group_for_one_bounded_interval() {
+        let mut feed = Feed::default();
+        for time in [1, 2, 5, 17] {
+            let mut p = process(time as u32);
+            p.name = "worker".into();
+            feed.push(&Sample {
+                time,
+                boot: "one".into(),
+                activity: vec![Activity::new(time, Some(&p), Evidence::FirstSeen)],
+                ..Sample::default()
+            });
+        }
+        assert_eq!(feed.entries().len(), 2);
+        assert_eq!(feed.entries()[1].id, None);
+        assert!(feed.entries()[1].summary.contains("3 processes first seen"));
     }
 
     #[test]

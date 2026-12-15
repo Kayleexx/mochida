@@ -28,6 +28,10 @@ fn date(t: u64) -> String {
 fn short(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
+fn twilight(from: u32, to: u32, step: u32) -> u32 {
+    let channel = |mask| (((from & mask) * (16 - step) + (to & mask) * step) >> 4) & mask;
+    channel(0xff00ff) | channel(0x00ff00)
+}
 
 impl Stage {
     fn book(&mut self, b: &mut Canvas) {
@@ -332,8 +336,15 @@ impl Stage {
                     );
                 }
                 Tab::Awards => {
-                    b.stamp(left, j, 23, &art::sprite((i % 6) as u8, 2, 0, false));
-                    b.label(left + 30, j + 8, &self.awards[i], INK, 1, width - 54)
+                    let (kind, reason) = match self.awards[i].as_str() {
+                        "The Architect" => (1, "Observed a build tool in the workshop."),
+                        "Ghost Hunter" => (6, "Observed a zombie process."),
+                        "The Immortal" => (2, "Observed a process at least seven days old."),
+                        _ => (0, "Recorded discovery."),
+                    };
+                    b.stamp(left, j, 23, &art::sprite(kind, 2, 0, false));
+                    b.label(left + 30, j + 8, &self.awards[i], INK, 1, 108);
+                    b.label(left + 146, j + 8, reason, MOSS, 1, width - 166);
                 }
                 Tab::Dex => {
                     let e = &self.dex[i];
@@ -356,12 +367,21 @@ impl Stage {
                     b.label(
                         left + 38,
                         j + 17,
-                        &format!(
-                            "First {}   Last {}   Oldest {}",
-                            date(e.first),
-                            date(e.last),
-                            profile::age(e.max_age)
-                        ),
+                        &if width < 520 {
+                            format!(
+                                "First {}   Last {}   Age {}",
+                                short(&date(e.first), 10),
+                                short(&date(e.last), 10),
+                                profile::age(e.max_age)
+                            )
+                        } else {
+                            format!(
+                                "First {}   Last {}   Oldest {}",
+                                date(e.first),
+                                date(e.last),
+                                profile::age(e.max_age)
+                            )
+                        },
                         SHADE,
                         1,
                         width - 60,
@@ -369,11 +389,7 @@ impl Stage {
                 }
                 Tab::Diary => {
                     let line = &self.journal[i].1;
-                    let len = ((width - 24) / 8) as usize;
-                    for k in 0..3 {
-                        let line: String = line.chars().skip(k * len).take(len).collect();
-                        b.text(left, j + 4 + k as i32 * 11, &line, INK)
-                    }
+                    b.wrap(left, j + 4, line, INK, width - 24, 3);
                 }
                 Tab::Packs => {
                     let a = &self.packs[i];
@@ -430,7 +446,9 @@ impl Stage {
                         ("Pocket companion", self.companion),
                         ("Reset camera", false),
                     ][i];
-                    let value = if i == 8 || i == 7 {
+                    let value = if i == 8 {
+                        "reset"
+                    } else if i == 7 {
                         "open"
                     } else if i == 4 && self.silent || i == 6 && !c.history {
                         "disabled"
@@ -439,7 +457,25 @@ impl Stage {
                     } else {
                         "off"
                     };
-                    b.text(left + 3, j + 3, &format!("  {:<27} {}", label, value), INK);
+                    b.text(left + 3, j + 3, &format!("  {:<20} {}", label, value), INK);
+                    b.label(
+                        left + 196,
+                        j + 3,
+                        [
+                            "Slower scans, fewer effects",
+                            "Hold animations still",
+                            "Light the village lanterns",
+                            "Show pressure in the landscape",
+                            "Ambient sounds and soft chimes",
+                            "Ease off when CPU stays high",
+                            "Keep local observations",
+                            "Use the same window and sampler",
+                            "Return to the village center",
+                        ][i],
+                        SHADE,
+                        1,
+                        width - 217,
+                    );
                     info = "Session only / edit config.toml for defaults".into();
                     #[cfg(feature = "audio")]
                     if let Some(e) = self.audio.error() {
@@ -523,19 +559,20 @@ impl Stage {
         let fade = self
             .previous_land
             .as_ref()
-            .map(|(old, start)| (old, (start.elapsed().as_millis() / 75).min(16) as usize));
+            .map(|(old, start)| (old, (start.elapsed().as_millis() / 75).min(16) as u32));
         for (y, row) in b.data.chunks_exact_mut(b.w as usize).enumerate() {
             let wy = ((y as i32 - my) / z + oy).clamp(0, 539);
             let start = (wy * 960 + ox) as usize;
-            let land = match fade {
-                Some((old, step)) if (wy as usize * 7) % 16 >= step => old,
-                _ => &self.land,
-            };
-            if z == 1 && b.w <= 960 {
-                row.copy_from_slice(&land[start..start + b.w as usize])
+            if let Some((old, step)) = fade {
+                for (x, c) in row.iter_mut().enumerate() {
+                    let idx = (wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize;
+                    *c = twilight(old[idx], self.land[idx], step)
+                }
+            } else if z == 1 && b.w <= 960 {
+                row.copy_from_slice(&self.land[start..start + b.w as usize])
             } else {
                 for (x, c) in row.iter_mut().enumerate() {
-                    *c = land[(wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize]
+                    *c = self.land[(wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize]
                 }
             }
         }
@@ -704,5 +741,13 @@ mod tests {
         assert_eq!(date(0), "1970-01-01 00:00:00");
         assert_eq!(date(951782400), "2000-02-29 00:00:00");
         assert_eq!(date(1709251199), "2024-02-29 23:59:59");
+    }
+    #[test]
+    fn lighting_preserves_channel_boundaries() {
+        let old = 0xff88cc;
+        let new = 0x011004;
+        assert_eq!(twilight(old, new, 0), old);
+        assert_eq!(twilight(old, new, 8), 0x804c68);
+        assert_eq!(twilight(old, new, 16), new);
     }
 }

@@ -509,10 +509,18 @@ impl Store {
         let discoveries = observe(&tx, &frame)?;
         let significant = changed
             || discoveries > 0
-            || frame
-                .events
-                .iter()
-                .any(|event| !event.starts_with("state ") && !event.starts_with("parent "));
+            || frame.has_gap()
+            || frame.activity.iter().any(|a| {
+                !matches!(
+                    a.evidence,
+                    crate::model::Evidence::State {
+                        to: 'S' | 'R' | 'I',
+                        ..
+                    } | crate::model::Evidence::Parent { .. }
+                        | crate::model::Evidence::Renamed(_)
+                )
+            })
+            || (frame.activity.is_empty() && !frame.events.is_empty());
         tx.execute(
             "INSERT INTO frames(stamp,weather,significant,payload) VALUES(?1,?2,?3,?4)",
             params![frame.time, frame.weather, significant, payload],
@@ -538,6 +546,15 @@ impl Store {
             .prepare("SELECT id,stamp,significant FROM frames ORDER BY id")?;
         Ok(query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    #[cfg(feature = "gui")]
+    pub(crate) fn recent_keys(&self) -> Result<Vec<i64>> {
+        let mut q = self
+            .db
+            .prepare("SELECT id FROM frames ORDER BY id DESC LIMIT 30")?;
+        Ok(q.query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
 

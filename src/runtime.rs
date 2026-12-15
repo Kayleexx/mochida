@@ -96,7 +96,7 @@ fn submit(tx: &SyncSender<Job>, job: Job, m: &Metrics) -> bool {
 fn recent(db: &mut Store) -> Result<Vec<Sample>> {
     let mut rows = 5000;
     let mut frames = Vec::new();
-    for (key, _, _) in db.timeline()?.into_iter().rev().take(30) {
+    for key in db.recent_keys()? {
         let sample = db.load(key)?;
         if sample.procs.len() > rows {
             break;
