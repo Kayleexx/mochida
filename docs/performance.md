@@ -139,13 +139,12 @@ are about 61 s apart and the last pair is 45 s apart:
 | history off | 21,760 | 24,036 | 25,028 | 24,796 | 24,796 | 24,796 | 24,796 | 24,796 | 24,796 |
 | history on | 23,536 | 26,780 | 27,088 | 27,120 | 27,128 | 27,280 | 27,280 | 27,280 | 27,280 |
 
-Each build then stops changing: history off repeats 24,796 KiB from 197 s to
-486 s, history on repeats 27,280 KiB from 319 s to 486 s. Before that the
-movement is +192 KiB for history on between 136 s and 319 s and −232 KiB for
-history off between 136 s and 197 s.
+In the samples shown, history off holds 24,796 KiB from 197 s onwards and
+history on holds 27,280 KiB from 319 s onwards; the movement before those
+points is +192 KiB for history on and −232 KiB for history off.
 
-That is what an eight-minute control shows and no more: settled resident memory
-at a constant population, with no growth across its last three to five minutes.
+That is what an eight-minute control shows and no more: resident memory that
+stops moving at a constant population over its last few samples.
 Nothing here rules out growth that needs a longer run, a larger database or
 churn — the 60-minute soak above is exactly that case.
 
