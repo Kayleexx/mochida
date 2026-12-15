@@ -37,8 +37,13 @@ away.
   tuple, not a folded hash — in a bounded cache of 192 looks.
 * Each frame resolves residents through an index rebuilt only when a new sample
   arrives, so a resident costs two hash lookups instead of a scan.
-* `present` pushes only the 20-pixel bands the frame touched, falling back to a
-  full upload when a frame dirties most of the canvas.
+* `present` pushes only the 20-pixel bands that changed — the union of this
+  frame and the previous one, so a resident that walked away is repaired at both
+  ends — and falls back to a full upload when a frame dirties most of the canvas,
+  when the canvas is wider than one 64-cell word, or when the presented buffer
+  does not hold the previous frame (`buffer.age()`). Regions painted straight
+  into pixels, like the lantern glow, record their own damage through
+  `Canvas::touch`.
 * Lantern and firefly glows use fixed-point reciprocals instead of per-pixel
   divisions, and the particle counts sit inside the stated 32-particle budget.
 * The ambient rate is a closed loop: a rolling frame-time average sets the rate
