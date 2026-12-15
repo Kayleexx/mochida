@@ -47,7 +47,8 @@ with tempfile.TemporaryDirectory() as home:
         grab("village-walking")
 
         def care(row):
-            key("o")
+            # The popover is opened by the caller; the digit runs the action and
+            # closes it again (Pet excepted, which stays armed).
             key(str(row + 1))
             time.sleep(0.4)
 
@@ -69,12 +70,15 @@ with tempfile.TemporaryDirectory() as home:
 
         # Treat and ball.
         x("mousemove", "--window", win, 520, 340)
+        key("o")
         care(1)
         grab("treat")
         time.sleep(2)
         grab("treat-eaten")
+        key("o")
         care(2)
         grab("ball")
+        key("o")
         care(3)
         time.sleep(2.5)
         grab("bell-gather")
@@ -83,6 +87,7 @@ with tempfile.TemporaryDirectory() as home:
         # pointer, not on the first one's spot.
         x("mousemove", "--window", win, 700, 430)
         time.sleep(0.3)
+        key("o")
         care(1)
         grab("treat-second")
 
@@ -112,6 +117,7 @@ with tempfile.TemporaryDirectory() as home:
             ]
         )
         time.sleep(2)
+        key("o")
         care(0)
         for spot in [(330, 500), (420, 470), (500, 540), (580, 500), (650, 560)]:
             x("mousemove", "--window", win, *spot)
