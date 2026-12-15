@@ -17,7 +17,7 @@ pub(super) fn next_sort(s: Sort) -> Sort {
 fn column(name: &str) -> (&'static str, Option<Sort>, i32) {
     match name {
         "pid" => ("PID", Some(Sort::Pid), 55),
-        "state" => ("S", None, 24),
+        "state" => ("State", None, 67),
         "cpu" => ("CPU %", Some(Sort::Cpu), 57),
         "rss" => ("RSS MiB", Some(Sort::Rss), 69),
         "io" => ("MiB/s", Some(Sort::Io), 63),
@@ -29,7 +29,18 @@ fn column(name: &str) -> (&'static str, Option<Sort>, i32) {
 fn value(r: &Row, col: &str) -> String {
     match col {
         "pid" => r.id.map(|v| v.pid.to_string()),
-        "state" => Some(r.state.to_string()),
+        "state" => Some(
+            match r.state {
+                'R' => "Runnable",
+                'S' => "Sleeping",
+                'D' => "Waiting",
+                'I' => "Idle",
+                '!' => "Stale",
+                '-' => "Mixed",
+                other => profile::state(other),
+            }
+            .into(),
+        ),
         "cpu" => r.cpu.map(|n| format!("{n:.1}")),
         "rss" => r.rss.map(|n| format!("{:.1}", n as f64 / 1048576.)),
         "io" => r.io.map(|n| format!("{:.2}", n as f64 / 1048576.)),
@@ -51,6 +62,9 @@ impl Stage {
     }
     pub(super) fn fold(&mut self) {
         self.rows();
+        if self.input.lost {
+            return self.alert("Choose a resident first.");
+        }
         self.list.cursor = self.row;
         if let Some(id) = self.list.rows.get(self.row).and_then(|r| r.id) {
             if self.list.mode != Mode::Processes || self.list.sort != Sort::Tree {
@@ -84,7 +98,7 @@ impl Stage {
         self.row = self.row.min(n.saturating_sub(1));
         let l = x + 10;
         let right = x + w - 10;
-        let controls = right - 199;
+        let controls = right - 213;
         b.panel(
             l,
             y + 30,
@@ -99,10 +113,38 @@ impl Stage {
         };
         b.label(l + 5, y + 35, &prompt, INK, 1, controls - l - 14);
         self.hit(l, y + 30, controls - l - 4, 17, Action::Focus);
-        let a = self.button(b, controls, y + 30, "Watch", Action::Watch(false), MINT);
-        let a = self.button(b, a, y + 30, "Family", Action::Watch(true), MINT);
-        let a = self.button(b, a, y + 30, "List", Action::Open(Tab::Watches), PAPER);
-        self.button(b, a, y + 30, "Cols", Action::Open(Tab::Preferences), PAPER);
+        let a = if self.historical() {
+            self.button(b, controls, y + 30, "Live", Action::Key('r'), GOLD)
+        } else {
+            self.button(
+                b,
+                controls,
+                y + 30,
+                if self.browser.frozen.is_some() {
+                    "Resume"
+                } else {
+                    "Freeze"
+                },
+                Action::Key(' '),
+                if self.browser.frozen.is_some() {
+                    GOLD
+                } else {
+                    MINT
+                },
+            )
+        };
+        let a = self.button(
+            b,
+            a,
+            y + 30,
+            "Columns",
+            Action::Open(Tab::Preferences),
+            PAPER,
+        );
+        let a = self.button(b, a, y + 30, "More", Action::Key('o'), PAPER);
+        if !self.historical() {
+            self.button(b, a, y + 30, "Past", Action::Key('j'), PAPER);
+        }
         let mut cx = right;
         let mut cols = vec![];
         for name in self.cfg.columns.iter().rev() {
@@ -129,7 +171,7 @@ impl Stage {
         b.label(
             l + 3,
             y + 54,
-            &format!("{} rows / {:?}  T", n, self.list.sort),
+            &format!("Name  /  {} rows  /  by {}", n, self.list.sort.label()),
             MOSS,
             1,
             cx - l - 5,
@@ -142,7 +184,8 @@ impl Stage {
             action: Action::Column(Sort::Tree),
         });
         let top = y + 67;
-        let count = ((b.h - 58 - top) / 17).max(1) as usize;
+        let step = if self.cfg.dense { 15 } else { 22 };
+        let count = ((b.h - 59 - top) / step).max(1) as usize;
         let start = self
             .row
             .saturating_sub(count / 2)
@@ -156,31 +199,67 @@ impl Stage {
             )
         }
         for (i, r) in self.list.rows.iter().enumerate().skip(start).take(count) {
-            let j = top + (i - start) as i32 * 17;
+            let j = top + (i - start) as i32 * step;
+            let text_y = j + (step - 7) / 2;
+            let selected = !self.input.lost && i == self.row;
             let hit = Hit {
                 i: l,
                 j,
                 w: right - l,
-                h: 17,
+                h: step,
                 action: Action::Row(i),
             };
-            if i == self.row || hit.contains(self.cursor) || i % 2 == 1 {
+            if selected || hit.contains(self.cursor) || i % 2 == 1 {
                 b.fill(
                     l,
                     j,
                     right - l,
-                    16,
-                    if i == self.row {
-                        GOLD
-                    } else if hit.contains(self.cursor) {
+                    step - 1,
+                    if hit.contains(self.cursor) {
                         MINT
+                    } else if selected {
+                        GOLD
                     } else {
                         PAPER
                     },
                 )
             }
             self.hits.push(hit);
+            if selected {
+                b.fill(l, j + 1, 3, step - 3, MOSS)
+            }
             let indent = r.depth.min(6) as i32 * 8;
+            let mut at = l + 6 + indent;
+            if r.depth > 0 {
+                b.fill(at - 5, j, 1, step / 2, SHADE);
+                b.fill(at - 5, j + step / 2, 4, 1, SHADE)
+            }
+            if !self.cfg.dense {
+                b.stamp(
+                    at,
+                    j,
+                    20,
+                    &art::sprite(r.kind, r.id.map_or(0, world::seed), 0, r.state == 'S'),
+                );
+                at += 23;
+            }
+            if let Some(scope) = &r.scope {
+                let tag = match scope.as_str() {
+                    "User service" => "User",
+                    "System service" => "Sys",
+                    _ => "Kernel",
+                };
+                b.text(at, text_y, tag, MOSS);
+                at += tag.len() as i32 * 6 + 6;
+            }
+            if self.favorite.contains(&r.name) {
+                b.text(at, text_y, "*", MOSS);
+                at += 8
+            }
+            if r.uncertain {
+                b.text(at, text_y, "?", SHADE);
+                at += 8
+            }
             let name = if r.key.is_some() {
                 format!(
                     "{} {} ({})",
@@ -193,9 +272,22 @@ impl Stage {
             } else {
                 r.name.clone()
             };
-            b.label(l + 4 + indent, j + 5, &name, INK, 1, cx - l - 9 - indent);
+            b.label(at, text_y, &name, INK, 1, (cx - at - 4).max(1));
             for (col, pos, width) in &cols {
-                b.label(*pos, j + 5, &value(r, col), INK, 1, width - 4)
+                let val = value(r, col);
+                let pad = if col.as_str() == "state" {
+                    0
+                } else {
+                    (width - 12 - 6 * val.len() as i32).max(0)
+                };
+                b.label(
+                    *pos + pad,
+                    text_y,
+                    &val,
+                    if val == "--" { SHADE } else { INK },
+                    1,
+                    width - pad - 4,
+                )
             }
         }
         let filter = self
@@ -207,7 +299,15 @@ impl Stage {
         b.label(
             l,
             b.h - 49,
-            &format!("F: {filter}  X: fold  Observed sums; RSS can double-count pages."),
+            &if self.input.lost {
+                "Selection lost. Use arrows or click a row.".into()
+            } else if self.browser.frozen.is_some() {
+                "Frozen list / Space resumes. Sampling continues.".into()
+            } else if self.list.mode == Mode::Processes {
+                format!("F: {filter}   ? Unverified   O Actions   D Density   T Sort")
+            } else {
+                format!("F: {filter}   ? Unverified   Observed RSS can count pages twice.")
+            },
             MOSS,
             1,
             right - l,

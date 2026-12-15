@@ -174,6 +174,106 @@ fn watch_removal_uses_the_painted_key() -> Result<()> {
     Ok(())
 }
 #[test]
+fn companion_cannot_activate_a_hidden_view() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.cfg.watch.families = vec!["kept".into()];
+    ui.open(Tab::Watches);
+    ui.companion = true;
+    ui.key('0');
+    ui.activate();
+    assert_eq!(ui.cfg.watch.families, ["kept"]);
+    assert!(ui.tab == Tab::Watches && !ui.companion);
+    ui.companion = true;
+    ui.activate();
+    assert_eq!(ui.cfg.watch.families, ["kept"]);
+    assert!(!ui.companion);
+    Ok(())
+}
+
+#[test]
+fn frozen_menu_cannot_watch_a_new_executable() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut s = sample(2);
+    let app = |key: &str| {
+        Some(crate::identity::AppId {
+            key: key.into(),
+            label: key.into(),
+            ..Default::default()
+        })
+    };
+    s.procs[0].app = app("first");
+    ui.apply(Arc::new(s.clone()), false);
+    ui.mode(Mode::Processes);
+    ui.freeze();
+    ui.draw(&mut Canvas::new(640, 360));
+    ui.context(false);
+    s.procs[0].app = app("second");
+    ui.apply(Arc::new(s), false);
+    ui.menu_key('y');
+    assert!(ui.cfg.watch.families.is_empty());
+    ui.key('y');
+    assert!(ui.cfg.watch.families.is_empty());
+    Ok(())
+}
+#[test]
+fn frozen_snapshot_keeps_order_not_a_live_target() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut b = Canvas::new(640, 360);
+    ui.mode(Mode::Processes);
+    ui.key('a');
+    ui.draw(&mut b);
+    ui.key(' ');
+    ui.draw(&mut b);
+    let old = painted_row(&ui, 0)?;
+    let first = ui.rows()[0].id;
+    let mut s = sample(8);
+    s.procs[0].id.start = 900;
+    s.procs[3].cpu = Some(240.);
+    ui.apply(Arc::new(s), false);
+    assert_eq!(ui.sample.procs.len(), 8);
+    assert_eq!(ui.rows()[0].id, first);
+    ui.action(old);
+    assert!(ui.selected.is_none());
+    ui.key(' ');
+    assert_eq!(ui.rows()[0].id.map(|id| id.pid), Some(4));
+    assert!(ui.input.lost);
+    ui.activate();
+    assert!(ui.selected.is_none());
+    Ok(())
+}
+
+#[test]
+fn past_profile_uses_its_own_observation_and_cannot_watch() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let old = Arc::new(sample(3));
+    let mut new = sample(2);
+    new.time += 1;
+    new.activity.push(Activity::new(
+        new.time,
+        Some(&old.procs[2]),
+        Evidence::LastSeen,
+    ));
+    ui.trail.push_back(old.clone());
+    let live = Arc::new(new);
+    ui.trail.push_back(live.clone());
+    ui.apply(live, false);
+    ui.mode(Mode::Processes);
+    ui.key('j');
+    ui.activate();
+    assert!(ui.replay);
+    assert_eq!(ui.selected, Some(old.procs[2].id));
+    ui.key('v');
+    assert!(ui.cfg.watch.lifetimes.is_empty());
+    ui.live();
+    assert_eq!(ui.sample.procs.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn contextual_panels_fit_and_link_real_identities() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut ui = scene(temp.path().into())?;

@@ -420,9 +420,10 @@ impl Engine {
             self.tracks.resize_with(totals.len(), Track::default);
             for (target, track) in targets.zip(&mut self.tracks) {
                 if let Some(t) = totals.get_mut(&target) {
-                    if let Target::Family(key) = target {
-                        t.partial |= s.family_uncertain(key);
-                    }
+                    t.partial |= match target {
+                        Target::Family(key) => s.family_uncertain(key),
+                        Target::Lifetime(id) => s.unreadable_pids.binary_search(&id.pid).is_ok(),
+                    };
                     track.observe(target, t, s.time, rules, &mut alerts);
                 }
             }

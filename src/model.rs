@@ -41,6 +41,10 @@ impl Proc {
 pub struct Sample {
     #[serde(skip)]
     pub observed_at: Option<std::time::Instant>,
+    #[serde(skip)]
+    pub unreadable_pids: Vec<u32>,
+    #[serde(skip)]
+    pub clock_break: bool,
     #[serde(default)]
     pub identity_incomplete: bool,
     #[serde(default)]

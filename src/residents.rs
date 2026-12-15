@@ -10,7 +10,8 @@ pub enum Mode {
     Services,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Sort {
     #[default]
     Tree,
@@ -21,6 +22,21 @@ pub enum Sort {
     Pid,
     Age,
     Threads,
+}
+
+impl Sort {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Tree => "Name",
+            Self::Cpu => "CPU",
+            Self::Rss => "RAM",
+            Self::Io => "Disk",
+            Self::Gpu => "GPU",
+            Self::Pid => "PID",
+            Self::Age => "Age",
+            Self::Threads => "Threads",
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -35,6 +51,9 @@ pub struct Listing {
 
 #[derive(Debug, Default)]
 pub struct Row {
+    pub kind: u8,
+    pub scope: Option<String>,
+    pub uncertain: bool,
     pub id: Option<Id>,
     pub key: Option<String>,
     pub name: String,
@@ -53,6 +72,8 @@ pub struct Row {
 impl Row {
     fn process(p: &Proc, depth: usize) -> Self {
         let mut row = Self {
+            kind: p.kind,
+            uncertain: p.kind != 5 && p.kind != 7 && p.app.as_ref().is_none_or(|a| !a.verified),
             id: Some(p.id),
             name: p.name.clone(),
             depth,
@@ -219,7 +240,7 @@ impl Listing {
             if self.mode == Mode::Services && !p.app.as_ref().is_some_and(|a| a.service.is_some()) {
                 if p.kind == 5 {
                     let mut header = Row::process(p, 0);
-                    header.name = format!("Kernel / {}", p.name);
+                    header.scope = Some("Kernel".into());
                     groups.push(Group {
                         header,
                         first: p.id,
@@ -241,13 +262,9 @@ impl Listing {
                 groups.push(Group {
                     header: Row {
                         key: Some(app.key.clone()),
-                        name: if let Some(scope) = &app.service {
-                            format!("{scope} / {}", p.display_name())
-                        } else if app.verified {
-                            app.label.clone()
-                        } else {
-                            format!("Likely: {}", app.label)
-                        },
+                        kind: p.kind,
+                        scope: app.service.clone(),
+                        name: p.display_name().into(),
                         expanded: self.open.contains(&app.key),
                         ..Row::default()
                     },
@@ -257,6 +274,7 @@ impl Listing {
                 i
             });
             let group = &mut groups[i];
+            group.header.uncertain |= !app.verified;
             group.first = group.first.min(p.id);
             group.header.include(p);
             if group.header.expanded {

@@ -36,7 +36,11 @@ advancing wall times. Switching clock sources breaks continuity.
 
 The indexed `frames.significant` integer retains the jump marker in bit 0.
 The remaining bits encode the incoming edge: 0 unknown (legacy), 2 verified
-predecessor, 4 break, 6 initial frame. No schema upgrade or rewrite is needed.
+predecessor, 4 break, 6 initial frame, 8 ordered samples only. This last case
+is for callers supplying samples without monotonic clocks when wall times
+are repeated, reversed or more than 30 seconds apart. Their raw observations
+remain in recording order, but the timeline, replay and export mark a clock
+break and the overview credits no duration. No schema upgrade or rewrite is needed.
 An older reader may treat all new frames as jump targets. Replay navigation
 also marks unknown edges and holes left by pruning, without decoding the
 whole timeline. Export preserves original observations and adds a separate

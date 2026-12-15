@@ -18,6 +18,7 @@ use std::{
 };
 
 pub enum Job {
+    Copy(String),
     Resume,
     Save(Box<Config>),
     Welcome,
@@ -191,11 +192,55 @@ const RESTARTS: u8 = 3;
 
 #[derive(Default)]
 struct Archive {
+    clipboard: Option<Clipboard>,
     revision: Option<u64>,
     notifier: crate::watch::Notifier,
     store: Option<Store>,
     carry: u64,
     crashes: u8,
+}
+
+struct Clipboard(std::process::Child);
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+impl Clipboard {
+    fn publish(text: &str) -> std::io::Result<Self> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let mut command = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let mut c = Command::new("/usr/bin/wl-copy");
+            c.arg("--foreground");
+            c
+        } else {
+            let mut c = Command::new("/usr/bin/xclip");
+            c.args(["-selection", "clipboard", "-quiet", "-in"]);
+            c
+        };
+        let mut owner = Self(
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        owner
+            .0
+            .stdin
+            .take()
+            .ok_or(std::io::ErrorKind::BrokenPipe)?
+            .write_all(text.as_bytes())?;
+        thread::sleep(Duration::from_millis(20));
+        if owner.0.try_wait()?.is_some() {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(owner)
+    }
 }
 impl Archive {
     fn process(
@@ -207,6 +252,16 @@ impl Archive {
     ) -> Option<Reply> {
         let guide = dir.join("guide-seen");
         match job {
+            Job::Copy(text) => {
+                let message = match Clipboard::publish(&text) {
+                    Ok(owner) => {
+                        self.clipboard = Some(owner);
+                        "Copied to clipboard."
+                    }
+                    Err(_) => "Clipboard unavailable. Check xclip or wl-copy.",
+                };
+                return Some(Reply::Message(message.into()));
+            }
             Job::Resume => {
                 self.store = None;
                 m.paused.store(false, Relaxed);

@@ -9,36 +9,138 @@ impl Stage {
     pub(super) fn bar(&mut self, b: &mut Canvas) {
         let (w, h) = (b.w, b.h);
         let village = self.tab == Tab::Field;
-        let col = if self.replay { GOLD } else { MILK };
-        b.panel(6, 4, 103, 23, MILK);
-        b.stamp(9, 4, 22, &art::sprite(7, 0, 0, false));
-        b.bold(36, 12, "mochida", MOSS);
-        let status = if self.replay {
+        let frozen = self.browser.frozen.is_some();
+        let status = if self.historical() {
             "Replay"
+        } else if frozen {
+            "Frozen"
         } else if self.stale {
             "Stale"
-        } else if self.sample.degraded {
-            "Partial"
         } else if self.sample.time == 0 {
             "Reading"
         } else {
-            &self.sample.weather
+            "Live"
         };
-        let count = format!("{} residents  /  {}", self.sample.procs.len(), status);
-        let width = (count.len() as i32 * 6 + 13).min(w - 272);
-        b.panel(114, 7, width, 17, col);
-        b.label(120, 12, &count, INK, 1, width - 10);
-        self.hit(114, 7, width, 17, Action::Open(Tab::Events));
-        self.button(b, w - 146, 7, "Find", Action::Key('/'), MILK);
-        self.button(b, w - 105, 7, "?", Action::Key('?'), MILK);
-        self.button(
-            b,
-            w - 80,
-            7,
-            "Settings",
-            Action::Open(Tab::Options),
-            if self.tab == Tab::Options { GOLD } else { MILK },
+        b.panel(5, 3, w - 10, 25, MILK);
+        b.stamp(8, 4, 22, &art::sprite(7, 0, 0, false));
+        let mut left = 32;
+        if w >= 570 {
+            b.bold(left, 12, "mochida", MOSS);
+            left += 64;
+        }
+        let age = self.received.elapsed().as_secs();
+        let state = if w >= 565 && status == "Live" {
+            format!("Live {age}s / {}", self.sample.procs.len())
+        } else {
+            status.into()
+        };
+        let sw = state.len() as i32 * 6 + 9;
+        b.fill(
+            left,
+            8,
+            sw,
+            15,
+            if frozen || self.historical() {
+                GOLD
+            } else if self.stale {
+                PINK
+            } else {
+                MINT
+            },
         );
+        b.text(left + 4, 12, &state, INK);
+        self.hit(left, 8, sw, 15, Action::Open(Tab::Events));
+        left += sw + 7;
+        let mut end = w - 10;
+        for (label, action) in [
+            (
+                if w < 540 { "Set" } else { "Settings" },
+                Action::Open(Tab::Options),
+            ),
+            ("?", Action::Key('?')),
+            ("Find", Action::Key('/')),
+            ("Health", Action::Open(Tab::Diagnosis)),
+        ] {
+            end -= label.len() as i32 * 6 + 12;
+            self.button(
+                b,
+                end,
+                7,
+                label,
+                action,
+                if label == "Health" { MINT } else { PAPER },
+            );
+            end -= 3;
+        }
+        if village {
+            if !self.cfg.indicators.is_empty() {
+                b.text(left, 12, "System", MOSS);
+                left += 43;
+            }
+            for index in 0..self.cfg.indicators.len() {
+                let Some(r) = Resource::parse(&self.cfg.indicators[index]) else {
+                    continue;
+                };
+                let v = r.value(&self.sample);
+                let value = match (r, v, self.sample.system.total) {
+                    (Resource::Ram, Some(n), Some(total)) if total >= 1 << 30 => format!(
+                        "{:.1}/{:.1} GiB",
+                        n / 1073741824.,
+                        total as f64 / 1073741824.
+                    ),
+                    (_, None, _) => "--".into(),
+                    _ => r.format(v),
+                };
+                let label = format!("{} {value}", r.name());
+                let width = label.len() as i32 * 6 + 10;
+                if left + width > end {
+                    break;
+                }
+                let hit = Hit {
+                    i: left,
+                    j: 6,
+                    w: width,
+                    h: 19,
+                    action: Action::Metric(r),
+                };
+                b.fill(
+                    left,
+                    7,
+                    width - 2,
+                    17,
+                    if hit.contains(self.cursor) {
+                        GOLD
+                    } else {
+                        PAPER
+                    },
+                );
+                b.text(left + 4, 12, &label, INK);
+                self.hits.push(hit);
+                left += width + 2;
+            }
+            if left + 51 < end && !self.historical() {
+                self.button(b, left, 7, "Pocket", Action::Key('c'), PAPER);
+            }
+        } else {
+            let detail = if self.historical() {
+                "Recorded scene".to_string()
+            } else if frozen {
+                "List paused / collector live".into()
+            } else {
+                format!(
+                    "{}  /  {}",
+                    self.sample.weather,
+                    if self.cfg.low_power {
+                        "Eco"
+                    } else if self.slow && self.cfg.adaptive {
+                        "Guard"
+                    } else {
+                        "Normal"
+                    }
+                )
+            };
+            b.label(left, 12, &detail, MOSS, 1, end - left - 2)
+        }
         let sections = [Tab::Field, Tab::Tree, Tab::Dex, Tab::Feed];
         let active = match self.tab {
             Tab::Packs | Tab::Awards => Tab::Dex,
@@ -100,50 +202,16 @@ impl Stage {
         }
         if self.replay {
             self.rail(b);
-        } else if !self.historical() {
-            self.button(b, 7, 35, "-", Action::Key('-'), MILK);
-            self.button(b, 29, 35, "+", Action::Key('+'), MILK);
-            self.button(b, 51, 35, "Home", Action::Key('0'), MILK);
-            let mut next = self.button(b, 96, 35, "Why?", Action::Open(Tab::Diagnosis), MINT);
-            for index in 0..self.cfg.indicators.len() {
-                if let Some(r) = Resource::parse(&self.cfg.indicators[index]) {
-                    let v = r.value(&self.sample);
-                    let label = format!(
-                        "{} {}",
-                        r.name(),
-                        if v.is_none() {
-                            "--".into()
-                        } else {
-                            r.format(v)
-                        }
-                    );
-                    if next + label.len() as i32 * 6 + 14 > w - 67 {
-                        break;
-                    }
-                    next = self.button(b, next, 35, &label, Action::Metric(r), MILK)
-                }
-            }
-            if self.welcome {
-                self.button(
-                    b,
-                    7,
-                    h - 54,
-                    "New here?  Field notes",
-                    Action::Open(Tab::Guide),
-                    GOLD,
-                );
-            }
-            self.button(b, w - 61, 35, "Pocket", Action::Key('c'), MILK);
-            if self.cfg.low_power || self.slow && self.cfg.adaptive {
-                self.button(
-                    b,
-                    w - 61,
-                    57,
-                    if self.cfg.low_power { "Eco" } else { "Guard" },
-                    Action::Open(Tab::Options),
-                    GOLD,
-                );
-            }
+        } else if !self.historical() && self.welcome {
+            let a = self.button(
+                b,
+                7,
+                h - 54,
+                "New here?  Field notes",
+                Action::Open(Tab::Guide),
+                GOLD,
+            );
+            self.button(b, a, h - 54, "X", Action::Dismiss, PAPER);
         }
     }
     fn rail(&mut self, b: &mut Canvas) {
@@ -207,7 +275,7 @@ impl Stage {
             )
         }
         self.button(b, x + w - 47, y + 3, "Live", Action::Key('r'), MILK);
-        if self.sample.has_gap() {
+        if self.sample.has_gap() || self.sample.clock_break {
             b.panel(x, y - 20, 194, 17, PINK);
             b.text(x + 6, y - 15, "Recording gap before this scene", INK)
         }

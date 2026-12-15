@@ -57,7 +57,12 @@ impl Stage {
         }
     }
     pub(super) fn toggle_watch(&mut self, app: bool) {
-        let mut r = self.cfg.watch.clone();
+        if self.stale {
+            return self.alert("Wait for a fresh observation.");
+        }
+        if self.tab == Tab::Tree && self.input.lost {
+            return self.alert("Choose a resident first.");
+        }
         let row = self
             .list
             .rows
@@ -70,19 +75,45 @@ impl Stage {
             .iter()
             .find(|p| Some(p.id) == id && !p.stale);
         if app {
+            if let Some(p) = p
+                && let Some(source) = self.input.painted.as_ref().or(self.browser.frozen.as_ref())
+                && !source
+                    .procs
+                    .iter()
+                    .any(|v| v.id == p.id && !v.stale && context::same_attribution(v, p))
+            {
+                return self.alert("Application changed. Refresh the list.");
+            }
             let Some(key) = row
                 .and_then(|v| v.key.clone())
                 .or_else(|| p?.app.as_ref().map(|a| a.key.clone()))
             else {
                 return self.alert("No application evidence for a family watch.");
             };
-            toggle(&mut r.families, key)
+            self.watch_key(key)
         } else if let Some(p) = p {
-            toggle(&mut r.lifetimes, (self.sample.boot.clone(), p.id))
+            self.watch_lifetime(p.id)
         } else {
-            return self.alert("Expand a family and choose an observed process.");
+            self.alert("Expand a family and choose an observed process.");
         }
-        self.change_rules(r);
+    }
+    pub(super) fn watch_key(&mut self, key: String) {
+        if !self
+            .sample
+            .procs
+            .iter()
+            .any(|p| !p.stale && p.app.as_ref().is_some_and(|a| a.key == key))
+        {
+            return self.alert("This family is no longer identified.");
+        }
+        let mut r = self.cfg.watch.clone();
+        toggle(&mut r.families, key);
+        self.change_rules(r)
+    }
+    pub(super) fn watch_lifetime(&mut self, id: Id) {
+        let mut r = self.cfg.watch.clone();
+        toggle(&mut r.lifetimes, (self.sample.boot.clone(), id));
+        self.change_rules(r)
     }
     pub(super) fn pressure_watch(&mut self) {
         let mut r = self.cfg.watch.clone();
@@ -199,6 +230,10 @@ impl Stage {
                     _ => 4,
                 }
             }
+            14 => {
+                c.dense = !c.dense;
+                return;
+            }
             _ => return,
         }
         if i >= 10 {
@@ -223,6 +258,7 @@ impl Stage {
             format!("Watch CPU per core  /  {}%", r.cpu_percent),
             format!("Watch RSS  /  {} MiB", r.rss_mib),
             format!("Watch duration  /  {} scans", r.samples),
+            format!("Dense resident rows  /  {}", c.dense),
         ]
     }
     fn watches(&self) -> Vec<String> {
@@ -311,35 +347,16 @@ impl Stage {
             Tab::Overview => {
                 self.button(
                     b,
-                    x + width - 86,
+                    x + width - 96,
                     y + 6,
-                    "Why?",
+                    "Health",
                     Action::Open(Tab::Diagnosis),
                     MINT,
                 );
                 top = self.resource_panel(b, l, top, w);
                 self.links.iter().map(|v| v.text.clone()).collect()
             }
-            Tab::Diagnosis => {
-                self.button(
-                    b,
-                    x + width - 112,
-                    y + 6,
-                    "Resources",
-                    Action::Open(Tab::Overview),
-                    MINT,
-                );
-                b.label(
-                    l,
-                    top,
-                    "Observed now. A busy resident is not necessarily a problem.",
-                    MOSS,
-                    1,
-                    w,
-                );
-                top += 16;
-                self.links.iter().map(|v| v.text.clone()).collect()
-            }
+            Tab::Diagnosis => return self.health(b, x, y, width),
             Tab::Summary => {
                 b.label(
                     l,
@@ -422,7 +439,7 @@ impl Stage {
                     "Creatures represent observed processes. Busy ones move faster; groups share a badge. Click to inspect or follow their family.",
                     "Residents includes everyone observed, even off the map. Apps group by evidence, not similar names. Expand with Enter.",
                     "Choose a metric for a graph. CPU in the village covers all cores; a process can use over 100%. RSS can include shared pages.",
-                    "Weather reflects pressure or a load proxy, not a diagnosis. Why? shows the evidence. Journal replays recorded samples.",
+                    "Weather reflects pressure or a load proxy, not a diagnosis. Health shows the evidence. Journal replays recorded samples.",
                 ] {
                     top = b.wrap(l, top, line, INK, w, 3) + 7;
                 }

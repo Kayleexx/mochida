@@ -22,6 +22,7 @@ const SIGNIFICANT: i64 = 1;
 const CONTINUOUS: i64 = 2;
 const BOUNDARY: i64 = 4;
 const INITIAL: i64 = 6;
+const ORDINAL_ONLY: i64 = 8;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -47,7 +48,7 @@ pub struct Store {
 
 fn clocks_agree(previous: Option<Instant>, current: Option<Instant>, delta: u64) -> bool {
     match (previous, current) {
-        (None, None) => true,
+        (None, None) => (1..=30).contains(&delta),
         (Some(start), Some(end)) => end.checked_duration_since(start).is_some_and(|span| {
             !span.is_zero()
                 && span <= Duration::from_secs(30)
@@ -76,7 +77,9 @@ fn replay_break(flags: i64, adjacent: bool) -> bool {
 
 fn replay(payload: &[u8], flags: i64, adjacent: bool) -> Result<Sample> {
     let mut frame = decode(payload)?;
-    if replay_break(flags, adjacent) && !frame.has_gap() {
+    if flags & !SIGNIFICANT == ORDINAL_ONLY && adjacent {
+        frame.clock_break = true;
+    } else if replay_break(flags, adjacent) && !frame.has_gap() {
         frame.activity.push(crate::model::Activity::new(
             frame.time,
             None,
@@ -894,6 +897,15 @@ impl Store {
         let edge = match (&previous, committed) {
             _ if recording_gap(&frame) => BOUNDARY,
             (None, _) => INITIAL,
+            (Some((id, _)), Some((key, time, None)))
+                if *id == key
+                    && frame.observed_at.is_none()
+                    && !frame.boot.is_empty()
+                    && frame.boot == self.recent.boot
+                    && !(1..=30).contains(&frame.time.saturating_sub(time)) =>
+            {
+                ORDINAL_ONLY
+            }
             (Some((id, _)), Some((key, time, at)))
                 if *id == key
                     && !frame.boot.is_empty()
@@ -1056,7 +1068,11 @@ impl Store {
             (0, 0, 0, 0, 0, 0);
         while let Some(row) = rows.next()? {
             let key: i64 = row.get(0)?;
-            let (frame, size) = decode_sized(row.get_ref(1)?.as_blob()?)?;
+            let (mut frame, size) = decode_sized(row.get_ref(1)?.as_blob()?)?;
+            let flags: i64 = row.get(2)?;
+            if flags & !SIGNIFICANT == 0 && frame.identity_incomplete {
+                frame.enumeration_incomplete = true;
+            }
             if frame.degraded || frame.identity_incomplete || frame.enumeration_incomplete {
                 incomplete.get_or_insert(key);
             }
@@ -1089,7 +1105,6 @@ impl Store {
             count += 1;
             decoded += size;
             seconds += span;
-            let flags: i64 = row.get(2)?;
             let gap = flags & !SIGNIFICANT != CONTINUOUS || recording_gap(&frame);
             newer = Some((key, frame.time, frame.boot, gap));
             if decoded >= 16 * MIB as usize {
@@ -1258,6 +1273,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn clockless_order_is_not_elapsed_coverage() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        for time in [10, 10, 9, 41] {
+            db.record(&sample(time), 0)?;
+        }
+        assert!(db.summary()?[0].1.contains("0s covered, gaps: 3"));
+        for (id, _, marked) in db.replay_timeline()?.into_iter().skip(1) {
+            assert!(marked && db.load(id)?.clock_break);
+        }
+        let file = dir.path().join("clock.jsonl");
+        db.export(&file)?;
+        for line in fs::read_to_string(file)?.lines().skip(1) {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(line)?["recording_boundary"],
+                true
+            );
+        }
+        Ok(())
+    }
     #[test]
     fn coverage_break_reopen_is_not_three_seconds_of_monitoring() -> Result<()> {
         let dir = tempdir()?;

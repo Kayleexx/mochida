@@ -51,6 +51,12 @@ decrease in the window, rise on at least `ceil(samples / 2)` transitions
 and gain at least `growth_mib`. A single jump is insufficient. Growth can
 mean normal caching or more workers, not necessarily a leak.
 
+A **lifetime** watch treats a still-listed PID whose record became
+unreadable as an unresolved observation, not as departure, until the row
+is truly gone or its start tick changes. An unrelated stale row, an
+unavailable reading or a lost executable link cannot silence a family that
+is still freshly observed.
+
 Stale rows never contribute measurements. Fresh members alone can prove
 the CPU, I/O or RSS threshold even when another member is stale, loses its
 identity evidence or has no rate. A partial subtotal below threshold breaks

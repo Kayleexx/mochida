@@ -37,13 +37,22 @@ with tempfile.TemporaryDirectory() as d:
         grab("guide")
         assert (Path(d)/"mochida/guide-seen").exists()
         key("Escape")
-        x("mousemove","--window",win,320,86)
+        x("mousemove","--window",win,490,30)
         x("click",1)
         grab("cpu")
         key("Escape")
         for k,name in [("2","applications"),("b","processes"),("b","services"),("e","resources"),("z","why"),("8","preferences"),("9","watches"),("exclam","away")]:
             key(k)
             grab(name)
+            if k=="z":
+                key("i")
+                grab("health-evidence")
+        key("2","b","a","space")
+        grab("frozen")
+        key("space","m","d")
+        grab("dense")
+        key("d","j")
+        grab("past")
         key("1")
         key("slash","m","o","c","h","i","d","a")
         grab("search")
@@ -98,6 +107,9 @@ with tempfile.TemporaryDirectory() as d:
         for k in ["2","3","4","6","F1","e","z","8","9"]:
             key(k)
             grab("narrow-"+k)
+            if k=="z":
+                key("i")
+                grab("narrow-health-evidence")
         key("1","q")
         assert p.wait(timeout=4)==0
     finally:

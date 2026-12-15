@@ -2,6 +2,7 @@ use super::*;
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) enum Target {
+    Past(Id),
     Process(Id),
     Family(String),
     Frame(i64),
@@ -15,6 +16,9 @@ pub(super) enum Target {
 
 #[derive(Default)]
 pub(super) struct Input {
+    pub(super) painted: Option<Arc<Sample>>,
+    pub(super) compact: Option<(String, Id)>,
+    pub(super) compact_down: Option<(String, Id)>,
     version: u64,
     bindings: Vec<(usize, Target)>,
     pressed: Option<(Target, Option<Id>)>,
@@ -24,13 +28,15 @@ pub(super) struct Input {
 
 impl Stage {
     pub(super) fn invalidate(&mut self) {
+        self.input.painted = None;
         self.hits.clear();
         self.input.bindings.clear();
         self.input.pressed = None;
         self.input.version = self.input.version.wrapping_add(1);
     }
-    fn row_target(&self, i: usize) -> Option<Target> {
+    pub(super) fn row_target(&self, i: usize) -> Option<Target> {
         Some(match self.tab {
+            Tab::Departed => Target::Past(self.browser.departed.get(i)?.0),
             Tab::Tree => {
                 let row = self.list.rows.get(i)?;
                 if let Some(id) = row.id {
@@ -60,6 +66,11 @@ impl Stage {
         })
     }
     pub(super) fn bind_rows(&mut self) {
+        self.input.painted = if self.tab == Tab::Tree || self.selected.is_some() {
+            Some(self.browser.frozen.as_ref().unwrap_or(&self.sample).clone())
+        } else {
+            None
+        };
         self.input.version = self.input.version.wrapping_add(1);
         self.input.bindings.clear();
         self.input.group_changed = false;
@@ -72,7 +83,7 @@ impl Stage {
             self.input.bindings.push((i, target));
         }
     }
-    fn target(&self, a: Action) -> Option<Target> {
+    pub(super) fn target(&self, a: Action) -> Option<Target> {
         match a {
             Action::Bound(version, slot) if version == self.input.version => {
                 Some(self.input.bindings.get(slot)?.1.clone())
@@ -89,6 +100,7 @@ impl Stage {
             .map(|h| h.action)
     }
     pub(super) fn press(&mut self) {
+        self.input.compact_down = self.input.compact.clone();
         self.input.pressed = self
             .hit_action()
             .and_then(|a| self.target(a))
@@ -107,11 +119,30 @@ impl Stage {
             self.alert("The view changed. Choose the resident again.")
         }
     }
+    pub(super) fn sample_changed(&mut self) {
+        if matches!(
+            self.input.pressed,
+            Some((Target::Control(Action::Group(_)), _))
+        ) {
+            self.input.pressed = None;
+            self.alert("Group changed. Choose it again.")
+        }
+        self.input.group_changed = true;
+    }
     pub(super) fn perform(&mut self, t: Target) {
         match t {
+            Target::Past(id) => self.past_profile(id),
             Target::Control(a) => self.action(a),
             Target::Process(id) => self.select(id),
             Target::Family(key) => {
+                if !self
+                    .sample
+                    .procs
+                    .iter()
+                    .any(|p| !p.stale && p.app.as_ref().is_some_and(|a| a.key == key))
+                {
+                    return self.alert("This family is no longer identified.");
+                }
                 self.rows();
                 if let Some(i) = self
                     .list
@@ -155,6 +186,13 @@ impl Stage {
         }
     }
     pub(super) fn activate(&mut self) {
+        if self.companion {
+            self.companion = false;
+            return;
+        }
+        if self.browser.menu.is_some() {
+            return self.menu_key('i');
+        }
         if self.tab == Tab::Feed && self.story.is_some() {
             return self.follow_story();
         }

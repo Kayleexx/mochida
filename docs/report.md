@@ -2,6 +2,65 @@
 
 The native executable is usable offline. This is **not** full parity with every requested feature. See [actual display capture](valley.png), [build and controls](../README.md) and [exact checks and measurements](reproduce.md).
 
+## Correction pass
+
+Review of `80d380b` reproduced five failures and several adjacent risks.
+Each repair has a regression that failed on the old head. Times and memory
+below are from this VM; the paired GUI runs are repeated for variance.
+
+| Reported issue | Root cause | Repair | Regression |
+| --- | --- | --- | --- |
+| A row drawn for PID 3 opened PID 1 after the process exited | Activity carried a mutable row index, and activation refreshed the list, then fell back to the first row | Rendered rows bind to `(boot, PID, start tick)` or the family key. Press and release must resolve to the same live target, otherwise the click is dropped with a message. A changed view, frame or boot invalidates the bindings | `exit_between_paint_and_click_does_not_select_row_zero`, `reuse_and_reboot_never_redirect_a_search_result`, `changing_contributors_keep_the_drawn_identity`, `stale_press_across_a_redraw_or_filter_is_cancelled`, `removing_a_family_never_expands_its_replacement` |
+| One unrelated stale process silenced a family watch | A single global `identity_incomplete` flag reset every family | Coverage is scoped per family key (`uncertain_families`). Fresh, nonnegative contributions may prove additive thresholds; they cannot establish recovery, growth or absence. Global enumeration failure is distinct | `family_coverage_unrelated_stale_row_preserves_firefox_alert`, `partial_families_can_prove_high_subtotals_but_not_growth_or_recovery`, `global_enumeration_failure_breaks_streaks_and_absence_baselines` |
+| Losing only `/proc/PID/exe` announced a disappearance | Attribution loss and process absence shared one state | Unreadable rows keep a scoped "unresolved" membership; only a missing row or changed start tick is absence. Previously known keys are re-verified before reuse | `family_coverage_exe_loss_is_not_departure`, `lost_positive_evidence_never_survives_as_a_fresh_match` |
+| Two one-sample sessions 3 s apart counted 3 s of monitoring | Continuity was inferred from adjacent IDs, equal boot and time deltas | The writer records a verified predecessor edge in the indexed flags, requires a live monotonic clock agreeing with wall time, and treats reopen, failed write, interleaved writer, dropped record or discontinuity as a boundary. Legacy rows prove nothing | `coverage_break_reopen_is_not_three_seconds_of_monitoring`, `coverage_break_failed_write_cannot_bridge_samples`, `coverage_break_legacy_rows_are_not_proof_of_continuity`, `clockless_order_is_not_elapsed_coverage` |
+| Volume preferences did not reach playback | The audio worker reads atomics only refreshed on toggle, weather or visibility | Preference edits call the same atomic path; the worker is not recreated and pause still mutes | `preference_levels_reach_the_same_worker_immediately`, `effects_only_preferences_respect_mute_and_pause` |
+
+Additional defects found during the audit and repaired:
+
+- Rest and pause could leave the main window unable to wake; a held click
+  could rewrite a disposition; watch removal removed whichever rule was at
+  the index rather than the one drawn. All three are covered by
+  `companion_cannot_activate_a_hidden_view`, `watch_removal_uses_the_painted_key`
+  and the existing rest/pocket tests.
+- A lifetime watch could report absence when the PID was still listed but
+  unreadable. Still-listed unreadable PIDs now count as unresolved.
+- A partial reordering under a held pointer could redirect a group click;
+  the target is re-resolved at release.
+- The detached pocket's empty state restored nothing; it now returns.
+- Rain could persist from replay into a live clear scene; the weather used
+  for audio is read from the newest live sample.
+
+### Audit
+
+`scripts/scope.py` reproduces the apparent "CPU 100%, top task 1%" screen.
+System CPU and process CPU each matched independent kernel counters
+(maximum error 0.19 and 1.36 points). The two use different denominators:
+system CPU covers every logical CPU, and a visible task is a share of one.
+Four 550 ms children that started and were reaped between samples produced
+56.4% system CPU with no process row, 56.2 points of it directly attributable
+to the reaped children's waited-for time. With eight busy children the top
+task showed 51–58% of one core while the total was 100%. Under `taskset -c 0`
+the same work read 26% of four CPUs, matching the kernel's denominator.
+Labels now say **all kernel CPUs** for the total and **of one core** for a
+task. See [measurement scope](scope.md).
+
+### Interface
+
+The header is one compact bar: name, live/frozen/stale state and sample age,
+then clickable system indicators with capacity context (`RAM 8.0/15.6 GiB`),
+then Health, Find, help and Settings. "Why?" became **Health** and now opens
+[System health](repaired/health-evidence.png) instead of a panel called
+"Diagnostics". Residents gained creature sprites, aligned numeric columns,
+readable state names, scope tags instead of a repeated "System service"
+prefix, an `?` for unverified identity, and a low-density default
+([normal](repaired/applications.png), [dense](repaired/dense.png)). Actions
+are contextual: right-click or `O` opens a [menu](repaired/residents-menu.png)
+with profile, family, village location, watches, favorite, copy PID and copy
+readings. **Space** freezes the displayed list while sampling, archive and
+watches continue. **J** lists [recently absent tasks](repaired/past.png) from
+the bounded live trail and opens their last observation in replay.
+
 ## Everyday monitor
 
 Based on the merged `9b8409b`. Earlier sections below are historical,
@@ -90,6 +149,32 @@ at 4 FPS, p50 823–864 µs, p95 969–1,158 µs, no reported backlog or drops.
 Median RSS in the first and last ten seconds was 20,466 and 23,174 KiB:
 growth during this run, not proof of a leak or of an eventual plateau.
 No 24-hour soak was run. The reproduction guide includes the longer test.
+
+### Repaired performance
+
+Same VM, same harness, default release builds, ~300 tasks, history and guard
+enabled. Two matched GUI pairs and one run per other mode. CPU is percent of
+one logical CPU; memory is median RSS/PSS in KiB.
+
+| Build | GUI 90 s | GUI RSS/PSS | Headless 25 s | Headless RSS/PSS | Rest 40 s | Rest RSS/PSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `9b8409b` | 1.73 | 20,728 / 15,744 | 1.48 | 8,092 / 5,331 | 0.50 | 19,232 / 14,251 |
+| `80d380b` | 1.88, 1.92 | 22,098 / 17,090 · 22,560 / 17,592 | 1.40 | 8,904 / 6,127 | 0.55 | 20,576 / 15,608 |
+| repaired | 2.03, 1.88 | 22,232 / 17,265 · 22,240 / 17,276 | 1.36 | 8,796 / 6,006 | 0.45 | 20,472 / 15,490 |
+
+Repaired churn (20 s, 12 new children each second): 1.78% CPU, 21,136 /
+16,136 KiB. The 180-second watch run (16 exact lifetime watches, pressure
+rules) measured 1.78%, 22,702 / 17,712 KiB, HWM 23,164 KiB and a 918,610 B
+archive, seven 100-frame batches at 4 FPS with p50 757–841 µs, p95 912–1,155 µs
+and no reported queue or drops.
+
+The repaired GUI sits **on** the 2% target rather than clearly under it: the
+two pairs landed 2.03 and 1.88 against the old head's 1.88 and 1.92, which
+is within the observed spread of ±0.08 points. Memory targets pass
+(GUI 21.7 MiB, headless 8.59 MiB), as does rest (0.45%). The sampler is
+unchanged in this pass apart from scoped bookkeeping; the added cost is
+drawing the wider header and the frozen/trail state, and it was not measured
+separately. These are single-session observations, not a budget guarantee.
 
 ### Synthetic and provider results
 

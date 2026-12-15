@@ -17,6 +17,9 @@ pub struct Config {
     pub default_view: String,
     pub indicators: Vec<String>,
     pub columns: Vec<String>,
+    pub sort: crate::residents::Sort,
+    pub species_filter: u8,
+    pub dense: bool,
     pub auto_power: bool,
     pub hotspots: bool,
     pub watch: crate::watch::Rules,
@@ -61,6 +64,9 @@ impl Default for Config {
             default_view: "village".into(),
             indicators: vec!["cpu".into(), "ram".into()],
             columns: ["pid", "state", "cpu", "rss"].map(String::from).into(),
+            sort: Default::default(),
+            species_filter: 0,
+            dense: false,
             auto_power: false,
             hotspots: false,
             watch: Default::default(),
@@ -105,7 +111,8 @@ impl Config {
     }
     pub fn validate(&self) -> Result<()> {
         let c = self;
-        if !(450..=7680).contains(&c.width)
+        if c.species_filter > 8
+            || !(450..=7680).contains(&c.width)
             || !(285..=4320).contains(&c.height)
             || ![
                 "village",

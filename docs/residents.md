@@ -25,14 +25,43 @@ Resource sorts put larger values first, then unknowns. PID order is ascending;
 groups use the lowest matching PID. Tree order in grouped views sorts labels
 and keeps expanded members under their group. A selected row follows its
 family key or PID **and start tick** while visible. If the row disappears
-or the boot changes, selection returns to the first result.
+or the boot changes, the old activation is invalid. Select again; the
+first row isn't an automatic substitute.
+
+## Working with a running system
+
+- A drawn row is bound to the displayed identity. A changed target between
+  press and release cancels the click. If the process is no longer observed,
+  the inspector won't silently open a different PID. A changed boot or
+  historical frame invalidates the prior scene.
+- **Space / Freeze** retains the displayed observation. The sampler, archive
+  and live watches continue. The visible list remains searchable and sortable.
+  Actions check the latest observation. Resume with Space. The **Past** button
+  uses the bounded recent live trail and recorded last-seen events; absence is
+  not proof of exit. Its historical profiles cannot edit watches.
+- Right-click or press **O** for a menu. **I** profile, **G** family, **L**
+  locate, **V** watch lifetime, **Y** watch app, **F** favorite by Petdex
+  name, **P** copy PID, **S** copy readings. App headers have fold and family
+  watch actions. Favorite stars follow the Petdex's short name, not a verified
+  product. Favorites require recording and a discovered name.
+- Copy is explicit and optional. The archive thread runs `/usr/bin/xclip`
+  on X11 or `/usr/bin/wl-copy` on Wayland with data over stdin, not a shell.
+  One foreground helper owns the clipboard until replacement, loss of
+  ownership or application shutdown. A clipboard manager may retain a copy.
+  The summary includes PID, start tick, state, CPU and RSS, not process name,
+  paths, user names, command line or boot ID.
+- `sort` accepts `tree`, `pid`, `cpu`, `rss`, `io`, `gpu`, `age`, `threads`.
+  `species_filter` is 0 (all) or a species number 1–8. `dense` is boolean.
+  Columns offers presets via Preferences. Edited sort, density and filter
+  become defaults only with **8 → Save → Confirm**. Queries and frozen
+  observations are not saved as preferences.
 
 ## What adds up
 
 Group readings are **observed subtotals**, not system totals. Each matching
 process contributes once, even when expanded. Don't add group headers and
 their children. Stale members count toward group size but contribute no
-metrics. `!` indicates stale data and `-` a mixture of states. If no member
+metrics. State labels distinguish stale and mixed rows. If no member
 has a reading for a metric, it is unavailable, not zero.
 
 - CPU adds percentages of one logical core and can exceed 100%.

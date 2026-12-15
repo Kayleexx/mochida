@@ -36,8 +36,9 @@ impl Stage {
         let x = (b.w - width) / 2;
         let y = 34;
         let title = match self.tab {
+            Tab::Departed => "Last seen",
             Tab::Overview => "Resources",
-            Tab::Diagnosis => "Why slow?",
+            Tab::Diagnosis => "System health",
             Tab::Preferences => "Preferences",
             Tab::Summary => "While away",
             Tab::Guide => "Welcome",
@@ -55,6 +56,7 @@ impl Stage {
         b.label(x + 9, y + 8, title, MOSS, 2, width - 50);
         self.button(b, x + width - 30, y + 6, "X", Action::Close, PINK);
         match self.tab {
+            Tab::Departed => return self.departed(b, x, y, width),
             Tab::Overview
             | Tab::Diagnosis
             | Tab::Preferences
@@ -590,7 +592,7 @@ impl Stage {
                 b.fill(l + 1, t + 1, 5, 3, GOLD);
                 b.fill(l + 2, t, 3, 5, GOLD)
             }
-            if Some(a.id) == self.selected {
+            if Some(a.id) == self.selected || Some(a.id) == self.browser.marker {
                 for dx in [l - 1, l + size] {
                     b.fill(dx, t + 4, 1, size - 8, GOLD)
                 }
@@ -621,6 +623,7 @@ impl Stage {
     pub(super) fn draw(&mut self, b: &mut Canvas) {
         self.hits.clear();
         if self.companion {
+            self.input.compact = self.pocket_target();
             let fg = if self.cfg.night { MILK } else { INK };
             b.data.fill(if self.cfg.night { INK } else { MILK });
             if let Some(p) = self.sample.procs.iter().find(|p| Some(p.id) == self.pinned) {
@@ -658,6 +661,9 @@ impl Stage {
         self.bar(b);
         if let Some(id) = self.selected {
             self.inspector(b, id)
+        }
+        if self.browser.menu.is_some() {
+            self.draw_menu(b)
         }
         if !self.notice.is_empty() || self.pending.is_some() {
             let msg = if self.notice.is_empty() {

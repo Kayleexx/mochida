@@ -981,13 +981,16 @@ impl Collector {
                 },
             );
         }
-        let unreadable: Vec<_> = scan.missing.keys().copied().collect();
+        let mut unreadable: Vec<_> = scan.missing.keys().copied().collect();
+        unreadable.sort_unstable();
         let procs = self.reconcile(scan, clock, elapsed, &mut events);
         self.last = Some(clock);
         self.boot.clone_from(&boot);
         self.degraded = degraded;
         let mut sample = Sample {
             observed_at: Some(clock.now),
+            clock_break: false,
+            unreadable_pids: Vec::new(),
             identity_incomplete: !unreadable.is_empty(),
             enumeration_incomplete: false,
             uncertain_families: Vec::new(),
@@ -1014,6 +1017,7 @@ impl Collector {
         };
         self.identity
             .resolve_scan(&self.root, &mut sample, &unreadable);
+        sample.unreadable_pids = unreadable;
         sample.latency_us = clock
             .now
             .elapsed()
@@ -1583,7 +1587,13 @@ mod tests {
             ..Default::default()
         };
         let mut engine = crate::watch::Engine::default();
+        let mut lifetime = crate::watch::Engine::default();
+        let exact = crate::watch::Rules {
+            lifetimes: vec![(sample.boot.clone(), sample.procs[0].id)],
+            ..Default::default()
+        };
         sample.time = 0;
+        lifetime.evaluate(&sample, &exact);
         engine.evaluate(&sample, &rules);
         fs::remove_file(root.join("8/stat"))?;
         for time in 1..=10 {
@@ -1593,11 +1603,13 @@ mod tests {
             assert!(sample.family_uncertain(&firefox));
             assert!(!sample.family_uncertain(&chromium));
             assert_eq!(sample.procs.len(), if time <= 3 { 2 } else { 1 });
+            assert!(lifetime.evaluate(&sample, &exact).is_empty());
             assert!(engine.evaluate(&sample, &rules).is_empty());
         }
         fs::remove_dir_all(root.join("8"))?;
         sample = collector.sample()?;
         sample.time = 11;
+        assert_eq!(lifetime.evaluate(&sample, &exact).len(), 1);
         assert!(!sample.family_uncertain(&firefox));
         let alerts = engine.evaluate(&sample, &rules);
         assert_eq!(alerts.len(), 1);

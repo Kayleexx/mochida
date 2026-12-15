@@ -26,7 +26,9 @@ use winit::{
 };
 #[cfg(all(test, feature = "audio"))]
 mod audio_tests;
+mod context;
 mod explorer;
+mod health;
 mod input;
 mod journal;
 mod monitor;
@@ -160,7 +162,7 @@ fn pocket_honors_power_and_user_ceilings() {
 
 struct Pocket {
     shown: Option<(String, Id)>,
-    pressed: Option<(String, Id)>,
+    pressed: Option<Option<(String, Id)>>,
     window: Arc<Window>,
     surface: Screen,
     canvas: Canvas,
@@ -668,15 +670,13 @@ impl App {
                 ..
             } if !self.ui.resting => {
                 if state.is_pressed() {
-                    pocket.pressed = pocket.shown.clone();
+                    pocket.pressed = Some(pocket.shown.clone());
                     return;
                 }
                 let Some(target) = pocket.pressed.take() else {
                     return;
                 };
-                if pocket.shown.as_ref() != Some(&target)
-                    || self.ui.pocket_target().as_ref() != Some(&target)
-                {
+                if pocket.shown != target || self.ui.pocket_target() != target {
                     self.ui.alert("Pocket resident changed. Select again.");
                     self.redraw.input();
                     return;
@@ -837,6 +837,14 @@ impl ApplicationHandler for App {
                 return;
             }
             WindowEvent::MouseInput {
+                button: MouseButton::Right,
+                state: ElementState::Pressed,
+                ..
+            } if self.ui.tab == Tab::Tree && !self.compact => {
+                self.drag = None;
+                self.ui.context(true);
+            }
+            WindowEvent::MouseInput {
                 state,
                 button: MouseButton::Left,
                 ..
@@ -849,7 +857,11 @@ impl ApplicationHandler for App {
                 } else if self.drag.take().is_some() && !self.moved {
                     if self.compact {
                         self.ui.companion = false;
-                        if let Some(id) = self.ui.pinned {
+                        let down = self.ui.input.compact_down.take();
+                        if down == self.ui.input.compact
+                            && down == self.ui.pocket_target()
+                            && let Some((_, id)) = down
+                        {
                             self.ui.select(id)
                         }
                     } else {
@@ -858,6 +870,9 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                if self.compact || self.ui.browser.menu.is_some() {
+                    return;
+                }
                 let y = match delta {
                     MouseScrollDelta::LineDelta(_, y) => y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32,
@@ -1002,6 +1017,8 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         cfg,
         hits: vec![],
         input: input::Input::default(),
+        browser: Default::default(),
+        health_details: false,
         cursor: (-1, -1),
         notice: String::new(),
         until: boot,
@@ -1060,6 +1077,7 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Departed,
     Overview,
     Diagnosis,
     Summary,
@@ -1079,6 +1097,8 @@ enum Tab {
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Dismiss,
+    Menu(char),
     Idle,
     Bound(u64, usize),
     Metric(Resource),
@@ -1168,6 +1188,8 @@ struct Stage {
     land: Vec<u32>,
     hits: Vec<Hit>,
     input: input::Input,
+    browser: context::Browser,
+    health_details: bool,
     cursor: (i32, i32),
     notice: String,
     until: Instant,
@@ -1208,11 +1230,20 @@ impl Stage {
     }
     fn open(&mut self, t: Tab) {
         self.invalidate();
+        self.browser = Default::default();
+        self.health_details = false;
         self.input.lost = false;
         self.config_confirm = false;
         self.dirty_list = true;
         self.list.rows.clear();
-        self.filter = 0;
+        self.filter = if t == Tab::Tree {
+            self.cfg.species_filter
+        } else {
+            0
+        };
+        if t == Tab::Tree {
+            self.list.sort = self.cfg.sort
+        }
         self.advanced = false;
         self.story = None;
         self.selected = None;
@@ -1223,6 +1254,7 @@ impl Stage {
         self.query.clear();
         self.playing = false;
         match t {
+            Tab::Departed => self.last_observed(),
             Tab::Overview | Tab::Diagnosis => self.inspect_system(),
             Tab::Summary => {
                 self.summary.clear();
@@ -1240,9 +1272,13 @@ impl Stage {
         self.boot.elapsed().as_millis() as u64
     }
     fn apply(&mut self, s: Arc<Sample>, reset: bool) {
-        self.dirty_list = true;
-        self.input.group_changed = true;
+        if self.browser.frozen.is_none() {
+            self.dirty_list = true;
+        }
+        self.sample_changed();
         if reset || self.sample.boot != s.boot {
+            self.browser = Default::default();
+            self.dirty_list = true;
             self.invalidate();
             self.list.rows.clear();
             self.input.lost = self.tab == Tab::Tree;
@@ -1251,7 +1287,7 @@ impl Stage {
             self.closed.clear();
             self.members.clear()
         }
-        if !self.closed.is_empty() {
+        if self.browser.frozen.is_none() && !self.closed.is_empty() {
             let ids: HashSet<_> = s.procs.iter().map(|p| p.id).collect();
             self.closed.retain(|id| ids.contains(id));
         }
@@ -1291,6 +1327,7 @@ impl Stage {
         if let Some(s) = self.trail.back() {
             self.apply(s.clone(), true)
         }
+        self.sync_audio();
     }
     fn audio_update(&mut self, paused: bool) {
         self.audio_paused = paused;
@@ -1302,7 +1339,7 @@ impl Stage {
             self.audio.set(
                 self.cfg.ambient,
                 self.cfg.effects,
-                self.sample.weather == "Rain",
+                self.trail.back().unwrap_or(&self.sample).weather == "Rain",
             )
         } else {
             self.audio.set(0, 0, false)
@@ -1365,13 +1402,16 @@ impl Stage {
                     while self.trail.len() >= (24000 / s.procs.len().max(1)).clamp(2, 24) {
                         self.trail.pop_front();
                     }
+                    let weather_changed = self
+                        .trail
+                        .back()
+                        .is_none_or(|prev| prev.weather != s.weather);
                     self.trail.push_back(s.clone());
                     if !self.replay {
-                        let weather_changed = self.sample.weather != s.weather;
                         self.apply(s, false);
-                        if weather_changed && self.sound {
-                            self.audio_update(hidden)
-                        }
+                    }
+                    if weather_changed && self.sound {
+                        self.audio_update(hidden)
                     }
                 }
                 Err(e) => {
@@ -1436,7 +1476,7 @@ impl Stage {
                             continue;
                         }
                         self.frame_key = Some(k);
-                        if s.has_gap() {
+                        if s.has_gap() || s.clock_break {
                             self.playing = false;
                         }
                         self.apply(s, true);
@@ -1541,7 +1581,7 @@ impl Stage {
             }
             let previous = self.list.rows.get(self.row).map(|r| (r.id, r.key.clone()));
             self.list.refresh(
-                &self.sample,
+                self.browser.frozen.as_deref().unwrap_or(&self.sample),
                 &self.query,
                 &self.members,
                 self.filter,
@@ -1566,6 +1606,7 @@ impl Stage {
             return self.alert("This resident is no longer observed.");
         }
         self.invalidate();
+        self.browser = Default::default();
         self.advanced = false;
         self.past_cpu.clear();
         if self.replay
@@ -1592,6 +1633,9 @@ impl Stage {
     }
     fn escape(&mut self) {
         self.invalidate();
+        if self.browser.menu.take().is_some() {
+            return;
+        }
         if self.companion {
             self.companion = false;
         } else if self.advanced {
@@ -1612,11 +1656,14 @@ impl Stage {
             self.audio.cue()
         }
         match a {
+            Action::Dismiss => self.dismiss_guide(),
+            Action::Menu(k) => self.menu_key(k),
             Action::Bound(..) => self.bound(a),
             Action::Idle | Action::Row(_) => (),
             Action::Mode(m) => self.mode(m),
             Action::Column(sort) => {
                 self.invalidate();
+                self.cfg.sort = sort;
                 self.list.sort = sort;
                 self.dirty_list = true;
                 self.typing = false
@@ -1671,7 +1718,25 @@ impl Stage {
         }
     }
     fn key(&mut self, k: char) {
+        if self.companion && !matches!(k, 'c' | 'k') {
+            return;
+        }
+        if self.browser.menu.is_some() {
+            self.menu_key(k);
+            return;
+        }
         match k {
+            ' ' if self.tab == Tab::Tree && !self.historical() => self.freeze(),
+            'o' if self.tab == Tab::Tree => self.context(false),
+            'j' if self.tab == Tab::Tree && !self.historical() => self.open(Tab::Departed),
+            'i' if self.tab == Tab::Diagnosis => {
+                self.health_details = !self.health_details;
+                self.invalidate();
+                self.row = 0
+            }
+            'd' if self.tab == Tab::Tree => self.cfg.dense = !self.cfg.dense,
+            'a' if self.tab == Tab::Tree => self.action(Action::Column(Sort::Cpu)),
+            'm' if self.tab == Tab::Tree => self.action(Action::Column(Sort::Rss)),
             'k' if !self.historical() => {
                 self.pinned = self.selected.or(self.pinned);
                 self.detached = !self.detached
@@ -1739,10 +1804,8 @@ impl Stage {
                 self.dirty_list = true;
                 self.typing = true
             }
-            't' => {
-                self.invalidate();
-                self.list.sort = explorer::next_sort(self.list.sort);
-                self.dirty_list = true
+            't' if self.tab == Tab::Tree => {
+                self.action(Action::Column(explorer::next_sort(self.list.sort)))
             }
             'f' if self.tab == Tab::Feed => {
                 self.invalidate();
@@ -1750,11 +1813,12 @@ impl Stage {
                 self.row = 0;
                 self.story = None;
             }
-            'f' => {
+            'f' if self.tab == Tab::Tree => {
                 self.invalidate();
                 self.input.lost = false;
                 self.list.rows.clear();
                 self.filter = (self.filter + 1) % 9;
+                self.cfg.species_filter = self.filter;
                 self.dirty_list = true;
                 self.row = 0
             }
@@ -1822,6 +1886,9 @@ impl Stage {
                 }
             }
             'c' if !self.historical() => {
+                self.invalidate();
+                self.typing = false;
+                self.input.compact = None;
                 self.pinned = self
                     .selected
                     .or(self.pinned)
