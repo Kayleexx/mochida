@@ -525,6 +525,9 @@ impl App {
         self.next = Instant::now();
         self.ui.audio_update(self.paused());
         self.drag = None;
+        // A window that was unmapped may come back with undefined contents, so
+        // the next frame is uploaded whole rather than as a band.
+        self.painted = false;
     }
 
     fn render(&mut self) -> Result<()> {
