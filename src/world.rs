@@ -821,6 +821,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn residents_move_over_time_and_stay_inside_the_village() {
+        let mut world = World::default();
+        let sample = chain(12);
+        world.update(&sample, 1_000);
+        let mut previous: Vec<_> = world.visible(1_000, false);
+        let mut moved = 0;
+        for step in 1..=40u64 {
+            let ms = 1_000 + step * 700;
+            if step % 4 == 0 {
+                world.update(&sample, ms);
+            }
+            let actors = world.visible(ms, false);
+            for new in &actors {
+                assert!(
+                    (150..=800).contains(&new.x) && (250..=540).contains(&new.y),
+                    "a resident stays inside the village: {:?}",
+                    (new.x, new.y)
+                );
+                if let Some(old) = previous.iter().find(|old| old.id == new.id)
+                    && (old.x, old.y) != (new.x, new.y)
+                {
+                    moved += 1;
+                }
+            }
+            previous = actors;
+        }
+        assert!(moved > 0, "residents should not stand still for ever");
+    }
+
     fn app(key: &str) -> crate::identity::AppId {
         crate::identity::AppId {
             key: key.into(),
