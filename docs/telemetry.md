@@ -1,5 +1,12 @@
 # Linux telemetry
 
+See [live comparisons](accuracy.md), [system providers](system.md),
+[application identification](identity.md) and [watch conditions](watch.md).
+Identity resolution runs on the sampling thread after process reconciliation.
+`identity_incomplete` marks lost coverage such as stale processes, failed
+probes or the rotating budget. Family watches and historical app trends skip
+these scans. It does not certify that every process has an application name.
+
 `telemetry::Collector::new(sensitivity, gpu_interval)` creates a synchronous,
 read-only collector. Call `sample()` on the sampling worker, not for each frame.
 One successful call returns a `Sample` with Unix time in seconds, collection
@@ -15,7 +22,7 @@ up to four seconds between full probes. A stat-only scan uses one direct file
 read and reports no disk rate; the next full probe divides by the actual
 interval between disk counter reads. Gaps and DRM probes bypass this shortcut.
 
-The collector opens each numeric `/proc` directory once, then opens files
+For a full process probe the collector opens its numeric `/proc` directory, then opens files
 relative to that descriptor. An exit can invalidate a read, but a later process
 with the same PID cannot supply the missing files through the old descriptor.
 These reads still aren't atomic: state and counters can change during a scan.

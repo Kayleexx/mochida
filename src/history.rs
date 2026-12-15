@@ -1,4 +1,4 @@
-use crate::model::{Proc, SPECIES, Sample};
+use crate::model::{Evidence, Id, Proc, SPECIES, Sample};
 use crate::world::{seed, sprite_style};
 use flate2::{Compression, bufread::GzDecoder, write::GzEncoder};
 use jiff::{Timestamp, tz::TimeZone};
@@ -37,6 +37,32 @@ pub struct Store {
     horizon: u64,
     soft_pages: u64,
     zone: Option<TimeZone>,
+    recent: Recent,
+}
+
+#[derive(Default)]
+struct Recent {
+    version: u64,
+    boot: String,
+    bucket: u64,
+    known: HashMap<Id, (String, u8)>,
+}
+
+impl Recent {
+    fn remember(&mut self, version: u64, frame: Sample) {
+        self.version = version;
+        self.boot = frame.boot;
+        self.bucket = frame.time / 300;
+        self.known.clear();
+        self.known.extend(
+            frame
+                .procs
+                .into_iter()
+                .filter(|p| !p.stale)
+                .take(16_384)
+                .map(|p| (p.id, (p.name, p.kind))),
+        );
+    }
 }
 
 fn initialize(db: &mut Connection) -> Result<()> {
@@ -170,10 +196,13 @@ fn variant(p: &Proc) -> u64 {
     (u64::from(p.kind) << 11) | coat | ears | height | sprout | flower | eyes
 }
 
+fn displayable(c: char) -> bool {
+    !c.is_control()
+        && !matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 fn clean(text: &mut String, chars: usize) {
-    text.retain(|c| {
-        !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-    });
+    text.retain(displayable);
     if let Some((end, _)) = text.char_indices().nth(chars) {
         text.truncate(end);
     }
@@ -185,7 +214,18 @@ fn clean(text: &mut String, chars: usize) {
     }
 }
 
+fn clean_label(text: &mut String) {
+    if text.contains(['/', '\\']) {
+        *text = "[redacted]".into();
+    } else {
+        clean(text, 128);
+    }
+}
+
 fn sanitize(sample: &mut Sample) -> Result<()> {
+    for alert in &mut sample.watches {
+        alert.sanitize();
+    }
     for event in &mut sample.activity {
         event.sanitize();
     }
@@ -199,11 +239,25 @@ fn sanitize(sample: &mut Sample) -> Result<()> {
         if usize::from(p.kind) >= SPECIES.len() {
             return Err("invalid species index in history".into());
         }
-        clean(&mut p.name, 128);
-        if p.name.contains('/') || p.name.is_empty() {
+        clean_label(&mut p.name);
+        if p.name.is_empty() {
             p.name = "[redacted]".into();
         }
-        if p.state.is_control() {
+        if let Some(app) = &mut p.app {
+            clean_label(&mut app.label);
+            clean_label(&mut app.evidence);
+            if let Some(service) = &mut app.service {
+                clean_label(service);
+            }
+            if app.key.trim().is_empty()
+                || app.key.len() > 256
+                || app.key.contains(['/', '\\'])
+                || !app.key.chars().all(displayable)
+            {
+                p.app = None;
+            }
+        }
+        if !displayable(p.state) {
             p.state = '?';
         }
     }
@@ -221,6 +275,10 @@ fn encode(sample: &Sample) -> Result<Vec<u8>> {
 }
 
 fn decode(payload: &[u8]) -> Result<Sample> {
+    Ok(decode_sized(payload)?.0)
+}
+
+fn decode_sized(payload: &[u8]) -> Result<(Sample, usize)> {
     let mut bytes = Vec::new();
     let mut decoder = GzDecoder::new(payload);
     (&mut decoder)
@@ -231,11 +289,12 @@ fn decode(payload: &[u8]) -> Result<Sample> {
     }
     let mut sample = serde_json::from_slice(&bytes)?;
     sanitize(&mut sample)?;
-    Ok(sample)
+    Ok((sample, bytes.len()))
 }
 
-fn observe(db: &Connection, sample: &Sample) -> Result<u64> {
+fn observe(db: &Connection, sample: &Sample, recent: &Recent, version: u64) -> Result<u64> {
     let bucket = sample.time / 300;
+    let reuse = version == recent.version && sample.boot == recent.boot;
     let mut lookup =
         db.prepare_cached("SELECT stamp FROM seen WHERE pid=?1 AND start=?2 AND boot=?3")?;
     let mut mark =
@@ -246,11 +305,20 @@ fn observe(db: &Connection, sample: &Sample) -> Result<u64> {
     let mut titles = Titles::default();
     for p in &sample.procs {
         let start = p.id.start.to_be_bytes();
-        let previous = lookup
-            .query_row(params![p.id.pid, start, sample.boot], |r| {
-                r.get::<_, u64>(0)
-            })
-            .optional()?;
+        let known = reuse
+            && recent
+                .known
+                .get(&p.id)
+                .is_some_and(|(name, kind)| *name == p.name && *kind == p.kind);
+        let previous = if known {
+            Some(recent.bucket)
+        } else {
+            lookup
+                .query_row(params![p.id.pid, start, sample.boot], |r| {
+                    r.get::<_, u64>(0)
+                })
+                .optional()?
+        };
         if p.stale && previous.is_none() {
             continue;
         }
@@ -260,7 +328,9 @@ fn observe(db: &Connection, sample: &Sample) -> Result<u64> {
         if p.stale {
             continue;
         }
-        collect.execute(params![p.name, variant(p)])?;
+        if !known {
+            collect.execute(params![p.name, variant(p)])?;
+        }
         titles.observe(p.kind, p.age);
         let (kind, count, age) = families.entry(&p.name).or_insert((p.kind, 0_u64, 0_u64));
         *kind = p.kind;
@@ -289,7 +359,7 @@ fn observe(db: &Connection, sample: &Sample) -> Result<u64> {
     if discoveries > 0 {
         let total: u64 = db.query_row("SELECT count(*) FROM dex", [], |r| r.get(0))?;
         if total > FAMILY_LIMIT {
-            return Err("Petdex family capacity reached; export or clear history".into());
+            return Err("Petdex family capacity reached; export or reset the collection".into());
         }
     }
     Ok(discoveries)
@@ -324,6 +394,7 @@ fn summarize(
     for (topic, count) in [
         ("New families discovered", discoveries),
         ("Observations dropped", dropped),
+        ("Watch alerts recorded", sample.watches.len() as u64),
         ("Observed weather changes", u64::from(changed)),
         (
             "Resource alerts recorded",
@@ -437,6 +508,254 @@ fn prune(db: &Connection, horizon: u64, soft_pages: u64, zone: Option<&TimeZone>
     Ok(())
 }
 
+#[derive(Default)]
+struct Trend {
+    peak: Option<(i64, f64)>,
+    newer: Option<(usize, f64)>,
+    weighted: f64,
+    seconds: u64,
+    episodes: usize,
+    latest: Option<(i64, f64)>,
+    start: f64,
+    run: u64,
+    split: bool,
+}
+
+impl Trend {
+    fn add(&mut self, point: Point, value: f64, threshold: Option<f64>) {
+        if self.peak.is_none_or(|(_, peak)| value > peak) {
+            self.peak = Some((point.key, value));
+        }
+        let next = self
+            .newer
+            .filter(|(index, _)| *index + 1 == point.index && point.span > 0);
+        if let Some((_, newer)) = next {
+            self.weighted += newer * point.span as f64;
+            self.seconds += point.span;
+            if !self.split {
+                self.start = value;
+                self.run += point.span;
+            }
+        } else if self.latest.is_some() {
+            self.split = true;
+        } else {
+            self.latest = Some((point.key, value));
+        }
+        if let Some(floor) = threshold
+            && value >= floor
+            && next.is_none_or(|(_, v)| v < floor)
+        {
+            self.episodes += 1;
+        }
+        self.newer = Some((point.index, value));
+    }
+
+    fn change(&self, label: &str, unit: &str) -> Option<(i64, String)> {
+        let (key, end) = self.latest?;
+        (self.run > 0).then(|| {
+            (
+                key,
+                format!(
+                    "{label}: {:.1} -> {end:.1}{unit} over {}s (last uninterrupted run)",
+                    self.start, self.run
+                ),
+            )
+        })
+    }
+
+    fn line(&self, label: &str, unit: &str) -> Option<(i64, String)> {
+        let (key, peak) = self.peak?;
+        let mean = if self.seconds == 0 {
+            "mean unavailable".to_string()
+        } else {
+            format!(
+                "mean {:.1}{unit} over {}s",
+                self.weighted / self.seconds as f64,
+                self.seconds
+            )
+        };
+        let episodes = if self.episodes > 0 {
+            format!(" / {} high episodes", self.episodes)
+        } else {
+            String::new()
+        };
+        Some((
+            key,
+            format!("{label}: peak {peak:.1}{unit}, {mean}{episodes}"),
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    key: i64,
+    index: usize,
+    span: u64,
+}
+
+#[derive(Default)]
+struct AppTotals {
+    cpu: f64,
+    rss: f64,
+    unknown: bool,
+    stale: bool,
+}
+
+#[derive(Default)]
+struct Overview {
+    omitted: bool,
+    individual: [Option<(f64, i64, String)>; 3],
+    apps: HashMap<String, (String, [Trend; 2])>,
+    system: [Trend; 5],
+    changes: [(usize, Option<(i64, String)>); 2],
+    watches: Vec<(i64, String)>,
+}
+
+impl Overview {
+    fn add(&mut self, point: Point, frame: &Sample) {
+        for event in &frame.activity {
+            let index = match event.evidence {
+                Evidence::FirstSeen => 0,
+                Evidence::LastSeen => 1,
+                Evidence::Omitted(_) => {
+                    self.omitted = true;
+                    continue;
+                }
+                _ => continue,
+            };
+            if let Some(id) = event.id {
+                let (count, example) = &mut self.changes[index];
+                *count += 1;
+                example
+                    .get_or_insert_with(|| (point.key, format!("{} (PID {})", event.name, id.pid)));
+            }
+        }
+        for alert in frame.watches.iter().take(5 - self.watches.len()) {
+            self.watches
+                .push((point.key, format!("Watch: {}", alert.line())));
+        }
+        let s = &frame.system;
+        let used = s.total.zip(s.available).and_then(|(t, a)| t.checked_sub(a));
+        for (trend, (value, threshold)) in self.system.iter_mut().zip([
+            (s.cpu.map(f64::from), None),
+            (used.map(|n| n as f64 / MIB as f64), None),
+            (s.cpu_psi.map(f64::from), Some(15.)),
+            (s.mem_psi.map(f64::from), Some(2.)),
+            (s.io_psi.map(f64::from), Some(5.)),
+        ]) {
+            if let Some(value) = value {
+                trend.add(point, value, threshold);
+            }
+        }
+        let mut totals = HashMap::<&str, (&str, AppTotals)>::new();
+        for p in &frame.procs {
+            if !p.stale && p.app.is_none() {
+                for (peak, value) in self.individual.iter_mut().zip([
+                    p.cpu.map(f64::from),
+                    Some(p.rss as f64 / MIB as f64),
+                    p.io.map(|v| v as f64 / MIB as f64),
+                ]) {
+                    if let Some(v) = value
+                        && v > 0.
+                        && peak.as_ref().is_none_or(|(last, ..)| v > *last)
+                    {
+                        *peak = Some((v, point.key, format!("{} (PID {})", p.name, p.id.pid)));
+                    }
+                }
+            }
+            if frame.identity_incomplete {
+                continue;
+            }
+            let Some(app) = &p.app else { continue };
+            let (_, total) = totals
+                .entry(&app.key)
+                .or_insert((p.display_name(), AppTotals::default()));
+            total.stale |= p.stale;
+            total.rss += p.rss as f64 / MIB as f64;
+            total.unknown |= p.cpu.is_none();
+            total.cpu += f64::from(p.cpu.unwrap_or_default());
+        }
+        for (key, (label, total)) in totals {
+            if total.stale {
+                continue;
+            }
+            let (_, trends) = self
+                .apps
+                .entry(key.into())
+                .or_insert_with(|| (label.into(), Default::default()));
+            if !total.unknown {
+                trends[0].add(point, total.cpu, None);
+            }
+            trends[1].add(point, total.rss, None);
+        }
+    }
+
+    fn lines(self, result: &mut Vec<(i64, String)>) {
+        if self.omitted {
+            result.push((
+                0,
+                "Some events omitted; arrival and departure counts are lower bounds.".into(),
+            ))
+        }
+        for (label, (count, example)) in ["Newly observed", "No longer observed"]
+            .into_iter()
+            .zip(self.changes)
+        {
+            if let Some((key, name)) = example {
+                result.push((key, format!("{label}: {count} / latest: {name}")));
+            }
+        }
+        result.extend(self.watches);
+        for (trend, (label, unit)) in self.system.iter().zip([
+            ("System CPU", "%"),
+            ("Memory used", " MiB"),
+            ("CPU PSI (high >=15%)", "%"),
+            ("Memory PSI (high >=2%)", "%"),
+            ("I/O PSI (high >=5%)", "%"),
+        ]) {
+            result.extend(trend.line(label, unit));
+        }
+        for (peak, (label, unit)) in
+            self.individual
+                .into_iter()
+                .zip([("CPU", "% core"), ("RSS", " MiB"), ("I/O", " MiB/s")])
+        {
+            if let Some((value, key, name)) = peak {
+                result.push((
+                    key,
+                    format!("Ungrouped {label} peak: {name} {value:.2}{unit}"),
+                ));
+            }
+        }
+        for (index, (metric, unit)) in [("CPU", "%"), ("RSS", " MiB")].into_iter().enumerate() {
+            let mut top: Vec<_> = self
+                .apps
+                .iter()
+                .filter_map(|(key, (label, trends))| {
+                    let trend = &trends[index];
+                    Some((trend.peak?.1, key, label, trend))
+                })
+                .collect();
+            top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
+            for (_, _, name, trend) in top.into_iter().take(3) {
+                let label = format!("{name} {metric}");
+                result.extend(trend.line(&label, unit));
+                result.extend(trend.change(&label, unit));
+            }
+        }
+    }
+}
+
+fn utc(time: u64) -> String {
+    i64::try_from(time)
+        .ok()
+        .and_then(|s| Timestamp::from_second(s).ok())
+        .map_or_else(
+            || time.to_string(),
+            |stamp| stamp.strftime("%F %T").to_string(),
+        )
+}
+
 impl Store {
     pub fn open(dir: &Path, days: u32, mib: u32) -> Result<Self> {
         if !(1..=365).contains(&days) || !(1..=512).contains(&mib) {
@@ -482,6 +801,7 @@ impl Store {
             horizon,
             soft_pages,
             zone,
+            recent: Recent::default(),
         })
     }
 
@@ -506,8 +826,10 @@ impl Store {
             )
             .optional()?;
         let changed = previous.is_some_and(|w| w != frame.weather);
-        let discoveries = observe(&tx, &frame)?;
+        let version = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
+        let discoveries = observe(&tx, &frame, &self.recent, version)?;
         let significant = changed
+            || !frame.watches.is_empty()
             || discoveries > 0
             || frame.has_gap()
             || frame.activity.iter().any(|a| {
@@ -537,6 +859,7 @@ impl Store {
         )?;
         prune(&tx, self.horizon, self.soft_pages, self.zone.as_ref())?;
         tx.commit()?;
+        self.recent.remember(version, frame);
         Ok(())
     }
 
@@ -615,6 +938,89 @@ impl Store {
         self.notes(true)
     }
 
+    pub fn summary(&mut self) -> Result<Vec<(i64, String)>> {
+        let mut query = self.db.prepare(
+            "SELECT id,CASE WHEN length(payload)<=?1 THEN payload END FROM frames ORDER BY id DESC LIMIT 300"
+        )?;
+        let mut rows = query.query([2 * FRAME_LIMIT])?;
+        let mut report = Overview::default();
+        let mut newer: Option<(i64, u64, String, bool)> = None;
+        let mut latest_gap = None;
+        let mut incomplete = None;
+        let (mut last, mut first, mut count, mut decoded, mut gaps, mut seconds) =
+            (0, 0, 0, 0, 0, 0);
+        while let Some(row) = rows.next()? {
+            let key: i64 = row.get(0)?;
+            let (frame, size) = decode_sized(row.get_ref(1)?.as_blob()?)?;
+            if frame.degraded {
+                incomplete.get_or_insert(key);
+            }
+            let span = if let Some((id, time, boot, gap)) = &newer {
+                let delta = time.saturating_sub(frame.time);
+                if key.checked_add(1) != Some(*id)
+                    || *gap
+                    || frame.boot != *boot
+                    || !(1..=30).contains(&delta)
+                {
+                    gaps += 1;
+                    latest_gap.get_or_insert(*id);
+                    0
+                } else {
+                    delta
+                }
+            } else {
+                last = frame.time;
+                0
+            };
+            report.add(
+                Point {
+                    key,
+                    index: count,
+                    span,
+                },
+                &frame,
+            );
+            first = frame.time;
+            count += 1;
+            decoded += size;
+            seconds += span;
+            let gap = frame.has_gap()
+                || frame
+                    .events
+                    .iter()
+                    .any(|e| e == "observation gap" || e.starts_with("Recording gap:"));
+            newer = Some((key, frame.time, frame.boot, gap));
+            if decoded >= 16 * MIB as usize {
+                break;
+            }
+        }
+        let mut lines = Vec::new();
+        if let Some((key, ..)) = newer {
+            lines.push((
+                key,
+                format!(
+                    "{} to {} UTC / samples: {count}, {seconds}s covered, gaps: {gaps}",
+                    utc(first),
+                    utc(last)
+                ),
+            ));
+            if let Some(key) = latest_gap {
+                lines.push((
+                    key,
+                    "Last break in coverage: no assumptions across this interval".into(),
+                ));
+            }
+            if let Some(key) = incomplete {
+                lines.push((
+                    key,
+                    "Incomplete collection: some processes may be missing".into(),
+                ));
+            }
+            report.lines(&mut lines);
+        }
+        Ok(lines)
+    }
+
     pub fn achievements(&mut self) -> Result<Vec<String>> {
         let mut query = self
             .db
@@ -671,14 +1077,23 @@ impl Store {
     }
 
     pub fn clear(&mut self) -> Result<()> {
+        self.erase(true)
+    }
+
+    pub fn clear_history(&mut self) -> Result<()> {
+        self.erase(false)
+    }
+
+    fn erase(&mut self, collection: bool) -> Result<()> {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(
-            "DELETE FROM frames; DELETE FROM notes; DELETE FROM dex; DELETE FROM seen;
-             DELETE FROM achievements; DELETE FROM variants;",
-        )?;
+        tx.execute_batch("DELETE FROM frames; DELETE FROM notes; DELETE FROM seen;")?;
+        if collection {
+            tx.execute_batch("DELETE FROM dex; DELETE FROM achievements; DELETE FROM variants;")?;
+        }
         tx.commit()?;
+        self.recent = Recent::default();
         Ok(())
     }
 
@@ -745,6 +1160,212 @@ mod tests {
             [payload.finish()?],
         )?;
         Ok(db)
+    }
+
+    #[test]
+    fn history_only_clear_preserves_collection_and_invalidates_other_writers() -> Result<()> {
+        let dir = tempdir()?;
+        let mut writer = Store::open(dir.path(), 7, 16)?;
+        let mut other = Store::open(dir.path(), 7, 16)?;
+        let mut frame = sample(1);
+        frame.procs[0].kind = 1;
+        writer.record(&frame, 1)?;
+        writer.favorite("worker")?;
+        other.clear_history()?;
+        assert!(writer.timeline()?.is_empty());
+        assert!(writer.summary()?.is_empty());
+        assert!(writer.local_journal()?.is_empty());
+        assert!(writer.journal()?.is_empty());
+        assert_eq!(writer.achievements()?, ["The Architect"]);
+        assert!(writer.dex()?[0].favorite);
+        assert_eq!(writer.dex()?[0].variants, 1);
+        writer.record(&frame, 0)?;
+        assert_eq!(writer.dex()?[0].count, 2);
+        assert_eq!(writer.timeline()?, [(2, 1, false)]);
+        other.clear()?;
+        writer.record(&frame, 0)?;
+        assert_eq!(writer.dex()?[0].variants, 1);
+        assert!(!writer.dex()?[0].favorite);
+        Ok(())
+    }
+
+    #[test]
+    fn cached_observations_follow_renames_species_and_atomic_rollbacks() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        let mut frame = sample(10);
+        db.record(&frame, 0)?;
+        db.db.execute_batch(
+            "CREATE TEMP TRIGGER fail BEFORE INSERT ON variants
+            BEGIN SELECT RAISE(ABORT,'unexpected variant insert'); END;",
+        )?;
+        frame.time = 601;
+        db.record(&frame, 0)?;
+        frame.procs[0].kind = 6;
+        assert!(db.record(&frame, 0).is_err());
+        db.db.execute_batch("DROP TRIGGER fail")?;
+        db.record(&frame, 0)?;
+        assert_eq!(db.dex()?[0].variants, 2);
+        frame.procs[0].name = "builder".into();
+        db.record(&frame, 0)?;
+        assert_eq!(db.dex()?[0].name, "builder");
+        assert_eq!(db.dex()?[0].variants, 1);
+        assert_eq!(db.dex()?[1].count, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn summary_uses_typed_evidence_app_totals_and_contiguous_time() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        for (time, cpu) in [(10, 5.), (11, 20.), (14, 40.), (15, 90.)] {
+            let mut frame = sample(time);
+            frame.system.cpu = Some(cpu);
+            frame.system.mem_psi = Some(3.);
+            frame.procs[0].app = Some(crate::identity::AppId {
+                key: "a".into(),
+                label: "Build".into(),
+                ..Default::default()
+            });
+            frame.procs[0].cpu = Some(cpu);
+            frame.procs[0].rss = time * MIB;
+            let mut sibling = frame.procs[0].clone();
+            sibling.id.pid += 1;
+            if time == 11 || time == 15 {
+                frame.activity.push(crate::model::Activity::new(
+                    time,
+                    Some(&sibling),
+                    if time == 11 {
+                        Evidence::FirstSeen
+                    } else {
+                        Evidence::LastSeen
+                    },
+                ));
+            }
+            if time != 15 {
+                frame.procs.push(sibling);
+            }
+            db.record(&frame, u64::from(time == 15))?;
+        }
+        let rows = db.summary()?;
+        assert!(rows[0].1.contains("samples: 4, 4s covered, gaps: 1"));
+        assert_eq!(rows[1].0, 4);
+        for (key, text) in [
+            (2, "Newly observed: 1 / latest: worker (PID 322)"),
+            (4, "No longer observed: 1"),
+            (4, "System CPU: peak 90.0%, mean 35.0% over 4s"),
+            (4, "2 high episodes"),
+            (4, "Build CPU: peak 90.0%, mean 70.0% over 4s"),
+            (3, "Build RSS: peak 28.0 MiB, mean 26.5 MiB over 4s"),
+        ] {
+            assert!(
+                rows.iter()
+                    .any(|(k, line)| *k == key && line.contains(text)),
+                "{rows:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_process_peaks_are_linked_not_grouped() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        for time in 1..=3 {
+            let mut frame = sample(time);
+            frame.procs[0].cpu = Some(10. * time as f32);
+            frame.procs[0].stale = time == 3;
+            db.record(&frame, 0)?;
+        }
+        assert!(db.summary()?.iter().any(|(k, line)| *k == 2
+            && line.contains("Ungrouped CPU peak: worker")
+            && line.ends_with("20.00% core")));
+        Ok(())
+    }
+    #[test]
+    fn summary_skips_missing_values_and_splits_reboots_time_jumps_and_stale_rows() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        for (index, time) in [0, 1, 2, 1, 1, 32, 33].into_iter().enumerate() {
+            let mut frame = sample(time);
+            if index == 6 {
+                frame.boot = "boot-b".into();
+            }
+            frame.procs[0].app = Some(crate::identity::AppId {
+                key: "a".into(),
+                label: "Widget".into(),
+                ..Default::default()
+            });
+            frame.procs[0].stale = index == 1;
+            frame.system.cpu = (index != 1).then_some(40.);
+            db.record(&frame, 0)?;
+        }
+        let rows = db.summary()?;
+        assert!(rows[0].1.contains("2s covered, gaps: 4"));
+        assert_eq!(rows.len(), 5);
+        assert!(
+            rows.iter()
+                .skip(2)
+                .all(|(_, line)| line.contains("mean unavailable"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn summary_stops_at_three_hundred_records_and_links_last_contiguous_change() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        let tx = db.db.transaction()?;
+        tx.execute(
+            "INSERT INTO frames(stamp,weather,significant,payload) VALUES(0,'Clear',0,x'00')",
+            [],
+        )?;
+        for time in 1..=300 {
+            let mut frame = sample(time);
+            frame.gap = u64::from(time == 296);
+            frame.procs[0].cpu = Some(time as f32);
+            frame.procs[0].app = Some(crate::identity::AppId {
+                key: "a".into(),
+                label: "App".into(),
+                ..Default::default()
+            });
+            tx.execute(
+                "INSERT INTO frames(stamp,weather,significant,payload) VALUES(?1,'Clear',0,?2)",
+                params![time, encode(&frame)?],
+            )?;
+        }
+        tx.commit()?;
+        let rows = db.summary()?;
+        assert_eq!(rows[0].0, 2);
+        assert!(rows[0].1.contains("samples: 300, 298s covered"));
+        assert!(
+            rows.iter()
+                .any(|(k, line)| *k == 301 && line.contains("296.0 -> 300.0% over 4s"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn app_fields_are_sanitized_without_merging_invalid_keys() -> Result<()> {
+        let mut frame = sample(10);
+        frame.procs[0].app = Some(crate::identity::AppId {
+            key: "family:123".into(),
+            label: "demo\u{202e}\n".into(),
+            service: Some("User\u{200f} service".into()),
+            evidence: "/private/example".into(),
+            verified: true,
+        });
+        let mut invalid = frame.procs[0].clone();
+        invalid.id.pid += 1;
+        invalid.app.as_mut().ok_or("missing app")?.key = "key:/private".into();
+        frame.procs.push(invalid);
+        let stored = decode(&encode(&frame)?)?;
+        let app = stored.procs[0].app.as_ref().ok_or("missing app")?;
+        assert_eq!(app.label, "demo");
+        assert_eq!(app.evidence, "[redacted]");
+        assert_eq!(app.service.as_deref(), Some("User service"));
+        assert!(stored.procs[1].app.is_none());
+        Ok(())
     }
 
     #[test]

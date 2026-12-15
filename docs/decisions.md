@@ -12,3 +12,20 @@ Target: an offline, read-only Linux process habitat, not a task killer. Ubuntu 2
 * Aim below 25 MiB GUI RSS. Keep the existing software renderer. A 250 ms scheduling delay dominated a sub-millisecond median paint, so [input scheduling](render.md) changed instead of swapping graphics APIs.
 * Store typed evidence beside raw diagnostics. Never synthesize missing v1 evidence. Use jiff and the host zone database for calendar boundaries rather than hand-maintaining DST rules. Preserve old UTC day summaries.
 * Keep transitions cosmetic: reset the scene on a seek, honor discontinuities and retain exact observations. Use bounded recent/sample queries. No hierarchy or process action crosses a boot boundary.
+
+## Everyday monitor
+
+* No new Cargo dependencies or mandatory services. Kernel files feed the
+  existing sampler; the CLI and GUI share the same typed readings and rules.
+  Notifications use an optional fixed-path `notify-send` with a generic
+  message and a bounded wait. No executable discovery via shell.
+* `comm` is useful search text but not product identity. Trade some coverage
+  for lower false-positive grouping and no inspection of command lines,
+  home-directory launchers or process environments. A family key is a display
+  aid, never authority to act on a process.
+* No terminate, kill, stop or resume implementation. Safely identifying a
+  target for display does not establish safe signaling or system protection.
+  Process management remains read-only.
+* History stays at schema 2 with additive, defaulted payloads. Keep personal
+  preferences outside history, preserve the Petdex on ordinary clear, and
+  require a separate reset for erasing those long-lived discoveries.

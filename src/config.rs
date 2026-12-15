@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
-    io::{self, Read},
-    os::unix::fs::DirBuilderExt,
+    io::{self, Read, Write},
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -10,6 +10,16 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    #[serde(skip)]
+    pub session: Session,
+    pub width: u32,
+    pub height: u32,
+    pub default_view: String,
+    pub indicators: Vec<String>,
+    pub columns: Vec<String>,
+    pub auto_power: bool,
+    pub hotspots: bool,
+    pub watch: crate::watch::Rules,
     pub version: u8,
     pub history: bool,
     pub days: u32,
@@ -29,9 +39,31 @@ pub struct Config {
     pub scale: u32,
     pub adaptive: bool,
 }
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Session {
+    pub revision: Option<u64>,
+    pub history: Option<bool>,
+    pub power: Option<(bool, bool)>,
+    pub motion: Option<bool>,
+}
+fn revision(text: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
 impl Default for Config {
     fn default() -> Self {
         Self {
+            session: Session::default(),
+            width: 1280,
+            height: 720,
+            default_view: "village".into(),
+            indicators: vec!["cpu".into(), "ram".into()],
+            columns: ["pid", "state", "cpu", "rss"].map(String::from).into(),
+            auto_power: false,
+            hotspots: false,
+            watch: Default::default(),
             version: 1,
             history: true,
             days: 7,
@@ -66,7 +98,44 @@ impl Config {
         if s.len() > 65536 {
             return Err("config exceeds 64 KiB".into());
         }
-        let c: Self = toml::from_str(&s)?;
+        let mut c: Self = toml::from_str(&s)?;
+        c.session.revision = Some(revision(&s));
+        c.validate()?;
+        Ok(c)
+    }
+    pub fn validate(&self) -> Result<()> {
+        let c = self;
+        if !(450..=7680).contains(&c.width)
+            || !(285..=4320).contains(&c.height)
+            || ![
+                "village",
+                "residents",
+                "applications",
+                "services",
+                "journal",
+                "petdex",
+            ]
+            .contains(&c.default_view.as_str())
+        {
+            return Err("invalid window size or default_view".into());
+        }
+        check_list(
+            &c.columns,
+            &["pid", "state", "cpu", "rss", "io", "gpu", "age", "threads"],
+            1,
+            5,
+        )?;
+        check_list(
+            &c.indicators,
+            &[
+                "cpu", "ram", "swap", "network", "disk", "gpu", "battery", "temp",
+            ],
+            0,
+            4,
+        )?;
+        if !c.watch.validate() {
+            return Err("invalid watch rules or watchlist capacity exceeded".into());
+        }
         if c.version != 1
             || !(1..=365).contains(&c.days)
             || !(16..=512).contains(&c.mib)
@@ -81,7 +150,50 @@ impl Config {
         {
             return Err("unsupported config version or out-of-range value; see README".into());
         }
-        Ok(c)
+        Ok(())
+    }
+    pub fn save(&self, path: &Path) -> Result<u64> {
+        self.validate()?;
+        let parent = path.parent().ok_or("missing config directory")?;
+        private(parent)?;
+        if path.try_exists()? && !path.symlink_metadata()?.is_file() {
+            return Err("configuration must be a regular file".into());
+        }
+        if Self::load(path)?.session.revision != self.session.revision {
+            return Err("config changed on disk; reopen before saving".into());
+        }
+        let mut saved = self.clone();
+        if let Some(v) = self.session.history {
+            saved.history = v
+        }
+        if let Some((low, auto)) = self.session.power {
+            saved.low_power = low;
+            saved.auto_power = auto
+        }
+        if let Some(v) = self.session.motion {
+            saved.reduced_motion = v
+        }
+        let text = toml::to_string_pretty(&saved)?;
+        if text.len() > 65536 {
+            return Err("config exceeds 64 KiB".into());
+        }
+        let tmp = parent.join(format!(".preferences-{}", std::process::id()));
+        let mut f = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        let result = (|| -> io::Result<()> {
+            f.write_all(text.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&tmp, path)?;
+            fs::File::open(parent)?.sync_all()
+        })();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result?;
+        Ok(revision(&text))
     }
     pub fn period(&self, hidden: bool) -> u64 {
         self.interval.max(if hidden {
@@ -92,6 +204,21 @@ impl Config {
             1
         })
     }
+}
+fn check_list(list: &[String], options: &[&str], min: usize, max: usize) -> Result<()> {
+    if !(min..=max).contains(&list.len())
+        || list
+            .iter()
+            .enumerate()
+            .any(|(i, s)| !options.contains(&s.as_str()) || list[..i].contains(s))
+    {
+        return Err(format!(
+            "choose {min}..{max} distinct entries from {}",
+            options.join(", ")
+        )
+        .into());
+    }
+    Ok(())
 }
 pub fn xdg(var: &str, fallback: &str) -> Result<PathBuf> {
     let base = env::var_os(var)
@@ -114,6 +241,42 @@ pub fn private(path: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserve_external_edits_and_session_flags() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let path = d.path().join("config.toml");
+        let mut c = Config::default();
+        c.session.history = Some(true);
+        c.history = false;
+        c.save(&path)?;
+        let loaded = Config::load(&path)?;
+        assert!(loaded.history);
+        fs::write(&path, "history=false")?;
+        assert!(loaded.save(&path).is_err());
+        assert!(!Config::load(&path)?.history);
+        Ok(())
+    }
+    #[test]
+    fn safe_preferences() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir()?;
+        let p = d.path().join("prefs/config.toml");
+        let mut cfg = Config {
+            auto_power: true,
+            width: 980,
+            ..Config::default()
+        };
+        cfg.save(&p)?;
+        assert_eq!(p.metadata()?.permissions().mode() & 0o777, 0o600);
+        assert!(Config::load(&p)?.auto_power);
+        cfg.indicators.push("cpu".into());
+        assert!(cfg.save(&p).is_err());
+        assert_eq!(Config::load(&p)?.width, 980);
+        fs::write(&p, "version=42")?;
+        assert!(Config::default().save(&p).is_err());
+        assert_eq!(fs::read_to_string(&p)?, "version=42");
+        Ok(())
+    }
     #[test]
     fn config_bounds() -> Result<()> {
         let p = env::temp_dir().join(format!("mochida-test-{}", std::process::id()));

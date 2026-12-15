@@ -12,6 +12,8 @@ pub struct Id {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Proc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<crate::identity::AppId>,
     pub id: Id,
     pub parent: u32,
     pub name: String,
@@ -27,8 +29,22 @@ pub struct Proc {
     pub stale: bool,
     pub pss: Option<u64>,
 }
+impl Proc {
+    pub fn display_name(&self) -> &str {
+        self.app
+            .as_ref()
+            .filter(|a| a.service.as_ref() != Some(&a.label))
+            .map_or(&self.name, |a| &a.label)
+    }
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Sample {
+    #[serde(default)]
+    pub identity_incomplete: bool,
+    #[serde(default)]
+    pub system: crate::system::System,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub watches: Vec<crate::watch::Alert>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<Device>,
     pub boot: String,
@@ -62,6 +78,8 @@ pub struct Device {
     pub index: u32,
     pub busy_percent: Option<u32>,
     pub used_bytes: Option<u64>,
+    #[serde(default)]
+    pub total_bytes: Option<u64>,
     pub compute: Option<Vec<(Id, Option<u64>)>>,
     pub graphics: Option<Vec<(Id, Option<u64>)>>,
 }
