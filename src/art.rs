@@ -29,7 +29,7 @@ fn wave(x: i32, scale: i32, amplitude: i32) -> i32 {
     ((x as f64 / scale as f64).sin() * amplitude as f64).round() as i32
 }
 
-fn river(y: i32) -> (i32, i32) {
+pub(crate) fn river(y: i32) -> (i32, i32) {
     let points = [
         (250, 494, 4),
         (267, 505, 7),

@@ -18,8 +18,8 @@ import sys
 from collections import defaultdict
 
 ARRIVING, ACTIVE, DEPARTING = 0, 1, 2
-EDGE = 20  # how far inside the meadow boundary an entrance may start
-BOUNDARY = (192, 776)  # the outermost columns a body may stand on
+EDGE = 6  # how far inside the picture an entrance may appear
+BOUNDARY = (0, 960)  # the picture: entrances and exits are off it
 SPRINT = 420  # px per second a body could not plausibly walk
 JUMP = 80  # px in one frame that always needs explaining, however short the frame
 PILE = 14  # two bodies closer than this in both axes share a place
@@ -53,8 +53,9 @@ def main(argv):
     previous = None
     crowded = {}
     reported = set()
+    leaving_since = {}  # body -> ms it was first drawn walking out
     frames_seen = 0
-    warmup = 3  # the village is placed in one go when the window opens
+    warmup = 1  # the village is placed in one go when the window opens
 
     for number, frame in frames(path):
         frames_seen += 1
@@ -65,7 +66,9 @@ def main(argv):
         counts["arriving"] += sum(1 for a in actors if a["life"] == ARRIVING)
         counts["departing"] += sum(1 for a in actors if a["life"] == DEPARTING)
 
-        if previous is not None and frames_seen > warmup:
+        # The village is placed in one go when the window opens; comparisons
+        # start once there is something to compare with.
+        if previous is not None and previous[1] and frames_seen > warmup:
             before_ms, before = previous
             dt = ms - before_ms
             if dt <= 0:
@@ -73,7 +76,15 @@ def main(argv):
 
             for body, a in current.items():
                 if a["kind"] == 8:
-                    continue  # a farewell ghost is drawn to be seen leaving
+                    old = before.get(body)
+                    if old is None:
+                        counts["farewells"] += 1
+                    elif a["y"] > old["y"]:
+                        problems.append(
+                            f"frame {number}: a farewell ghost fell instead of rising "
+                            f"{old['y']}->{a['y']}"
+                        )
+                    continue
                 old = before.get(body)
                 if old is None:
                     counts["appearances"] += 1
@@ -96,8 +107,11 @@ def main(argv):
                     ARRIVING,
                     DEPARTING,
                 )
-                budget = JUMP * 2 if walking_in else JUMP
-                if step > budget and speed > (SPRINT * 2 if walking_in else SPRINT):
+                if walking_in:
+                    budget = JUMP * 2
+                else:
+                    budget = JUMP
+                if step > budget and speed > SPRINT:
                     counts["teleports"] += 1
                     problems.append(
                         f"frame {number}: body {body} moved {step} px in {dt} ms "
@@ -118,6 +132,17 @@ def main(argv):
                     problems.append(
                         f"frame {number}: body {body} vanished at {old['x']},{old['y']} "
                         f"while {['arriving', 'active', 'departing'][old['life']]}"
+                    )
+                    continue
+                # A departure has to be a walk out, not a disappearance from the
+                # middle of the meadow with the right flag set: it must have had
+                # time to reach the edge and been near it when last seen.
+                walked = ms - leaving_since.get(body, ms)
+                offstage = old["x"] <= BOUNDARY[0] + EDGE or old["x"] >= BOUNDARY[1] - EDGE
+                if walked < 400 or not offstage:
+                    problems.append(
+                        f"frame {number}: body {body} stopped walking out after {walked} ms "
+                        f"at {old['x']},{old['y']}, {old['x']}-{old['y']}"
                     )
 
             # two creatures standing in one place, badges stacked on top of each other
@@ -146,6 +171,10 @@ def main(argv):
 
         for body, a in current.items():
             seen.setdefault(body, number)
+            if a["life"] == DEPARTING:
+                leaving_since.setdefault(body, ms)
+            else:
+                leaving_since.pop(body, None)
             last[body] = a
         previous = (ms, current)
 

@@ -560,9 +560,10 @@ fn stationary_routines_do_not_snap_back_to_the_placement_anchor() -> Result<()> 
     mind.target = Some((200, 320));
     mind.from = (120, 300);
     mind.start = 1_000;
+    mind.pace = 60.0;
     mind.until = 2_000;
-    let walked = mind.position(2_000, (480, 320));
-    assert_eq!(walked, (200, 320));
+    let walked = mind.position(9_000, (480, 320));
+    assert_eq!(walked, (200, 320), "a finished walk ends on its target");
     mind.target = None;
     mind.from = walked;
     assert_eq!(

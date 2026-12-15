@@ -1,0 +1,118 @@
+//! Where a creature may stand and walk.
+//!
+//! The village is drawn from authored coordinates in `art.rs`, so navigation is
+//! derived from the same numbers instead of being guessed at: the river has a
+//! centre and a half-width for every row, the two houses and their porches are
+//! rectangles, the bridge is the only dry crossing, and the caves are the band
+//! below the grass. Nothing here allocates and nothing reads the clock.
+
+use crate::art;
+
+pub const W: i32 = 960;
+/// The lowest row of open meadow.
+pub const GRASS_TOP: i32 = 252;
+/// The first row of the caves, below the grass and its fence line.
+pub const CAVE_TOP: i32 = 444;
+pub const CAVE_BOTTOM: i32 = 528;
+
+/// The two houses: (centre x, ground y, half width, height).
+const HOUSES: [(i32, i32, i32, i32); 2] = [(303, 306, 56, 46), (719, 318, 56, 46)];
+/// The bridge deck, the only place a creature may be over the water.
+const BRIDGE: (i32, i32, i32, i32) = (540, 334, 50, 30);
+/// Where the bridge can be crossed from.
+pub const BRIDGE_X: i32 = 540;
+pub const BRIDGE_Y: i32 = 334;
+
+pub fn on_bridge(x: i32, y: i32) -> bool {
+    let (bx, by, half, drop) = BRIDGE;
+    (x - bx).abs() <= half && (y - by).abs() <= drop
+}
+
+/// True where the river runs.
+pub fn water(x: i32, y: i32) -> bool {
+    if !(240..540).contains(&y) {
+        return false;
+    }
+    let (centre, radius) = art::river(y);
+    (x - centre).abs() <= radius + 1
+}
+
+pub fn building(x: i32, y: i32) -> bool {
+    HOUSES.iter().any(|&(cx, ground, half, height)| {
+        (x - cx).abs() <= half && (ground - height..=ground + 3).contains(&y)
+    })
+}
+
+/// Open grass: inside the village, above the caves and clear of obstacles.
+pub fn grass(x: i32, y: i32) -> bool {
+    (0..W).contains(&x) && (GRASS_TOP..CAVE_TOP).contains(&y) && !building(x, y) && !water(x, y)
+}
+
+/// A creature may stand here, above ground or underground.
+pub fn standable(x: i32, y: i32) -> bool {
+    if grass(x, y) || ((0..W).contains(&x) && (CAVE_TOP..CAVE_BOTTOM).contains(&y)) {
+        return true;
+    }
+    on_bridge(x, y)
+}
+
+/// A walk from `a` to `b` that never crosses water, a house or the sky.
+pub fn reachable(a: (i32, i32), b: (i32, i32)) -> bool {
+    if !standable(b.0, b.1) {
+        return false;
+    }
+    let steps = ((a.0 - b.0).abs().max((a.1 - b.1).abs()) / 6).clamp(2, 64);
+    let mut crossed = false;
+    for step in 1..=steps {
+        let x = a.0 + (b.0 - a.0) * step / steps;
+        let y = a.1 + (b.1 - a.1) * step / steps;
+        if on_bridge(x, y) {
+            crossed = true;
+            continue;
+        }
+        if water(x, y) || building(x, y) {
+            return false;
+        }
+        let above = y < CAVE_TOP;
+        let started_above = a.1 < CAVE_TOP;
+        let ends_above = b.1 < CAVE_TOP;
+        if above != started_above && above != ends_above {
+            return false;
+        }
+    }
+    let _ = crossed;
+    true
+}
+
+/// Pull a point back onto the nearest standable row or column.
+pub fn settle(x: i32, y: i32, underground: bool) -> (i32, i32) {
+    let x = x.clamp(4, W - 5);
+    let mut y = if underground {
+        y.clamp(CAVE_TOP, CAVE_BOTTOM)
+    } else {
+        y.clamp(GRASS_TOP, CAVE_TOP - 2)
+    };
+    if building(x, y) {
+        // Step out of the house towards the nearest clear ground.
+        for step in 1..=48 {
+            if !building(x, y + step) && (y + step) < CAVE_TOP {
+                y += step;
+                break;
+            }
+            if !building(x, y - step) && (y - step) >= GRASS_TOP {
+                y -= step;
+                break;
+            }
+        }
+    }
+    (x, y)
+}
+
+/// The spot where a creature enters or leaves the village: off the edge of the
+/// picture, so nothing appears or vanishes in view.
+pub fn offstage(y: i32, left: bool) -> (i32, i32) {
+    (
+        if left { -34 } else { W + 33 },
+        y.clamp(GRASS_TOP + 6, CAVE_BOTTOM - 6),
+    )
+}

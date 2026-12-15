@@ -58,7 +58,10 @@ done
 END_NS=$(date +%s%N)
 
 kill "$APP" 2>/dev/null
-kill "${PADS[@]}" "$CHURN" "$XVFB" 2>/dev/null
+kill "${PADS[@]}" 2>/dev/null
+kill -TERM "$CHURN" 2>/dev/null
+wait "$CHURN" 2>/dev/null
+kill "$XVFB" 2>/dev/null
 sleep 1
 # Only the children this script started are stopped; nothing else is touched.
 for pid in "${PADS[@]}"; do kill "$pid" 2>/dev/null; done
@@ -76,6 +79,13 @@ else
   echo "frames=0 mp4=none" >"$OUT/summary.txt"
 fi
 echo "elapsed_ms=$ELAPSED_MS" >>"$OUT/summary.txt"
-"$(dirname "$0")/continuity.py" "$OUT/frames.jsonl" --json "$OUT/continuity.json" \
-  >"$OUT/continuity.txt" 2>&1
-echo "exit=$?" >>"$OUT/summary.txt"
+if [ -s "$OUT/frames.jsonl" ]; then
+  "$(dirname "$0")/continuity.py" "$OUT/frames.jsonl" --json "$OUT/continuity.json" \
+    >"$OUT/continuity.txt" 2>&1
+  status=$?
+else
+  echo "no frames were recorded" >"$OUT/continuity.txt"
+  status=2
+fi
+echo "exit=$status" >>"$OUT/summary.txt"
+exit "$status"

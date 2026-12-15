@@ -30,16 +30,33 @@ def binaries(root):
     return made
 
 
+def stop(signum, frame):
+    raise SystemExit(0)
+
+
 def main(argv):
     seconds = float(argv[0]) if argv else 60.0
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     root = os.environ.get("CHURN_DIR", "/tmp/mochida-churn")
     os.makedirs(root, exist_ok=True)
     paths = binaries(root)
     live = []
     deadline = time.time() + seconds
     print(f"churn: {seconds:.0f} s of arrivals and exits", flush=True)
+    try:
+        run(deadline, paths, live)
+    finally:
+        for child in live:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+    print("churn: done", flush=True)
+
+
+def run(deadline, paths, live):
     while time.time() < deadline:
-        if len(live) < 24 and random.random() < 0.8:
+        if not live or (len(live) < 24 and random.random() < 0.8):
             path = random.choice(paths)
             child = subprocess.Popen([path, "900"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             live.append(child)
@@ -48,11 +65,6 @@ def main(argv):
             victim.send_signal(signal.SIGKILL)
             victim.wait()
         time.sleep(random.uniform(0.08, 0.45))
-    for child in live:
-        if child.poll() is None:
-            child.kill()
-            child.wait()
-    print("churn: done", flush=True)
 
 
 if __name__ == "__main__":
