@@ -1036,13 +1036,11 @@ impl World {
             // A body on its way out never steps back towards the village: the
             // column it has gained is kept, so it cannot flicker at the edge.
             let next = match (resident.life, resident.at, resident.mind.target) {
-                (Life::Departing, Some(old), Some(target)) => {
-                    match (target.0 - old.0).signum() {
-                        1 => (next.0.max(old.0), next.1),
-                        -1 => (next.0.min(old.0), next.1),
-                        _ => next,
-                    }
-                }
+                (Life::Departing, Some(old), Some(target)) => match (target.0 - old.0).signum() {
+                    1 => (next.0.max(old.0), next.1),
+                    -1 => (next.0.min(old.0), next.1),
+                    _ => next,
+                },
                 _ => next,
             };
             placed.push(next);
