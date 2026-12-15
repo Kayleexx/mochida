@@ -78,11 +78,25 @@ sample rate, and reduced motion keeps a single still frame.
 
 ## What this costs
 
-Measured with `scripts/matched.py` against the same build without the behaviour
-layer, five interleaved 60-second runs, ~300 processes, default features.
-Numbers live in [reproduction](reproduce.md); the short version is that the
-cosmetic layer adds no measurable sampling cost because it runs at most once
-per resident per decision interval and never allocates in the draw path.
+Measured with `scripts/matched.py` against the same binary without the behaviour
+layer, five interleaved 60-second GUI runs at ~300 processes with default
+features:
+
+| build | CPU median | min | max | spread | RSS median | PSS median |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| with the living village | 2.00% | 1.83% | 2.10% | 0.27 pp | 22,340 KiB | 17,351 KiB |
+| same build, behaviour layer off (previous head) | 1.87% | 1.72% | 2.05% | 0.33 pp | 22,292 KiB | 17,284 KiB |
+
+Headless, three interleaved 20-second runs: 1.30% and 8,972 KiB with the
+feature, 1.30% and 8,782 KiB without — the collector does not initialise any
+cosmetic state, and the extra 190 KiB is a few sprites' worth of expression
+variants.
+
+Read honestly: the cosmetic layer costs about 0.13 pp of one core in the GUI,
+just outside the 0.10 pp noise band, and no measurable resident memory. Both
+builds sit at the 2% GUI target rather than clearly under it, which is the same
+place the hardening pass left them; the sampling worker remains the dominant
+cost.
 
 ## Deliberate limits
 
