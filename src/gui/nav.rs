@@ -43,8 +43,13 @@ impl Stage {
             left += 64;
         }
         let age = self.received.elapsed().as_secs();
+        let n = self.sample.procs.len();
         let state = if w >= 585 && status == "Live" {
-            format!("{} processes, {}", self.sample.procs.len(), freshness(age))
+            format!(
+                "{n} {}, {}",
+                if n == 1 { "process" } else { "processes" },
+                freshness(age)
+            )
         } else {
             status.into()
         };

@@ -864,3 +864,68 @@ fn a_nickname_takes_spaces() -> Result<()> {
     assert_eq!(ui.name_buffer, "a b");
     Ok(())
 }
+
+#[test]
+fn a_crowd_says_whether_its_members_are_one_application() {
+    let mut s = sample(4);
+    let app = crate::identity::AppId {
+        key: "brave".into(),
+        label: "Brave".into(),
+        evidence: "executable".into(),
+        service: None,
+        verified: true,
+    };
+    s.procs[1].app = Some(app.clone());
+    s.procs[2].app = Some(app);
+    let index = s
+        .procs
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.id, i as u32))
+        .collect();
+    let held = Some(Arc::new(s.clone()));
+    let family = vec![s.procs[1].id, s.procs[2].id];
+    assert_eq!(
+        super::view::crowd_app(&index, &held, &family),
+        (Some("Brave".into()), true)
+    );
+    let mixed = vec![s.procs[1].id, s.procs[3].id];
+    assert_eq!(super::view::crowd_app(&index, &held, &mixed), (None, true));
+    let unnamed = vec![s.procs[3].id];
+    assert_eq!(
+        super::view::crowd_app(&index, &held, &unnamed),
+        (None, false),
+        "a process with no resolved application says so"
+    );
+}
+
+#[test]
+fn every_species_explains_itself() {
+    for k in 0..8 {
+        let text = super::view::role(k);
+        assert!(text.len() > 20, "species {k} needs a real explanation");
+        assert!(text.len() < 56, "species {k} must fit one Petdex line");
+        assert!(text.ends_with('.'), "species {k} should read as a sentence");
+    }
+}
+
+#[test]
+fn a_tooltip_leads_with_the_name_and_explains_a_crowd() {
+    assert_eq!(super::view::single_tip("Brave", 3), "Brave / Nekomata");
+    assert_eq!(
+        super::view::group_tip(0, 88, None, true),
+        "Mochi / 88 processes, several apps"
+    );
+    assert_eq!(
+        super::view::group_tip(0, 88, None, false),
+        "Mochi / 88 processes, apps unknown"
+    );
+    assert_eq!(
+        super::view::group_tip(3, 31, Some("Brave"), true),
+        "Brave / 31 processes of one app"
+    );
+    assert!(
+        super::view::group_tip(3, 999, Some("A very long application label"), true).len() < 46,
+        "a tooltip stays inside the landscape"
+    );
+}

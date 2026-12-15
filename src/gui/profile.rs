@@ -192,7 +192,7 @@ impl Stage {
                 b.text(x + 174, y + 51, "Recorded", SHADE)
             }
             b.text(left, y + 70, "CPU / one core", SHADE);
-            b.text(left + 119, y + 70, "Resident memory", SHADE);
+            b.text(left + 119, y + 70, "Memory usage", SHADE);
             b.bold(left, y + 82, &value(p.cpu.map(|n| format!("{n:.1}%"))), INK);
             b.bold(left + 119, y + 82, &memory(p.rss), INK);
             b.text(
@@ -222,7 +222,7 @@ impl Stage {
                 } else if p.kind == 7 {
                     "Performance in Details"
                 } else {
-                    "RSS can include shared memory."
+                    "Memory can include shared pages."
                 },
                 SHADE,
                 1,

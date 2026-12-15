@@ -3,6 +3,61 @@ pub(super) const OPTIONS: [char; 9] = ['l', 'm', 'n', 'w', 's', 'a', 'p', 'c', '
 fn species(k: u8) -> &'static str {
     SPECIES.get(k as usize).copied().unwrap_or("Unknown")
 }
+/// What each species stands for, in plain words, for the Petdex guide.
+pub(super) fn role(k: u8) -> &'static str {
+    match k {
+        0 => "Everyday programs no other kind claims.",
+        1 => "Build tools and compilers: cargo, rustc, gcc, make.",
+        2 => "Background services: systemd units, daemons, cron.",
+        3 => "Browsers, editors and terminals: Brave, VS Code.",
+        4 => "Heavy work: video encoding, 3D, local models.",
+        5 => "Kernel workers with no program file in memory.",
+        6 => "Zombies: only an exit status is left to collect.",
+        _ => "This monitor itself, watching everything else.",
+    }
+}
+/// Which application a crowd belongs to: one label when every member shares it,
+/// else None plus whether any member had a resolved application at all.
+pub(super) fn crowd_app(
+    index: &std::collections::HashMap<Id, u32>,
+    sample: &Option<Arc<Sample>>,
+    members: &[Id],
+) -> (Option<String>, bool) {
+    let mut family: Option<(String, String)> = None;
+    let mut named = false;
+    let mut mixed = false;
+    for id in members {
+        let Some(app) = super::observed(index, sample, *id).and_then(|p| p.app.as_ref()) else {
+            mixed = true;
+            family = None;
+            continue;
+        };
+        named = true;
+        match &family {
+            Some((key, _)) if *key != app.key => {
+                mixed = true;
+                family = None;
+            }
+            Some(_) => {}
+            None if !mixed => family = Some((app.key.clone(), app.label.clone())),
+            None => {}
+        }
+    }
+    (family.map(|(_, label)| label), named)
+}
+/// A crowd of one kind is either one application, several, or processes whose
+/// application could not be resolved, and the label says which.
+pub(super) fn group_tip(kind: u8, count: usize, app: Option<&str>, named: bool) -> String {
+    match (app, named) {
+        (Some(app), _) => format!("{} / {} processes of one app", short(app, 12), count),
+        (None, true) => format!("{} / {} processes, several apps", species(kind), count),
+        (None, false) => format!("{} / {} processes, apps unknown", species(kind), count),
+    }
+}
+/// The application name leads; the species is the secondary label.
+pub(super) fn single_tip(name: &str, kind: u8) -> String {
+    format!("{} / {}", name, species(kind))
+}
 fn cpu(p: &Proc) -> String {
     p.cpu.map_or_else(|| "--".into(), |v| format!("{v:.1}%"))
 }
@@ -171,12 +226,17 @@ impl Stage {
             Tab::Dex => {
                 step = 34;
                 let known: HashSet<_> = self.dex.iter().map(|e| e.kind).collect();
+                let mut guide = None;
                 for k in 0..8 {
                     let px = left + k as i32 * 27;
                     if known.contains(&k) {
                         b.stamp(px, y + 27, 25, &art::sprite(k, 0, 0, false, 0))
                     } else {
                         b.text(px + 8, y + 36, "?", SHADE)
+                    }
+                    let (cx, cy) = self.cursor;
+                    if cx >= px && cx < px + 25 && cy >= y + 27 && cy < y + 52 {
+                        guide = Some((k, known.contains(&k)))
                     }
                 }
                 let title = if self.dex.iter().any(|e| e.max_age >= 604800) {
@@ -197,11 +257,18 @@ impl Stage {
                         1,
                         width - 250,
                     );
+                } else if let Some((k, met)) = guide {
+                    let line = if met {
+                        format!("{}: {}", species(k), role(k))
+                    } else {
+                        "Not met yet. It appears once observed.".into()
+                    };
+                    b.label(left + 225, y + 32, &line, MOSS, 1, width - 248)
                 } else {
                     b.text(left + 230, y + 36, title, MOSS);
                 }
                 top = y + 56;
-                info = "Select to favorite   /   * favorite   /   UTC".into();
+                info = "Hover a species for its role   /   Select to favorite".into();
                 discoveries = self.discoveries();
                 discoveries.len()
             }
@@ -597,11 +664,11 @@ impl Stage {
                         x,
                         y - size / 2 - 21,
                         if a.count > 1 {
-                            format!("{} group / {} residents", species(a.kind), a.count)
+                            let (app, named) =
+                                crowd_app(&self.lookup, &self.lookup_sample, &a.members);
+                            group_tip(a.kind, a.count, app.as_deref(), named)
                         } else {
-                            p.map_or_else(String::new, |p| {
-                                format!("{} #{}", self.label_of(p), p.id.pid)
-                            })
+                            p.map_or_else(String::new, |p| single_tip(&self.label_of(p), p.kind))
                         },
                     ))
                 }
@@ -745,7 +812,7 @@ impl Stage {
             }
         }
         if let Some((x, y, name)) = tip {
-            let s = short(&name, 28);
+            let s = short(&name, 40);
             let w = s.chars().count() as i32 * 6 + 12;
             let l = (x - w / 2).clamp(0, (b.w - w).max(0));
             b.panel(l, y, w, 17, MILK);
@@ -776,7 +843,7 @@ impl Stage {
                 let info = if p.stale || self.stale {
                     "Stale observation".into()
                 } else {
-                    format!("CPU {}  RSS {}", cpu(p), profile::memory(p.rss))
+                    format!("CPU {}  Mem {}", cpu(p), profile::memory(p.rss))
                 };
                 b.label(5, 61, &info, fg, 1, b.w - 10)
             } else {
