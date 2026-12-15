@@ -1,0 +1,482 @@
+//! Deterministic, bounded cosmetic behaviour for village residents.
+//!
+//! Nothing here reads the clock, allocates per frame or knows about windows:
+//! the world calls it with an explicit monotonic millisecond value and the
+//! resident's last telemetry state. Every decision is a pure function of the
+//! resident's stable seed, its personality and the current state, so a replay
+//! or a resumed window cannot invent a different history.
+
+use crate::model::Id;
+
+/// Cheap deterministic mixing used for personalities and decisions.
+pub fn mix(mut n: u64) -> u64 {
+    n = (n ^ (n >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    n = (n ^ (n >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    n ^ (n >> 31)
+}
+
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub struct Personality {
+    pub curious: u8,
+    pub shy: u8,
+    pub playful: u8,
+    pub sleepy: u8,
+    pub sociable: u8,
+    pub energetic: u8,
+}
+
+impl Personality {
+    /// Traits are nibbles of one hash, so the same identity always produces
+    /// the same character across restarts and toolchains.
+    pub fn of(seed: u64) -> Self {
+        let mut h = mix(seed ^ 0x5065_7273_6f6e_616c);
+        let mut nibble = || {
+            let v = (h & 0xf) as u8;
+            h = mix(h);
+            v
+        };
+        Self {
+            curious: nibble(),
+            shy: nibble(),
+            playful: nibble(),
+            sleepy: nibble(),
+            sociable: nibble(),
+            energetic: nibble(),
+        }
+    }
+}
+
+/// What a resident is doing right now. The names are cosmetic: they never
+/// claim that the represented process is doing the same thing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Routine {
+    Idle,
+    Wander,
+    Rest,
+    Nap,
+    Work,
+    Explore,
+    Play,
+    Eat,
+    Greet,
+}
+
+impl Routine {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Wander => "wandering",
+            Self::Rest => "resting",
+            Self::Nap => "napping",
+            Self::Work => "working",
+            Self::Explore => "exploring",
+            Self::Play => "playing",
+            Self::Eat => "nibbling",
+            Self::Greet => "greeting",
+        }
+    }
+    pub fn mood(self) -> u8 {
+        match self {
+            Self::Eat => 2,
+            Self::Play | Self::Greet => 1,
+            _ => 0,
+        }
+    }
+    fn moves(self) -> bool {
+        matches!(self, Self::Wander | Self::Explore | Self::Play)
+    }
+}
+
+/// A bounded amount of state per visible representative. No allocation, no
+/// per-frame clock, no growth with process count.
+#[derive(Clone, Copy, Debug)]
+pub struct Mind {
+    pub routine: Routine,
+    pub target: Option<(i32, i32)>,
+    pub from: (i32, i32),
+    pub start: u64,
+    pub until: u64,
+    pub next: u64,
+    pub mood: u8,
+    pub mood_until: u64,
+}
+
+impl Default for Mind {
+    fn default() -> Self {
+        Self {
+            routine: Routine::Idle,
+            target: None,
+            from: (0, 0),
+            start: 0,
+            until: 0,
+            next: 0,
+            mood: 0,
+            mood_until: 0,
+        }
+    }
+}
+
+impl Mind {
+    /// Place an anchor without inventing motion, used when a resident is first
+    /// observed or its cosmetic state must not be carried over.
+    pub fn settled(seed: u64, at: (i32, i32), now: u64) -> Self {
+        Self {
+            from: at,
+            target: None,
+            start: now,
+            until: now,
+            next: now.saturating_add(stagger(seed, 0)),
+            routine: Routine::Idle,
+            mood: 0,
+            mood_until: 0,
+        }
+    }
+
+    /// A cosmetic reaction (petting, a shared treat) on top of a routine.
+    pub fn react(&mut self, mood: u8, now: u64, hold_ms: u64) {
+        self.mood = mood;
+        self.mood_until = now.saturating_add(hold_ms);
+    }
+
+    pub fn current_mood(&self, now: u64) -> u8 {
+        if now < self.mood_until { self.mood } else { 0 }
+    }
+
+    /// Interpolated cosmetic position at `now`, clamped inside the segment so a
+    /// long pause cannot teleport a resident across the village.
+    pub fn position(&self, now: u64, home: (i32, i32)) -> (i32, i32) {
+        let Some(target) = self.target else {
+            return home;
+        };
+        let span = self.until.saturating_sub(self.start);
+        if span == 0 || now <= self.start {
+            return self.from;
+        }
+        if now >= self.until {
+            return target;
+        }
+        let t = (now - self.start) as f32 / span as f32;
+        (
+            self.from.0 + ((target.0 - self.from.0) as f32 * t).round() as i32,
+            self.from.1 + ((target.1 - self.from.1) as f32 * t).round() as i32,
+        )
+    }
+
+    pub fn walking(&self, now: u64) -> bool {
+        self.target.is_some() && now < self.until
+    }
+}
+
+/// Per-resident decision cadence, spread so residents never act in lockstep.
+pub fn stagger(seed: u64, step: u64) -> u64 {
+    600 + (mix(seed ^ step.wrapping_mul(0x9e37_79b9_7f4a_7c15)) % 1_400)
+}
+
+/// A resident's telemetry-driven situation, reduced to what cosmetic behaviour
+/// may look at. The names deliberately avoid claiming kernel semantics.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Situation {
+    pub busy: bool,
+    pub storage: bool,
+    pub compute: bool,
+    pub sleeping: bool,
+    pub waiting: bool,
+    pub stopped: bool,
+    pub zombie: bool,
+    pub growth: bool,
+}
+
+/// Choose the next routine and, if it moves, a destination from `nodes`.
+///
+/// `nodes` are pre-validated walkable points for this habitat. `taken` holds
+/// points already claimed by other residents so two creatures never share a
+/// pixel; when every candidate is taken the resident stays where it is.
+pub fn decide(
+    seed: u64,
+    personality: Personality,
+    situation: Situation,
+    now: u64,
+    at: (i32, i32),
+    nodes: &[(i32, i32)],
+    taken: &[(i32, i32)],
+) -> Mind {
+    let roll = mix(seed ^ now.rotate_left(17)) % 100;
+    let mut routine = if situation.zombie || situation.stopped {
+        Routine::Idle
+    } else if situation.waiting {
+        Routine::Rest
+    } else if situation.sleeping {
+        if roll < 45 + u64::from(personality.sleepy) * 2 {
+            Routine::Nap
+        } else if roll < 70 {
+            Routine::Rest
+        } else {
+            Routine::Idle
+        }
+    } else if situation.busy || situation.storage || situation.compute {
+        if roll < 60 + u64::from(personality.energetic) * 2 {
+            Routine::Work
+        } else {
+            Routine::Idle
+        }
+    } else if roll < 30 + u64::from(personality.curious) * 2 {
+        Routine::Wander
+    } else if roll < 55 {
+        Routine::Rest
+    } else if roll < 70 + u64::from(personality.playful) {
+        Routine::Play
+    } else if roll < 84 {
+        Routine::Explore
+    } else if roll < 92 + u64::from(personality.sociable) {
+        Routine::Greet
+    } else {
+        Routine::Idle
+    };
+    // An energetic resident that is neither asleep nor busy drifts off more
+    // often; a sleepy one keeps still.
+    let calm = !situation.busy
+        && !situation.storage
+        && !situation.compute
+        && !situation.sleeping
+        && !situation.waiting
+        && !situation.stopped
+        && !situation.zombie;
+    if calm && routine == Routine::Idle && personality.energetic > 10 && roll.is_multiple_of(3) {
+        routine = Routine::Wander;
+    }
+    let target = if routine.moves() && !nodes.is_empty() {
+        let want = (mix(seed ^ now) as usize) % nodes.len();
+        (0..nodes.len())
+            .map(|i| nodes[(want + i) % nodes.len()])
+            .find(|p| !taken.contains(p) && *p != at)
+    } else {
+        None
+    };
+    let hold = 900 + (mix(seed ^ now.rotate_left(7)) % 2_600);
+    let mood = routine.mood();
+    let mood_until = if mood == 0 {
+        now
+    } else {
+        now.saturating_add(700)
+    };
+    let until = now.saturating_add(hold);
+    Mind {
+        routine,
+        target,
+        from: at,
+        start: now,
+        until,
+        next: until.saturating_add(stagger(seed, now / 1_000)),
+        mood,
+        mood_until,
+    }
+}
+
+/// Cosmetic walk length for a segment, bounded so movement stays gentle.
+pub fn travel_ms(from: (i32, i32), to: (i32, i32)) -> u64 {
+    let dx = (to.0 - from.0).unsigned_abs() as u64;
+    let dy = (to.1 - from.1).unsigned_abs() as u64;
+    let distance = dx + dy * 2;
+    (distance * 26).clamp(700, 6_000)
+}
+
+/// One bounded heart/particle: no allocation, no unbounded history.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mote {
+    pub x: i32,
+    pub y: i32,
+    pub born: u64,
+    pub seed: u64,
+}
+
+pub const MOTE_MS: u64 = 900;
+pub const MAX_MOTES: usize = 32;
+
+/// Adds a mote, dropping the oldest when the budget is full.
+pub fn push_mote(motes: &mut Vec<Mote>, mote: Mote, now: u64) {
+    motes.retain(|m| now.saturating_sub(m.born) < MOTE_MS);
+    if motes.len() >= MAX_MOTES {
+        motes.remove(0);
+    }
+    motes.push(mote);
+}
+
+/// A cosmetic treat or toy, bounded and expiring.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Prop {
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub born: u64,
+    pub until: u64,
+}
+
+pub const MAX_TREATS: usize = 8;
+pub const TREAT_MS: u64 = 45_000;
+pub const MAX_TOYS: usize = 2;
+pub const TOY_MS: u64 = 90_000;
+
+pub fn expire(props: &mut Vec<Prop>, now: u64) {
+    props.retain(|p| now < p.until);
+}
+
+/// Distance used for "nearby" checks; no spatial index needed at village scale.
+pub fn near(a: (i32, i32), b: (i32, i32), radius: i32) -> bool {
+    (a.0 - b.0).abs() <= radius && (a.1 - b.1).abs() <= radius
+}
+
+/// Identity of a resident for cosmetic bookkeeping. Uses the same stable
+/// process identity the rest of the program uses, never a list index.
+pub fn key(id: Id) -> u64 {
+    mix(id.start ^ u64::from(id.pid).rotate_left(32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn nodes() -> Vec<(i32, i32)> {
+        vec![(400, 318), (443, 317), (511, 315), (604, 278)]
+    }
+
+    #[test]
+    fn personality_is_stable_and_varies() {
+        let a = Personality::of(41);
+        assert_eq!(a, Personality::of(41));
+        assert_ne!(a, Personality::of(42));
+        let distinct = (0..64u64)
+            .map(Personality::of)
+            .collect::<std::collections::HashSet<_>>();
+        assert!(distinct.len() > 50, "personalities should not collapse");
+    }
+
+    #[test]
+    fn decisions_are_deterministic_and_bounded() {
+        let p = Personality::of(7);
+        let s = Situation::default();
+        let a = decide(7, p, s, 10_000, (400, 318), &nodes(), &[]);
+        let b = decide(7, p, s, 10_000, (400, 318), &nodes(), &[]);
+        assert_eq!(a.routine, b.routine);
+        assert_eq!(a.target, b.target);
+        assert!(a.until >= 10_000 + 900 && a.until <= 10_000 + 3_500);
+        assert!(a.next > a.until);
+    }
+
+    #[test]
+    fn movement_respects_claimed_points_and_never_targets_the_current_one() {
+        let p = Personality::of(99);
+        let taken = nodes();
+        let mut moved = 0;
+        for step in 0..200u64 {
+            let now = step * 1_000;
+            let mind = decide(
+                99,
+                p,
+                Situation::default(),
+                now,
+                (400, 318),
+                &nodes(),
+                &taken,
+            );
+            assert!(mind.target.is_none(), "every candidate is claimed");
+            let free = decide(99, p, Situation::default(), now, (400, 318), &nodes(), &[]);
+            if let Some(t) = free.target {
+                assert_ne!(t, (400, 318));
+                assert!(nodes().contains(&t));
+                moved += 1;
+            }
+        }
+        assert!(moved > 0, "an unclaimed resident should sometimes move");
+    }
+
+    #[test]
+    fn telemetry_shapes_the_routine_without_claiming_kernel_semantics() {
+        let p = Personality {
+            energetic: 15,
+            ..Personality::of(3)
+        };
+        let busy = Situation {
+            busy: true,
+            ..Situation::default()
+        };
+        let sleeping = Situation {
+            sleeping: true,
+            ..Situation::default()
+        };
+        let waiting = Situation {
+            waiting: true,
+            ..Situation::default()
+        };
+        let stopped = Situation {
+            stopped: true,
+            ..Situation::default()
+        };
+        let busy_routines: Vec<_> = (0..40u64)
+            .map(|n| decide(3, p, busy, n * 1_000, (400, 318), &nodes(), &[]).routine)
+            .collect();
+        assert!(busy_routines.contains(&Routine::Work));
+        assert!(!busy_routines.contains(&Routine::Play));
+        for n in 0..40u64 {
+            let s = decide(3, p, sleeping, n * 1_000, (400, 318), &nodes(), &[]);
+            assert!(matches!(
+                s.routine,
+                Routine::Nap | Routine::Rest | Routine::Idle
+            ));
+            let w = decide(3, p, waiting, n * 1_000, (400, 318), &nodes(), &[]);
+            assert_eq!(w.routine, Routine::Rest);
+            let z = decide(3, p, stopped, n * 1_000, (400, 318), &nodes(), &[]);
+            assert_eq!(z.routine, Routine::Idle);
+        }
+    }
+
+    #[test]
+    fn positions_are_clamped_inside_the_segment() {
+        let mind = Mind {
+            routine: Routine::Wander,
+            target: Some((500, 400)),
+            from: (400, 300),
+            start: 1_000,
+            until: travel_ms((400, 300), (500, 400)) + 1_000,
+            next: u64::MAX,
+            mood: 0,
+            mood_until: 0,
+        };
+        assert_eq!(mind.position(0, (0, 0)), (400, 300));
+        assert_eq!(mind.position(u64::MAX, (0, 0)), (500, 400));
+        let mid = mind.position((1_000 + mind.until) / 2, (0, 0));
+        assert!(mid.0 > 400 && mid.0 < 500 && mid.1 > 300 && mid.1 < 400);
+        assert!(travel_ms((0, 0), (900, 900)) <= 6_000);
+        assert!(travel_ms((0, 0), (0, 0)) >= 700);
+    }
+
+    #[test]
+    fn motive_budget_is_bounded() {
+        let mut motes = Vec::new();
+        for n in 0..200u64 {
+            push_mote(
+                &mut motes,
+                Mote {
+                    x: 0,
+                    y: 0,
+                    born: n,
+                    seed: n,
+                },
+                n,
+            );
+            assert!(motes.len() <= MAX_MOTES);
+        }
+        let mut treats = vec![Prop {
+            id: 0,
+            x: 0,
+            y: 0,
+            born: 0,
+            until: 10,
+        }];
+        expire(&mut treats, 11);
+        assert!(treats.is_empty());
+        assert!(near((10, 10), (14, 6), 5));
+        assert!(!near((10, 10), (30, 10), 5));
+        assert_ne!(key(Id { pid: 1, start: 1 }), key(Id { pid: 1, start: 2 }));
+        assert_eq!(key(Id { pid: 9, start: 4 }), key(Id { pid: 9, start: 4 }));
+    }
+}

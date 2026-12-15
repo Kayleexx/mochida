@@ -239,7 +239,7 @@ impl Stage {
                     at,
                     j,
                     20,
-                    &art::sprite(r.kind, r.id.map_or(0, world::seed), 0, r.state == 'S'),
+                    &art::sprite(r.kind, r.id.map_or(0, world::seed), 0, r.state == 'S', 0),
                 );
                 at += 23;
             }

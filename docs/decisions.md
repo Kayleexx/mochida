@@ -58,3 +58,21 @@ Target: an offline, read-only Linux process habitat, not a task killer. Ubuntu 2
 * Long-run and hardware claims stay separated: `scripts/soak.py` produces the
   bounded soak ladder, `scripts/qualify.py` produces the machine-local
   comparison report, and neither is presented as evidence for the other.
+
+## Living village
+
+* Cosmetic behaviour is a pure, deterministic function of a stable seed, a
+  personality and the latest observation. No clock inside, no allocation per
+  frame, no platform code, so the same layer can be reused by a macOS or
+  Windows port and tested without a window.
+* Movement reuses the walkable points the placement code already had instead of
+  introducing a navigation mesh, and it is clamped to one segment so a paused
+  window cannot teleport a resident. A telemetry update carries cosmetic state
+  forward: sampling never resets a walk or a routine.
+* Routines are chosen from what is already measured (busy, storage, compute,
+  sleeping, waiting, stopped, zombie). The words shown are decorative; the
+  technical views keep the kernel's own terms.
+* Interaction is explicit. Inspection is the default, the pet tool needs its
+  own switch, and every cosmetic action is refused in replay rather than
+  invented. Treats, toys, hearts and gatherings are bounded and expiring, and
+  there is no hunger, currency, streak or penalty to keep up with.

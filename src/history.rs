@@ -1831,7 +1831,7 @@ mod tests {
                     kind,
                     ..Proc::default()
                 };
-                let image = crate::art::sprite(kind, seed(p.id), 0, false);
+                let image = crate::art::sprite(kind, seed(p.id), 0, false, 0);
                 let key = variant(&p);
                 assert_eq!(*images.entry(key).or_insert(image), image, "kind {kind}");
                 assert_eq!(*keys.entry(image).or_insert(key), key, "kind {kind}");

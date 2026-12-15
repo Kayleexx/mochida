@@ -45,6 +45,98 @@ fn painted_row(ui: &Stage, n: usize) -> Result<Action> {
 }
 
 #[test]
+fn petting_is_cosmetic_identity_bound_and_replay_safe() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let id = ui.sample.procs[3].id;
+    ui.cursor = (120, 120);
+    ui.care(Tool::Pet);
+    assert_eq!(ui.village.tool, Tool::Pet);
+    ui.select(id);
+    assert!(ui.selected.is_none(), "petting must not open an inspector");
+    assert!(!ui.village.motes.is_empty());
+    assert_eq!(ui.village.tool, Tool::Pet);
+    let before = ui.village.motes.len();
+    ui.select(id);
+    assert_eq!(
+        ui.village.motes.len(),
+        before,
+        "a second pet is rate limited"
+    );
+    ui.key('r');
+    ui.select(id);
+    assert!(ui.selected.is_none());
+    ui.care(Tool::Inspect);
+    ui.select(id);
+    assert_eq!(ui.selected, Some(id), "inspection is the default again");
+    Ok(())
+}
+
+#[test]
+fn treats_toys_motes_and_gathering_stay_bounded() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.cursor = (140, 160);
+    for _ in 0..20 {
+        ui.drop_treat();
+    }
+    assert!(ui.village.treats.len() <= crate::behaviour::MAX_TREATS);
+    for _ in 0..5 {
+        ui.place_toy();
+    }
+    assert_eq!(ui.village.toys.len(), 1);
+    let now = ui.ms();
+    for n in 0..100u64 {
+        crate::behaviour::push_mote(
+            &mut ui.village.motes,
+            crate::behaviour::Mote {
+                x: 0,
+                y: 0,
+                born: now + n,
+                seed: n,
+            },
+            now + n,
+        );
+    }
+    assert!(ui.village.motes.len() <= crate::behaviour::MAX_MOTES);
+    if let Some((x, y)) = ui.world.position(ui.sample.procs[5].id) {
+        ui.cursor = (x, y);
+    }
+    ui.ring_bell();
+    let gathered = ui.village.gather.as_ref().map(|(_, _, ids)| ids.len());
+    assert!(
+        gathered.is_some_and(|n| n <= 6),
+        "gathering is bounded: {gathered:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn care_of_an_unobserved_or_historical_resident_is_harmless() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let ghost = Id {
+        pid: 999_999,
+        start: 7,
+    };
+    ui.cursor = (120, 120);
+    ui.care(Tool::Pet);
+    ui.select(ghost);
+    assert!(ui.village.motes.is_empty());
+    assert!(ui.selected.is_none());
+    assert!(
+        ui.notice.contains("no longer observed"),
+        "notice was {:?}",
+        ui.notice
+    );
+    let id = ui.sample.procs[2].id;
+    ui.replay = true;
+    ui.pet(id);
+    assert!(ui.village.motes.is_empty(), "replay never invents care");
+    Ok(())
+}
+
+#[test]
 fn exit_between_paint_and_click_does_not_select_row_zero() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut ui = scene(tmp.path().into())?;
@@ -418,5 +510,20 @@ fn no_departures_across_seeks_and_no_false_live_links() -> Result<()> {
     ui.playing = true;
     ui.schedule();
     assert!(!ui.playing);
+    Ok(())
+}
+
+#[test]
+fn care_panel_opens_from_the_village_and_lists_actions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.key('o');
+    assert_eq!(ui.tab, Tab::Care);
+    let rows = ui.care_rows();
+    assert_eq!(rows.len(), 4);
+    assert!(rows[0].starts_with("Pet tool"));
+    ui.escape();
+    assert_eq!(ui.tab, Tab::Field);
     Ok(())
 }

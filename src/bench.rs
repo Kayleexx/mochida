@@ -88,7 +88,7 @@ pub fn run() -> Result<()> {
                         a.x - 160,
                         a.y - 120,
                         a.size,
-                        &crate::art::sprite(a.kind, a.seed, a.frame, a.sleep),
+                        &crate::art::sprite(a.kind, a.seed, a.frame, a.sleep, a.mood),
                     )
                 }
                 b.expand(black_box(&mut dst), 1280, 2);

@@ -50,6 +50,7 @@ impl Stage {
             Tab::Options => "Settings",
             Tab::Events => "Diagnostics",
             Tab::Help => "Field guide",
+            Tab::Care => "Village care",
             _ => return,
         };
         b.panel(x, y, width, b.h - 69, MILK);
@@ -62,7 +63,8 @@ impl Stage {
             | Tab::Preferences
             | Tab::Summary
             | Tab::Guide
-            | Tab::Watches => return self.monitor(b, x, y, width),
+            | Tab::Watches
+            | Tab::Care => return self.monitor(b, x, y, width),
             Tab::Dex | Tab::Packs | Tab::Awards => {
                 let a = self.button(
                     b,
@@ -174,7 +176,7 @@ impl Stage {
                 for k in 0..8 {
                     let px = left + k as i32 * 27;
                     if known.contains(&k) {
-                        b.stamp(px, y + 27, 25, &art::sprite(k, 0, 0, false))
+                        b.stamp(px, y + 27, 25, &art::sprite(k, 0, 0, false, 0))
                     } else {
                         b.text(px + 8, y + 36, "?", SHADE)
                     }
@@ -268,13 +270,13 @@ impl Stage {
                         "The Immortal" => (2, "Observed a process at least seven days old."),
                         _ => (0, "Recorded discovery."),
                     };
-                    b.stamp(left, j, 23, &art::sprite(kind, 2, 0, false));
+                    b.stamp(left, j, 23, &art::sprite(kind, 2, 0, false, 0));
                     b.label(left + 30, j + 8, &self.awards[i], INK, 1, 108);
                     b.label(left + 146, j + 8, reason, MOSS, 1, width - 166);
                 }
                 Tab::Dex => {
                     let e = &self.dex[discoveries[i]];
-                    b.stamp(left, j, 32, &art::sprite(e.kind, e.first, 0, false));
+                    b.stamp(left, j, 32, &art::sprite(e.kind, e.first, 0, false, 0));
                     b.label(
                         left + 38,
                         j + 4,
@@ -449,7 +451,14 @@ impl Stage {
         self.hits.push(hit);
         x + w + 4
     }
-    pub(super) fn pixels(&self, p: &Proc, seed: u64, frame: u8, sleep: bool) -> [u32; 576] {
+    pub(super) fn pixels(
+        &self,
+        p: &Proc,
+        seed: u64,
+        frame: u8,
+        sleep: bool,
+        mood: u8,
+    ) -> [u32; 576] {
         if p.kind < 6
             && let Some(pack) = self
                 .packs
@@ -462,7 +471,7 @@ impl Stage {
                 self.ms()
             });
         }
-        art::sprite(p.kind, seed, frame, sleep)
+        art::sprite(p.kind, seed, frame, sleep, mood)
     }
     fn field(&mut self, b: &mut Canvas) {
         let z = self.zoom;
@@ -473,6 +482,7 @@ impl Stage {
         let oy = (self.center.1 - span.1 / 2).clamp(0, (540 - span.1).max(0));
         let mx = (b.w - 960 * z).max(0) / 2;
         let my = (b.h - 540 * z).max(0) / 2;
+        self.view = (ox, oy, z, mx, my);
         if self.cfg.reduced_motion
             || self.cfg.low_power
             || self
@@ -570,9 +580,9 @@ impl Stage {
             let mut pixels = if let Some(p) = p
                 && a.kind != 8
             {
-                self.pixels(p, a.seed, a.frame, a.sleep)
+                self.pixels(p, a.seed, a.frame, a.sleep, a.mood)
             } else {
-                art::sprite(a.kind, a.seed, a.frame, a.sleep)
+                art::sprite(a.kind, a.seed, a.frame, a.sleep, a.mood)
             };
             if !fixed && self.active.is_none() {
                 crate::ambience::pose(a, &mut pixels, ms)
@@ -612,6 +622,80 @@ impl Stage {
                 b.fill(l + 1, t + size / 2, 4, 4, GOLD)
             }
         }
+        // Cosmetic props: treats, the ball, and bounded hearts. They are drawn
+        // in landscape coordinates like the actors they sit beside.
+        let ms = self.ms();
+        crate::behaviour::expire(&mut self.village.treats, ms);
+        crate::behaviour::expire(&mut self.village.toys, ms);
+        for toy in &self.village.toys {
+            let x = (toy.x - ox) * z + mx;
+            let y = (toy.y - oy) * z + my;
+            b.fill(x - 2, y - 2, 5, 5, INK);
+            b.fill(x - 1, y - 1, 3, 3, MILK);
+            b.fill(x, y - 1, 1, 1, MILK);
+        }
+        let mut eaten = [false; crate::behaviour::MAX_TREATS];
+        for (slot, treat) in self.village.treats.iter().enumerate() {
+            let x = (treat.x - ox) * z + mx;
+            let y = (treat.y - oy) * z + my;
+            b.fill(x - 2, y - 1, 5, 4, INK);
+            b.fill(x - 1, y, 3, 2, 0xd94a5a);
+            b.fill(x - 1, y - 2, 3, 1, 0x5f8a4a);
+            if let Some(a) = actors
+                .iter()
+                .find(|a| a.kind != 8 && crate::behaviour::near((a.x, a.y), (treat.x, treat.y), 9))
+            {
+                eaten[slot] = true;
+                if self.world.react(a.id, 2, ms, 1_600) {
+                    crate::behaviour::push_mote(
+                        &mut self.village.motes,
+                        crate::behaviour::Mote {
+                            x: treat.x,
+                            y: treat.y - 8,
+                            born: ms,
+                            seed: treat.id,
+                        },
+                        ms,
+                    );
+                }
+            }
+        }
+        let mut slot = 0;
+        self.village.treats.retain(|_| {
+            let keep = !eaten[slot];
+            slot += 1;
+            keep
+        });
+        let motes = std::mem::take(&mut self.village.motes);
+        for mote in &motes {
+            let age = ms.saturating_sub(mote.born);
+            if age >= crate::behaviour::MOTE_MS {
+                continue;
+            }
+            let rise = (age / 70) as i32;
+            let x = (mote.x - ox) * z + mx + ((mote.seed % 7) as i32 - 3) * z;
+            let y = (mote.y - oy) * z + my - rise * z;
+            let pink = 0xe46a86;
+            b.fill(x, y + 1, 2, 1, pink);
+            b.fill(x + 3, y + 1, 2, 1, pink);
+            b.fill(x, y + 2, 5, 2, pink);
+            b.fill(x + 1, y + 4, 3, 1, pink);
+            b.fill(x + 2, y + 5, 1, 1, pink);
+        }
+        self.village.motes = motes;
+        self.village
+            .motes
+            .retain(|mote| ms.saturating_sub(mote.born) < crate::behaviour::MOTE_MS);
+        if self.village.tool == Tool::Pet {
+            // A small paw-like marker follows the pointer so the active mode is
+            // obvious without covering the village or the guide bubble.
+            let (cx, cy) = self.cursor;
+            if cx > 0 && cy > 24 {
+                b.fill(cx + 6, cy + 6, 5, 4, INK);
+                b.fill(cx + 7, cy + 7, 3, 2, 0xe46a86);
+                b.fill(cx + 8, cy + 5, 1, 2, 0xe46a86);
+            }
+        }
         if let Some((x, y, name)) = tip {
             let s = short(&name, 28);
             let w = s.chars().count() as i32 * 6 + 12;
@@ -636,7 +720,7 @@ impl Stage {
                     (b.w - 44) / 2,
                     2,
                     44,
-                    &self.pixels(p, p.id.start, frame, p.state == 'S'),
+                    &self.pixels(p, p.id.start, frame, p.state == 'S', 0),
                 );
                 let name = short(&p.name, 15);
                 b.bold((b.w - 8 * name.chars().count() as i32) / 2, 47, &name, fg);
@@ -647,7 +731,7 @@ impl Stage {
                 };
                 b.label(5, 61, &info, fg, 1, b.w - 10)
             } else {
-                b.stamp((b.w - 36) / 2, 3, 36, &art::sprite(8, 0, 0, false));
+                b.stamp((b.w - 36) / 2, 3, 36, &art::sprite(8, 0, 0, false, 0));
                 b.text(6, 43, "No longer observed", fg);
                 b.text(6, 57, "Click to return", fg)
             }

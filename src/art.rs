@@ -1026,13 +1026,17 @@ const COATS: [[u32; 4]; 9] = [
 ];
 
 impl Canvas<'_> {
-    fn face(&mut self, y: i32, style: u64, sleep: bool, kind: u8) {
+    fn face(&mut self, y: i32, style: u64, sleep: bool, kind: u8, mood: u8) {
+        // 1: eyes closed (blink, contentment), 2: nibbling, 3: surprised.
+        let closed = sleep || mood == 1;
         for s in [-1, 1] {
             let u = 12 + 4 * s;
             self.rect(11 + s * 6, y + 2, 3, 2, ROSE);
-            if sleep {
+            if closed {
                 self.rect(u - 1, y + 1, 3, 1, INK);
-                self.put(u + s * 2, y, INK);
+                if mood != 1 {
+                    self.put(u + s * 2, y, INK);
+                }
             } else if kind == GHOST {
                 self.line(u - 1, y - 1, u + 1, y + 1, INK);
                 self.line(u - 1, y + 1, u + 1, y - 1, INK);
@@ -1042,12 +1046,18 @@ impl Canvas<'_> {
                 self.rect(u, y - 2, 1, 5, INK);
                 self.put(u, y + 1, c);
                 self.put(u - 1, y - 1, WHITE);
+                if mood == 3 {
+                    self.put(u + 1, y + 2, WHITE);
+                }
                 if style & 4 != 0 {
                     self.put(u + s * 2, y - 1, INK);
                 }
             }
         }
-        if sleep || kind == GHOST {
+        if mood == 2 {
+            self.rect(11, y + 2, 3, 2, INK);
+            self.put(12, y + 3, ROSE);
+        } else if sleep || kind == GHOST {
             self.rect(11, y + 2, 3, 1, INK);
         } else if kind == MOGURA {
             self.oval(12, y + 1, 2, 1, 0xc65565);
@@ -1065,7 +1075,7 @@ impl Canvas<'_> {
         }
     }
 
-    fn buddy(&mut self, kind: u8, style: u64, frame: u8, sleep: bool) {
+    fn buddy(&mut self, kind: u8, style: u64, frame: u8, sleep: bool, mood: u8) {
         let phase = frame as usize & 3;
         let stride: i32 = if sleep { 0 } else { [0, 1, 0, -1][phase] };
         let y = if sleep {
@@ -1260,11 +1270,11 @@ impl Canvas<'_> {
                 self.rect(x - 1, y + 3, 3, 1, cap);
             }
         }
-        self.face(y, style >> 8, sleep, kind);
+        self.face(y, style >> 8, sleep, kind, mood);
     }
 }
 
-pub fn sprite(kind: u8, seed: u64, frame: u8, sleep: bool) -> [u32; 24 * 24] {
+pub fn sprite(kind: u8, seed: u64, frame: u8, sleep: bool, mood: u8) -> [u32; 24 * 24] {
     let mut pixels = [0; 24 * 24];
     let kind = if kind <= SPIRIT { kind } else { MOCHI };
     let style = crate::world::sprite_style(seed);
@@ -1273,7 +1283,7 @@ pub fn sprite(kind: u8, seed: u64, frame: u8, sleep: bool) -> [u32; 24 * 24] {
         width: 24,
         rng: Dice(1),
     };
-    c.buddy(kind, style, frame, sleep);
+    c.buddy(kind, style, frame, sleep, mood);
     let base = pixels;
     for (i, &color) in base.iter().enumerate() {
         if color != 0 {
@@ -1311,14 +1321,14 @@ mod tests {
     #[test]
     fn species_and_farewell_spirit_are_distinguishable() {
         for kind in 0..=8 {
-            let image = sprite(kind, 15, 0, false);
+            let image = sprite(kind, 15, 0, false, 0);
             for other in 0..kind {
-                assert_ne!(image, sprite(other, 15, 0, false));
+                assert_ne!(image, sprite(other, 15, 0, false, 0));
             }
             assert!(image.contains(&0));
             assert!(image.contains(&INK));
             assert!(image.iter().filter(|&&p| p != 0).count() > 120);
-            assert_ne!(image, sprite(kind, 16, 0, false));
+            assert_ne!(image, sprite(kind, 16, 0, false, 0));
         }
     }
 
@@ -1326,14 +1336,14 @@ mod tests {
     fn animation_loops_and_sleep_breathes() {
         for kind in 0..=8 {
             for seed in [0, 42, u64::MAX] {
-                let awake = sprite(kind, seed, 0, false);
-                assert_eq!(awake, sprite(kind, seed, 4, false));
+                let awake = sprite(kind, seed, 0, false, 0);
+                assert_eq!(awake, sprite(kind, seed, 4, false, 0));
                 for frame in 1..=3 {
-                    assert_ne!(awake, sprite(kind, seed, frame, false));
+                    assert_ne!(awake, sprite(kind, seed, frame, false, 0));
                 }
-                let resting = sprite(kind, seed, 0, true);
+                let resting = sprite(kind, seed, 0, true, 0);
                 assert_ne!(awake, resting);
-                assert_ne!(resting, sprite(kind, seed, 2, true));
+                assert_ne!(resting, sprite(kind, seed, 2, true, 0));
             }
         }
     }
@@ -1341,7 +1351,10 @@ mod tests {
     #[test]
     fn unknown_species_use_the_generic_mochi() {
         for kind in 9..=u8::MAX {
-            assert_eq!(sprite(kind, 777, 255, false), sprite(0, 777, 3, false));
+            assert_eq!(
+                sprite(kind, 777, 255, false, 0),
+                sprite(0, 777, 3, false, 0)
+            );
         }
     }
 
@@ -1350,7 +1363,7 @@ mod tests {
         for kind in MOCHI..=SPIRIT {
             for seed in 0..16 {
                 for phase in 0..8 {
-                    let image = sprite(kind, seed, phase, phase >= 4);
+                    let image = sprite(kind, seed, phase, phase >= 4, 0);
                     for (i, &color) in image.iter().enumerate() {
                         if i % 24 == 0 || i % 24 == 23 || i / 24 == 0 || i / 24 == 23 {
                             assert!(

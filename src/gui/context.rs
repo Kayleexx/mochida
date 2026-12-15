@@ -327,7 +327,7 @@ impl Stage {
                 l + 2,
                 j,
                 20,
-                &art::sprite(p.kind, world::seed(*id), 0, true),
+                &art::sprite(p.kind, world::seed(*id), 0, true, 0),
             );
             b.label(
                 l + 27,

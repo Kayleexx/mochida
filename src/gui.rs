@@ -302,7 +302,7 @@ impl Stage {
         };
         b.panel(x + 2, y + 2, 164, 55, bg);
         let Some(p) = self.pocket_resident() else {
-            b.stamp(x + 8, y + 9, 40, &art::sprite(8, 0, 0, false));
+            b.stamp(x + 8, y + 9, 40, &art::sprite(8, 0, 0, false, 0));
             b.text(x + 51, y + 25, "No longer observed", fg);
             b.text(x + 8, y + 62, "Click to return", MILK);
             return;
@@ -316,7 +316,7 @@ impl Stage {
             x + 5,
             y + 5,
             48,
-            &self.pixels(p, p.id.start, frame, p.state == 'S'),
+            &self.pixels(p, p.id.start, frame, p.state == 'S', 0),
         );
         b.label(x + 56, y + 10, &p.name, fg, 1, 104);
         if p.stale || self.stale {
@@ -699,7 +699,7 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let rgba = art::sprite(7, 0, 0, false)
+        let rgba = art::sprite(7, 0, 0, false, 0)
             .into_iter()
             .flat_map(|rgb| {
                 [
@@ -1034,6 +1034,8 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         sound: false,
         silent: silent || !cfg!(feature = "audio"),
         caps: Vec::new(),
+        village: Village::default(),
+        view: (0, 0, 1, 0, 0),
     };
     match start.as_str() {
         "residents" => stage.mode(Mode::Processes),
@@ -1076,7 +1078,7 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
     }
     Ok(())
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Departed,
     Overview,
@@ -1095,6 +1097,7 @@ enum Tab {
     Help,
     Feed,
     Awards,
+    Care,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -1106,6 +1109,7 @@ enum Action {
     Mode(Mode),
     Column(Sort),
     Preference(usize),
+    Care(u8),
     Save,
     Watch(bool),
     WatchPressure,
@@ -1132,6 +1136,63 @@ impl Hit {
         x >= self.i && x < self.i + self.w && y >= self.j && y < self.j + self.h
     }
 }
+/// Which pointer action the village expects. Inspection stays the default so a
+/// plain click never turns into an ambiguous cosmetic action.
+/// Short, deterministic mascot lines. Nothing here claims a system state.
+fn mascot_line(key: u64, name: &str, kind: u8) -> String {
+    const LINES: [&str; 6] = [
+        "henlo, {name}! that was nice.",
+        "just watching over the village with you.",
+        "{name} looks happy now.",
+        "the workshop is busy today!",
+        "taking a little note: {name} says thanks.",
+        "{name} wiggles back at you.",
+    ];
+    let pick = (key ^ u64::from(kind)) as usize % LINES.len();
+    LINES[pick].replace("{name}", name)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tool {
+    Inspect,
+    Pet,
+}
+
+impl Tool {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Inspect => "Click a resident to inspect. P pets, F treats, B ball, G bell.",
+            Self::Pet => "Pet tool: click a resident. P or Esc returns to inspection.",
+        }
+    }
+}
+
+/// Bounded cosmetic state: pets, treats, one or two toys, hearts and one
+/// gathering. Nothing here grows with process count or time.
+pub(super) struct Village {
+    tool: Tool,
+    pets: std::collections::HashMap<u64, Instant>,
+    treats: Vec<crate::behaviour::Prop>,
+    toys: Vec<crate::behaviour::Prop>,
+    motes: Vec<crate::behaviour::Mote>,
+    gather: Option<(Instant, (i32, i32), Vec<Id>)>,
+    next: u64,
+}
+
+impl Default for Village {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Inspect,
+            pets: std::collections::HashMap::new(),
+            treats: Vec::new(),
+            toys: Vec::new(),
+            motes: Vec::new(),
+            gather: None,
+            next: 1,
+        }
+    }
+}
+
 struct Stage {
     world: World,
     sample: Arc<Sample>,
@@ -1206,6 +1267,8 @@ struct Stage {
     sound: bool,
     silent: bool,
     caps: Vec<crate::capability::Capability>,
+    village: Village,
+    view: (i32, i32, i32, i32, i32),
 }
 impl Stage {
     fn alert(&mut self, text: impl Into<String>) {
@@ -1618,6 +1681,9 @@ impl Stage {
         &self.list.rows
     }
     fn select(&mut self, id: Id) {
+        if self.village.tool == Tool::Pet && self.pending.is_none() {
+            return self.pet(id);
+        }
         if self.pending.is_some() || !self.sample.procs.iter().any(|p| p.id == id && !p.stale) {
             return self.alert("This resident is no longer observed.");
         }
@@ -1647,11 +1713,205 @@ impl Stage {
             .filter_map(|(i, e)| (q.is_empty() || e.name.to_lowercase().contains(&q)).then_some(i))
             .collect()
     }
+    fn care(&mut self, tool: Tool) {
+        if self.historical() {
+            return self.alert("Cosmetic care is paused in replay.");
+        }
+        self.invalidate();
+        self.village.tool = tool;
+        if tool == Tool::Inspect {
+            return;
+        }
+        self.typing = false;
+        self.alert(tool.hint());
+    }
+
+    fn world_cursor(&self) -> Option<(i32, i32)> {
+        let (cx, cy) = self.cursor;
+        if cx <= 0 || cy <= 24 {
+            return None;
+        }
+        let (ox, oy, z, mx, my) = self.view;
+        if z <= 0 {
+            return None;
+        }
+        Some(((cx - mx) / z + ox, (cy - my) / z + oy))
+    }
+
+    fn pet(&mut self, id: Id) {
+        if self.historical() {
+            return self.alert("Cosmetic care is paused in replay.");
+        }
+        if !self.sample.procs.iter().any(|p| p.id == id && !p.stale) {
+            return self.alert("This resident is no longer observed.");
+        }
+        let now = Instant::now();
+        let key = crate::behaviour::key(id);
+        if self
+            .village
+            .pets
+            .get(&key)
+            .is_some_and(|last| now.duration_since(*last) < Duration::from_millis(1_200))
+        {
+            return;
+        }
+        if self.village.pets.len() > 64 {
+            self.village
+                .pets
+                .retain(|_, at| now.duration_since(*at) < Duration::from_secs(8));
+        }
+        self.village.pets.insert(key, now);
+        let ms = self.ms();
+        let at = self.world.position(id).unwrap_or((0, 0));
+        self.world.react(id, 1, ms, 1_800);
+        for n in 0..2u64 {
+            crate::behaviour::push_mote(
+                &mut self.village.motes,
+                crate::behaviour::Mote {
+                    x: at.0 + (n as i32 - 1) * 5 + 2,
+                    y: at.1 - 12,
+                    born: ms + n * 90,
+                    seed: key ^ n,
+                },
+                ms,
+            );
+        }
+        self.invalidate();
+        #[cfg(feature = "audio")]
+        self.audio.cue();
+        let name = self
+            .sample
+            .procs
+            .iter()
+            .find(|p| p.id == id)
+            .map_or("friend".to_string(), |p| p.display_name().to_string());
+        self.alert(mascot_line(key, &name, 0));
+    }
+
+    fn drop_treat(&mut self) {
+        if self.historical() {
+            return self.alert("Cosmetic care is paused in replay.");
+        }
+        let Some((x, y)) = self.world_cursor() else {
+            return self.alert("Point at the meadow, then press F.");
+        };
+        let ms = self.ms();
+        crate::behaviour::expire(&mut self.village.treats, ms);
+        if self.village.treats.len() >= crate::behaviour::MAX_TREATS {
+            return self.alert("That is enough food for now.");
+        }
+        let id = self.village.next;
+        self.village.next += 1;
+        self.village.treats.push(crate::behaviour::Prop {
+            id,
+            x,
+            y,
+            born: ms,
+            until: ms + crate::behaviour::TREAT_MS,
+        });
+        let near: Vec<Id> = self
+            .sample
+            .procs
+            .iter()
+            .filter(|p| !p.stale)
+            .filter_map(|p| self.world.position(p.id).map(|at| (p.id, at)))
+            .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 60))
+            .take(2)
+            .map(|(id, _)| id)
+            .collect();
+        for id in near {
+            self.world.react(id, 2, ms, 2_400);
+        }
+        self.invalidate();
+        self.alert("Placed a treat. Residents may nibble it.");
+    }
+
+    fn place_toy(&mut self) {
+        if self.historical() {
+            return self.alert("Cosmetic care is paused in replay.");
+        }
+        let Some((x, y)) = self.world_cursor() else {
+            return self.alert("Point at the meadow, then press B.");
+        };
+        let ms = self.ms();
+        crate::behaviour::expire(&mut self.village.toys, ms);
+        let at = (x, y);
+        if let Some(toy) = self.village.toys.first_mut() {
+            toy.x = at.0;
+            toy.y = at.1;
+            toy.until = ms + crate::behaviour::TOY_MS;
+            self.invalidate();
+            return self.alert("Moved the ball.");
+        }
+        let id = self.village.next;
+        self.village.next += 1;
+        self.village.toys.push(crate::behaviour::Prop {
+            id,
+            x: at.0,
+            y: at.1,
+            born: ms,
+            until: ms + crate::behaviour::TOY_MS,
+        });
+        let playful: Vec<Id> = self
+            .sample
+            .procs
+            .iter()
+            .filter(|p| !p.stale)
+            .filter_map(|p| self.world.position(p.id).map(|pos| (p.id, pos)))
+            .filter(|(_, pos)| crate::behaviour::near(*pos, at, 90))
+            .take(3)
+            .map(|(id, _)| id)
+            .collect();
+        for id in playful {
+            self.world.react(id, 1, ms, 2_600);
+        }
+        self.invalidate();
+        self.alert("Put down the ball.");
+    }
+
+    fn ring_bell(&mut self) {
+        if self.historical() {
+            return self.alert("The bell is quiet in replay.");
+        }
+        let ms = self.ms();
+        if let Some((at, _, _)) = &self.village.gather
+            && ms.saturating_sub(at.elapsed().as_millis() as u64) < 8_000
+        {
+            return;
+        }
+        let center = self.world_cursor().unwrap_or((0, 0));
+        let at = center;
+        let mut near: Vec<(Id, i32)> = self
+            .sample
+            .procs
+            .iter()
+            .filter(|p| !p.stale)
+            .filter_map(|p| self.world.position(p.id).map(|pos| (p.id, pos)))
+            .map(|(id, pos)| (id, (pos.0 - at.0).abs() + (pos.1 - at.1).abs() * 2))
+            .filter(|(_, distance)| *distance <= 320)
+            .collect();
+        near.sort_unstable_by_key(|(_, distance)| *distance);
+        let ids: Vec<Id> = near.into_iter().take(6).map(|(id, _)| id).collect();
+        if ids.is_empty() {
+            return self.alert("Nobody is close enough to hear the bell.");
+        }
+        self.world.gather(&ids, at, ms);
+        for id in &ids {
+            self.world.react(*id, 1, ms, 2_000);
+        }
+        self.village.gather = Some((Instant::now(), at, ids));
+        self.invalidate();
+        #[cfg(feature = "audio")]
+        self.audio.cue();
+        self.alert("You rang the bell. A few residents wander over.");
+    }
+
     fn escape(&mut self) {
         self.invalidate();
         if self.browser.menu.take().is_some() {
             return;
         }
+
         if self.companion {
             self.companion = false;
         } else if self.advanced {
@@ -1662,6 +1922,8 @@ impl Stage {
             self.typing = false
         } else if self.selected.take().is_some() || self.tab != Tab::Field {
             self.open(Tab::Field)
+        } else if self.village.tool != Tool::Inspect {
+            self.village.tool = Tool::Inspect;
         } else if self.historical() {
             self.live()
         }
@@ -1675,7 +1937,28 @@ impl Stage {
             Action::Dismiss => self.dismiss_guide(),
             Action::Menu(k) => self.menu_key(k),
             Action::Bound(..) => self.bound(a),
-            Action::Idle | Action::Row(_) => (),
+            Action::Care(0) => {
+                let tool = if self.village.tool == Tool::Pet {
+                    Tool::Inspect
+                } else {
+                    Tool::Pet
+                };
+                self.care(tool);
+                self.open(Tab::Field);
+            }
+            Action::Care(1) => {
+                self.open(Tab::Field);
+                self.drop_treat()
+            }
+            Action::Care(2) => {
+                self.open(Tab::Field);
+                self.place_toy()
+            }
+            Action::Care(3) => {
+                self.open(Tab::Field);
+                self.ring_bell()
+            }
+            Action::Care(_) | Action::Idle | Action::Row(_) => (),
             Action::Mode(m) => self.mode(m),
             Action::Column(sort) => {
                 self.invalidate();
@@ -1744,6 +2027,7 @@ impl Stage {
         match k {
             ' ' if self.tab == Tab::Tree && !self.historical() => self.freeze(),
             'o' if self.tab == Tab::Tree => self.context(false),
+            'o' if self.tab == Tab::Field => self.open(Tab::Care),
             'j' if self.tab == Tab::Tree && !self.historical() => self.open(Tab::Departed),
             'i' if self.tab == Tab::Diagnosis => {
                 self.health_details = !self.health_details;

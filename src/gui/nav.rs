@@ -22,7 +22,7 @@ impl Stage {
             "Live"
         };
         b.panel(5, 3, w - 10, 25, MILK);
-        b.stamp(8, 4, 22, &art::sprite(7, 0, 0, false));
+        b.stamp(8, 4, 22, &art::sprite(7, 0, 0, false, 0));
         let mut left = 32;
         if w >= 570 {
             b.bold(left, 12, "mochida", MOSS);

@@ -77,11 +77,11 @@ impl Stage {
         self.button(b, x + 215, y + 6, "X", Action::Close, PINK);
         let Some(p) = self.sample.procs.iter().find(|p| p.id == id) else {
             b.text(x + 12, y + 14, "No longer observed", INK);
-            b.stamp(x + 85, y + 65, 66, &art::sprite(8, id.start, 0, false));
+            b.stamp(x + 85, y + 65, 66, &art::sprite(8, id.start, 0, false, 0));
             b.text(x + 30, y + 155, "Last seen in an earlier sample", SHADE);
             return;
         };
-        let tile = self.pixels(p, world::seed(id), 0, p.state == 'S');
+        let tile = self.pixels(p, world::seed(id), 0, p.state == 'S', 0);
         b.stamp(x + 5, y + 1, 43, &tile);
         let species = SPECIES.get(p.kind as usize).copied().unwrap_or("Resident");
         b.bold(x + 52, y + 9, species, MOSS);

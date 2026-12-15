@@ -256,12 +256,12 @@ mod tests {
             a.kind = kind;
             for frame in 0..4 {
                 a.frame = frame;
-                let original = art::sprite(kind, 0, frame, false);
+                let original = art::sprite(kind, 0, frame, false, 0);
                 let mut blink = original;
                 pose(&a, &mut blink, 0);
                 assert_eq!(blink == original, matches!(kind, 6 | 8));
                 assert_eq!(blink.map(|c| c == 0), original.map(|c| c == 0));
-                let mut sleeping = art::sprite(kind, 0, frame, true);
+                let mut sleeping = art::sprite(kind, 0, frame, true, 0);
                 let asleep = sleeping;
                 a.sleep = true;
                 pose(&a, &mut sleeping, 0);

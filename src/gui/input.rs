@@ -62,6 +62,7 @@ impl Stage {
             Tab::Packs => Target::Pack(self.packs.get(i)?.id.clone()),
             Tab::Options => Target::Control(Action::Key(*view::OPTIONS.get(i)?)),
             Tab::Preferences => Target::Control(Action::Preference(i)),
+            Tab::Care if i < 4 => Target::Control(Action::Care(i as u8)),
             _ => return None,
         })
     }
