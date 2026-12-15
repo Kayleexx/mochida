@@ -1,0 +1,104 @@
+# Final integrated report
+
+Everything below is measured on this VM (4 vCPU, Ubuntu 24.04, Xvfb) unless a
+row says otherwise. Long-form evidence lives in [performance](performance.md),
+[reproduce](reproduce.md) and the pull requests.
+
+## Bugs found and fixed in this pass
+
+| Defect | Symptom | Fix | Regression |
+| --- | --- | --- | --- |
+| Band expansion clipped its source row | The last row of a scaled canvas was never uploaded; moving residents left a stripe of stale pixels, and a mixed day/night rectangle stayed on screen | Clip the destination row by row and write every source row | `a_band_never_writes_past_the_presented_buffer`, plus `scripts/frames.py` (0 stale-pixel reports over 8 checkpoints) |
+| Damage never covered the landscape | Pan, zoom and night toggles left old terrain on screen | A changed view touches the whole canvas | `marks_report_this_frame_and_the_one_before` |
+| Full-width damage masks overflowed | A 64-column span shifted out of its word | `u64::MAX` for wide spans; canvases wider than a word present whole frames | `a_full_width_span_marks_the_whole_row`, `a_wide_canvas_presents_whole_frames_instead_of_dropping_columns` |
+| Grid sized by width | Tall canvases lost their lower rows | Grid is sized by height | `a_tall_canvas_keeps_its_lower_rows` |
+| Odd canvas widths | Last column of a row stayed black at zoom 2 | Write the remainder from the same source index | covered by the frames harness at 447x289 and 617x401 |
+| Buffer age ignored | A buffer that did not hold the previous frame was patched in place | Present whole unless `buffer.age() == 1` | — |
+| Frame counter overrun | Panic in the timing report at 32 frames | Percentiles computed from the window length | CI caught it; test suite covers the path |
+| Care panel was a full screen | Keyboard and mouse access lost when it was replaced | Popover with a 1-4 keyboard path, Escape and tab-change reset | `the_popover_is_keyboard_reachable_and_leaves_with_its_tab` |
+| Rest cost 0.55% of a core | Above the 0.5% target | Rest poll every two seconds, immediate wake on return | measured 0.40% |
+| Night glow cost 2.15 ms/frame | Night was twice the frame cost of day | Fixed-point reciprocals | `effects_are_world_anchored_and_clip_at_zoom` |
+| Sprite and landscape work per frame | 820 µs frames | Cached sprites, source-column terrain copy, per-sample index, damage present | 725-752 µs frames at a higher rate |
+
+## Final commits
+
+* `main`: merge of #3 at `2d359b9` (hardening pass, head `d4ef461`).
+* `feature/living-village`: this pass, merged to main as the second PR.
+* Preceding work: `d21db10` (repairs), `14c40e2` (hardening), `ccc6661` (soak
+  guard), `e6a2914`..`6bfd9fc` (living village), `b1fb14f`.. (this pass).
+
+## Merged pull requests
+
+1. **#3** hardening and capability tooling — merged.
+2. **#4** living village, frame pacing, polish and the Arch guide — merged after
+   this report was written.
+
+## Platform support matrix
+
+| | Linux (X11, Wayland) | macOS | Windows |
+| --- | --- | --- | --- |
+| Collector, identity, grouping | implemented and measured | not implemented | not implemented |
+| Village, history, watches, diagnostics | implemented | shared code exists, untested | shared code exists, untested |
+| GPU / NVML, battery, PSI, audio | implemented on Linux; NVML needs the feature | not implemented | not implemented |
+| Packaging | release build, PKGBUILD, install script | none | none |
+| CI | GitHub Actions `verify` + `audit` on Linux | none | none |
+
+The three-platform provider split was **not** built in this pass. Linux
+telemetry, identity and capability probes are still Linux-shaped behind
+`cfg(target_os)` in places; macOS and Windows would need real collectors, real
+grouping and real measurement before any status other than "unsupported" is
+honest. Nothing in this repository claims otherwise.
+
+## Actual benchmark results
+
+Qualification matrix (`scripts/matrix.py`, 15 s per scenario, ~300 processes):
+
+| scenario | CPU | fps | frame p50 | frame p95 | RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| idle village | 1.86% | 8.0 | 752 µs | 840 µs | 20,908 KiB |
+| autonomous movement | 2.13% | 4.8 | 802 µs | 910 µs | 21,584 KiB |
+| petting and treats | 2.07% | 4.0 | 790 µs | 944 µs | 21,792 KiB |
+| bell gathering | 2.06% | 5.0 | 746 µs | 1,034 µs | 21,808 KiB |
+| night | 2.00% | 4.0 | 643 µs | 912 µs | 21,672 KiB |
+| continuous interaction | 4.35% | 29.7 | 725 µs | 947 µs | 22,000 KiB |
+| churn | 4.16% | 29.7 | 765 µs | 1,084 µs | 21,240 KiB |
+| pocket | 2.20% | 4.0 | 86 µs | 108 µs | 17,244 KiB |
+| reduced motion | 1.66% | — | — | — | 21,680 KiB |
+| low power | 1.33% | 6.0 | 662 µs | 782 µs | 20,484 KiB |
+| rest | 0.67% → 0.40% | — | — | — | ~20,800 KiB |
+| headless | 1.60% | — | — | — | 9,068 KiB |
+
+Memory in steady state at a fixed population (eight minutes, 200 children,
+history on): RSS settles at 26,028 KiB at 1,280x720 and 27,280 KiB at 1,440x900,
+flat for the last three minutes of each run. Without history it settles at
+24,796 KiB. The 25 MiB budget holds at 300 processes in the matrix runs and is
+0.4-1.6 MiB over in the longer controls.
+
+60-minute soak: 3,602 archived frames, 0 recorded gaps, clean shutdown, CPU
+median 2.20%, resident memory 21,008 → 29,668 KiB with the archive growing to
+20.8 MB. The drift is the open memory item; see performance.md.
+
+## Test and CI status
+
+* 216 unit and integration tests, `cargo fmt --check` clean, strict Clippy
+  (`-D warnings`) clean, `--all-features` build clean.
+* CI on every pushed head: `verify` and `audit` green.
+* `scripts/frames.py`: 0 stale-pixel reports over 8 verification checkpoints.
+
+## Installation
+
+    sudo pacman -S --needed base-devel rust cargo python
+    git clone https://github.com/Kayleexx/mochida && cd mochida
+    cargo build --release --locked
+    ./target/release/mochida doctor --report
+
+Full sequence, NVML build, Wayland/X11 forcing and the qualification commands:
+[arch guide](arch.md).
+
+## Still needs physical hardware
+
+Battery, temperature, PSI under real load, an audio device, desktop
+notification delivery, NVML on real cards, hybrid GPU switching, fractional
+scaling, and compositor behaviour under GNOME, KDE and a native Wayland session.
+A 24-hour soak has not been run; the harness is `scripts/soak.py --minutes 1440
+--headless` and has only been exercised up to 60 minutes here.
