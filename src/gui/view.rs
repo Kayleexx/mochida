@@ -615,7 +615,16 @@ impl Stage {
                 .retain(|h| h.j >= b.h - 27 || h.j + h.h < b.h - 62);
             b.fill(0, h - 62, w, 35, SHADE);
             let n = self.history.len();
-            b.text(8, h - 55, &format!("{}Z", date(self.sample.time)), MILK);
+            b.text(
+                8,
+                h - 55,
+                &replay::label(
+                    self.sample.time,
+                    self.trail.back().map_or(self.sample.time, |s| s.time),
+                    &self.zone,
+                ),
+                MILK,
+            );
             if n > 0 {
                 let x = self.button(
                     b,

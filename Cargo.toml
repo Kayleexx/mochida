@@ -13,6 +13,7 @@ audio = ["dep:alsa"]
 nvml = ["dep:nvml-wrapper"]
 
 [dependencies]
+jiff = {version = "0.2", default-features = false, features = ["std","tz-system","tzdb-zoneinfo"]}
 nvml-wrapper = { version = "0.13", optional = true }
 rustix = { version = "1", features = ["param", "fs", "time"] }
 serde = { version = "1", features = ["derive"] }

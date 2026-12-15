@@ -24,6 +24,7 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId, WindowLevel},
 };
+mod replay;
 mod view;
 type Screen = Surface<Arc<Window>, Arc<Window>>;
 struct App {
@@ -375,6 +376,7 @@ impl ApplicationHandler for App {
 pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<()> {
     let boot = Instant::now();
     let workers = Workers::new(&cfg, data)?;
+    let zone = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
     let el = EventLoop::new()?;
     let ui = Stage {
         world: World::default(),
@@ -392,6 +394,7 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         zoom: 1,
         center: (480, 270),
         focus: None,
+        zone,
         history: vec![],
         at: 0,
         replay: false,
@@ -500,7 +503,8 @@ struct Stage {
     zoom: i32,
     center: (i32, i32),
     focus: Option<(i32, i32)>,
-    history: Vec<(i64, u64, bool)>,
+    zone: jiff::tz::TimeZone,
+    history: Vec<replay::Frame>,
     at: usize,
     replay: bool,
     playing: bool,
@@ -697,8 +701,11 @@ impl Stage {
                 Reply::Frame(k, s) => {
                     if self.pending == Some(k) {
                         self.pending = None;
-                        self.apply(Arc::new(s), !self.replay);
+                        self.apply(Arc::new(s), true);
                         self.replay = true;
+                        if self.playing {
+                            self.schedule()
+                        }
                     }
                 }
                 Reply::Timeline(t) => {
@@ -725,7 +732,6 @@ impl Stage {
             } else {
                 self.seek(self.at + 1)
             }
-            self.next = Instant::now() + Duration::from_millis(1000 / self.speed as u64);
             dirty = true
         }
         if !self.stale
@@ -918,8 +924,18 @@ impl Stage {
                     self.request(Job::Timeline)
                 }
             }
-            ' ' if self.replay && !self.history.is_empty() => self.playing = !self.playing,
-            'v' => self.speed = if self.speed == 4 { 1 } else { self.speed * 2 },
+            ' ' if self.replay && !self.history.is_empty() => {
+                self.playing = !self.playing;
+                if self.playing {
+                    self.schedule()
+                }
+            }
+            'v' => {
+                self.speed = if self.speed == 4 { 1 } else { self.speed * 2 };
+                if self.playing {
+                    self.schedule()
+                }
+            }
             '[' | ']' if self.replay && self.at < self.history.len() => {
                 let n = if k == '[' {
                     (0..self.at).rev().find(|&i| self.history[i].2)
@@ -991,6 +1007,19 @@ impl Stage {
                 self.focus = None
             }
             _ => (),
+        }
+    }
+    fn schedule(&mut self) {
+        if let Some(next) = self.history.get(self.at + 1) {
+            if let Some(wait) = replay::delay(self.sample.time, next.1, self.speed) {
+                self.next = Instant::now() + wait;
+            } else {
+                self.playing = false;
+                self.alert("Time discontinuity. Step right to continue.");
+            }
+        } else {
+            self.playing = false;
+            self.alert("Latest recorded moment")
         }
     }
 }
