@@ -32,6 +32,10 @@ pub struct Actor {
 
 struct Resident {
     actor: Actor,
+    /// The application family this body stands for, when it stands for one. A
+    /// family outlives the process that happened to be its oldest member, so
+    /// the body follows the family rather than the id.
+    family: Option<String>,
     state: char,
     cpu: f32,
     phase: f32,
@@ -302,6 +306,11 @@ impl Resident {
         };
         Self {
             actor,
+            family: rep
+                .app
+                .as_ref()
+                .map(|a| a.key.clone())
+                .filter(|k| !k.is_empty()),
             state,
             cpu,
             phase: (seed % 1000) as f32 / 1000.0,
@@ -327,7 +336,14 @@ impl Resident {
     /// Cosmetic state survives a telemetry update. A process update is not a
     /// reason to teleport a resident or restart its routine.
     fn carry(&mut self, prev: &Self) {
-        if prev.actor.id == self.actor.id && prev.actor.kind == self.actor.kind {
+        let same_body = prev.actor.id == self.actor.id && prev.actor.kind == self.actor.kind;
+        // A family keeps its body when its oldest member exits: the new face is
+        // a different process, but the resident a reader is watching has not
+        // moved, woken up or changed character.
+        let same_family = prev.actor.kind == self.actor.kind
+            && prev.family.is_some()
+            && prev.family == self.family;
+        if same_body || same_family {
             self.mind = prev.mind;
             self.home = prev.home;
             self.personality = prev.personality;
@@ -434,11 +450,23 @@ impl World {
                 ps.swap(0, at);
             }
             let home = habitat(&s.procs[ps[0]]);
-            let old = self.live.iter().find(|r| {
-                r.actor.kind == kind
-                    && r.actor.id == s.procs[ps[0]].id
-                    && (r.actor.y > 430) == (home == MOLE)
-            });
+            let family = app_key(&s.procs[ps[0]]);
+            let old = self
+                .live
+                .iter()
+                .find(|r| {
+                    r.actor.kind == kind
+                        && r.actor.id == s.procs[ps[0]].id
+                        && (r.actor.y > 430) == (home == MOLE)
+                })
+                .or_else(|| {
+                    let key = family?;
+                    self.live.iter().find(|r| {
+                        r.actor.kind == kind
+                            && r.family.as_deref() == Some(key)
+                            && (r.actor.y > 430) == (home == MOLE)
+                    })
+                });
             if let Some(r) = old {
                 occupied.insert((r.actor.x, r.actor.y));
             }
@@ -1251,6 +1279,41 @@ mod tests {
                 assert_eq!((a.x, a.y), (previous.x, previous.y));
             }
         }
+    }
+
+    #[test]
+    fn a_family_keeps_its_body_when_its_oldest_member_exits() {
+        let family = crate::identity::AppId {
+            key: "browser".into(),
+            label: "Browser".into(),
+            evidence: "executable".into(),
+            service: None,
+            verified: true,
+        };
+        let mut s = chain(12);
+        s.procs[3].kind = 0;
+        s.procs[7].kind = 0;
+        s.procs[3].app = Some(family.clone());
+        s.procs[7].app = Some(family);
+        let mut world = World::default();
+        world.update(&s, 0);
+        let before = world
+            .visible(0, true)
+            .into_iter()
+            .find(|a| a.count >= 2)
+            .map(|a| (a.kind, a.x, a.y));
+        let (kind, x, y) = before.expect("the family has a body");
+        // The oldest member exits; a younger one becomes the face of the family.
+        s.procs.remove(3);
+        world.update(&s, 1000);
+        let after = world
+            .visible(1000, true)
+            .into_iter()
+            .find(|a| a.kind == kind && (a.x, a.y) == (x, y));
+        assert!(
+            after.is_some(),
+            "the family keeps the body it was already standing in"
+        );
     }
 
     #[test]

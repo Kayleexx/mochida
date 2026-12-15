@@ -112,7 +112,7 @@ impl Default for Config {
             height: 720,
             default_view: "village".into(),
             indicators: vec!["cpu".into(), "ram".into()],
-            columns: ["pid", "state", "cpu", "rss"].map(String::from).into(),
+            columns: ["cpu", "rss"].map(String::from).into(),
             sort: Default::default(),
             species_filter: 0,
             dense: false,
