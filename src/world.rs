@@ -486,7 +486,6 @@ impl World {
         }
         let elapsed = self.last.as_ref().map_or(0, |last| ms - last.2);
         let mut occupied = HashSet::with_capacity(LIVE);
-        let mut taken: HashSet<u64> = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
         let previous: [usize; 8] = std::array::from_fn(|k| {
             self.live
