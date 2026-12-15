@@ -131,12 +131,17 @@ constant population, sampled every 15 s.
 | history off | 25,028 KiB | 24,796 KiB | 19,277 KiB |
 | history on | 27,088 KiB | 27,280 KiB | 21,079 KiB |
 
-Both are flat, so nothing in the frame path, the sprite cache or the collector
-grows without bound, and the archive costs about 2.5 MiB steadily. The 25 MiB
-budget therefore holds without the archive and sits roughly 1.8 MiB over with
-it at this population; memory scales with the observed population as well
-(20.8–22.0 MiB at 300 processes in the matrix, ~30 MiB once a churn phase pushed
-a long run past 500).
+Neither grows at a constant population over eight minutes, which is all an
+eight-minute control can show: the sprite cache, the frame buffers and the
+collector's own state are on a plateau for the second half of that window, and
+the archive costs 2,484 KiB at eight minutes. It does not rule out growth that
+needs a longer run, a larger database or churn to appear — the 60-minute soak
+above is exactly that case.
+
+Against the 25 MiB (25,600 KiB) budget, the history-on figure is 27,280 KiB at
+eight minutes, so about 1,680 KiB over; without history 24,796 KiB is under it.
+Memory also scales with the observed population (20.8–22.0 MiB at 300 processes
+in the matrix, ~30 MiB once a churn phase pushed a long run past 500).
 
 What is *not* explained yet: the slow drift on a long run with churn and a
 growing archive. Candidate areas are the SQLite connection and the sample
