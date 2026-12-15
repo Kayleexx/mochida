@@ -63,7 +63,7 @@ processes, diagnostic tracing off.
 | --- | ---: |
 | running cost, village open | 3.0% of one core |
 | memory (RSS) | 31.1 MiB steady |
-| window | 1280x720, scales cleanly on a HiDPI desktop |
+| window | 1280x720 |
 | process scan | ~500 processes in 5–12 ms, once every two seconds |
 
 Under the test harness (Xvfb, private config, 150–300 extra children) the
