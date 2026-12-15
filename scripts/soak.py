@@ -109,6 +109,10 @@ def x(*command):
     )
 
 
+def focused_window():
+    return sp.check_output(["xdotool", "getwindowfocus"], timeout=5).decode().strip()
+
+
 def press(win, *keys):
     """Send keys to the app window itself, never to whatever has focus.
 
@@ -117,13 +121,21 @@ def press(win, *keys):
     """
     if not win:
         raise RuntimeError("mochida window not found; refusing to send keys")
-    focused = x("getwindowfocus")
-    if focused != win:
+    if focused_window() != win:
         x("windowfocus", "--sync", win)
-        if x("getwindowfocus") != win:
-            raise RuntimeError("mochida window is not focusable; refusing to send keys")
+        time.sleep(0.1)
+        if focused_window() != win:
+            raise RuntimeError(
+                "mochida window cannot take focus; refusing to send keys to the desktop"
+            )
     for key in keys:
-        x("key", "--window", win, "--delay", "80", key)
+        sp.run(
+            ["xdotool", "key", "--window", win, "--delay", "80", key],
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+            timeout=10,
+            check=True,
+        )
 
 
 def window():
