@@ -201,4 +201,13 @@ as remote results.
 
 ## 15. Commit identifiers
 
-COMMITS_PLACEHOLDER
+Hardening pass (this pull request):
+
+* `14c40e2` departure semantics, bounded resident memory, capability and
+  qualification tooling, packaging and readiness documents
+* `f710587` soak keystroke containment, metadata provenance, capability frame
+  and qualification-report privacy
+* `ccc6661` focused-window guard for the soak harness
+
+The living-village pass is a separate branch and pull request stacked on this
+head.
