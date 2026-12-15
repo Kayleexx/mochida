@@ -44,8 +44,10 @@ libxrandr-dev` instead of the first line. Or install straight from the tree with
 `cargo install --locked --path .`.
 
 macOS and Windows are **not** supported yet: there is no collector for them, and
-this project does not ship platforms it cannot test. See
-[platform support](docs/platform.md).
+this project does not ship platforms it cannot test. The collector, identity
+evidence and capability probes are Linux-only behind `cfg(target_os)`; a port
+needs real process discovery, stable identities, grouping and measured budgets
+before any support claim, and nothing here stands in for that.
 
 ## what it costs
 
@@ -70,18 +72,18 @@ longer runs and the attribution behind those numbers are in
 `o` care popover · `n` name a family · `.` zen · `r` replay · `h` rest ·
 `q` quit. The village pans with the arrows and zooms with `+`/`-`.
 
-## docs
+## performance
 
-[architecture](docs/arch.md) · [telemetry](docs/telemetry.md) ·
-[identity](docs/identity.md) · [the village](docs/village.md) ·
-[performance](docs/performance.md) · [reproducing results](docs/reproduce.md) ·
-[packaging](docs/packaging.md) · [final report](docs/final-report.md)
+Everything measured lives in one place: [docs/performance.md](docs/performance.md)
+— the root causes, the before-and-after present table, the twelve-scenario
+matrix, the soak runs and the resident-memory attribution.
 
 ## contributing
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md). Format, clippy and the test suite must
-pass; `scripts/gui.py`, `scripts/village.py` and `scripts/frames.py` are the
-display harnesses CI runs. First-party code contains no `unsafe`, `unwrap`,
-`expect` or recoverable panics.
+Format, clippy and the test suite must pass; `scripts/gui.py`,
+`scripts/village.py` and `scripts/frames.py` are the display harnesses CI runs,
+and `scripts/matrix.py`, `scripts/soak.py` and `scripts/bloat.py` measure cost.
+First-party code contains no `unsafe`, `unwrap`, `expect` or recoverable panics,
+no fabricated values, and no procfs, storage or network work in a paint callback.
 
 MIT licensed — see [LICENSE](LICENSE).
