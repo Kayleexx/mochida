@@ -250,6 +250,17 @@ fn present(
     )
 }
 
+/// Whether the present verifier is on. It is a diagnostic, so the release path
+/// only pays one relaxed load rather than an environment lookup per frame.
+/// How many partial presents the verifier has compared, so a harness can prove
+/// the check actually ran instead of passing because nothing happened.
+static VERIFIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn verifying() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MOCHIDA_VERIFY_PRESENT").is_some())
+}
+
 /// Compare the buffer about to be presented with a full expansion of the same
 /// canvas, so a partial present can be proven to leave no stale pixel behind.
 /// Diagnostics only: it walks the whole frame, so it is gated behind an
@@ -331,7 +342,11 @@ fn present_damage(frame: Frame<'_>, bands: &[(i32, i32, i32, i32)], whole: bool)
             })
         }
     }
-    if std::env::var_os("MOCHIDA_VERIFY_PRESENT").is_some() {
+    if verifying() {
+        let seen = VERIFIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if seen.is_multiple_of(60) {
+            eprintln!("verified {seen} partial presents");
+        }
         verify_present(&buf, canvas, stride, k);
     }
     if damage.is_empty() {

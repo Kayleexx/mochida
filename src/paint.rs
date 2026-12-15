@@ -433,7 +433,7 @@ mod tests {
         assert_eq!(
             dest,
             [7, 7, 7, 7, 7, 7, 7, 7, 7, 0],
-            "every pixel the buffer holds is written, and not one more"
+            "every row that has a source is written, and nothing past the buffer"
         );
     }
 

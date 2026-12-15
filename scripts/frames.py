@@ -45,6 +45,7 @@ with tempfile.TemporaryDirectory() as home:
                 x("key", "--window", win, key)
                 time.sleep(0.8)
     finally:
+        alive = app.poll() is None
         app.terminate()
         errors = app.communicate(timeout=10)[1] or ""
         for kid in kids:
@@ -52,7 +53,20 @@ with tempfile.TemporaryDirectory() as home:
             kid.wait()
 
 mismatch = [line for line in errors.splitlines() if line.startswith("present mismatch")]
-print(f"{len(mismatch)} stale-pixel reports")
+verified = [line for line in errors.splitlines() if line.startswith("verified ")]
+panicked = "panicked" in errors
+print(f"{len(mismatch)} stale-pixel reports, {len(verified)} verification checkpoints")
 for line in mismatch[:5]:
     print(" ", line)
-sys.exit(1 if mismatch else 0)
+problems = []
+if not alive:
+    problems.append("the application exited during the run")
+if panicked:
+    problems.append("the application panicked")
+if mismatch:
+    problems.append("the presented buffer did not match the canvas")
+if not verified:
+    problems.append("no partial present was compared, so nothing was verified")
+for problem in problems:
+    print("FAIL:", problem)
+sys.exit(1 if problems else 0)
