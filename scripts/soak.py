@@ -23,6 +23,7 @@ import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import sqlite3
 import subprocess as sp
 import sys
@@ -41,6 +42,11 @@ parser.add_argument("--out", default=None)
 parser.add_argument("--churn-every", type=float, default=20.0)
 parser.add_argument("--replay-every", type=float, default=45.0)
 parser.add_argument("--pocket-every", type=float, default=120.0)
+parser.add_argument(
+    "--seed-archive",
+    default=None,
+    help="history.sqlite3 copied in before launch, to soak a grown archive",
+)
 args = parser.parse_args()
 
 minutes = args.minutes if args.minutes is not None else LADDERS[args.profile]
@@ -200,6 +206,9 @@ def run():
     work = Path(tempfile.mkdtemp(prefix="mochida-soak-home-", dir=out))
     data = work / "data"
     data.mkdir()
+    if args.seed_archive:
+        (data / "mochida").mkdir()
+        shutil.copyfile(args.seed_archive, data / "mochida/history.sqlite3")
     env = dict(os.environ, XDG_CONFIG_HOME=str(work / "conf"), XDG_DATA_HOME=str(data))
     env.setdefault("MOCHIDA_TIMING", "1")
     argv = [args.bin, "--headless"] if args.headless else [args.bin]

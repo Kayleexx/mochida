@@ -58,12 +58,22 @@ state across samples.
 | Treat | care panel → Drop a treat at the cursor | at most 8, expiring after 45 s, 2 nearby residents nibble |
 | Ball | care panel → Ball | one ball, moved rather than duplicated, expires after 90 s |
 | Village bell | care panel → Ring the bell | one gathering of at most 6 nearby residents |
+| Nickname a family | `N` with a resident selected, then type and `Enter` | 64 names, 16 characters each |
+| Zen mode | `.` in the village | drops every panel; `Esc`, `.` or the corner line restores |
 
 Inspection stays the default. The pet tool is explicit, the notice bar says so,
 a small marker follows the pointer, and `Esc` returns to inspection. Petting
 cannot select, inspect or affect a process; a resident that disappeared between
 paint and click gets a notice instead of an action, and in replay every
 cosmetic action is refused rather than invented.
+
+A nickname hangs on the application family key, not on a PID, so it survives
+restarts and PID reuse and never transfers to a different program; processes
+with no reliable family fall back to their own name. Nicknames are cosmetic
+labels only: the identity, the sample and every number stay untouched, and an
+empty name restores the family's own. Zen mode hides the header, navigation and
+inspector and keeps one small clickable line reading `Zen  .  or  Esc  restores`,
+so the way back is always visible and never a hidden gesture.
 
 Hearts, treats, the ball and the gathering are all bounded and expire. There is
 no hunger, no currency, no streak and no penalty: ignoring the whole feature

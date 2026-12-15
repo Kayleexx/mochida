@@ -683,6 +683,9 @@ impl App {
         }
         let shown = start.elapsed().as_micros() as u64 - drawn;
         self.dirty = false;
+        if let Some(line) = self.ui.mem_line.take() {
+            eprintln!("{line}");
+        }
         if self.frames == 0
             && self.stamp == self.ui.boot
             && std::env::var_os("MOCHIDA_TIMING").is_some()
@@ -785,7 +788,19 @@ impl App {
             Key::Named(NamedKey::F1) => self.ui.key('?'),
             Key::Named(NamedKey::PageUp) => self.navigate(0, -5),
             Key::Named(NamedKey::PageDown) => self.navigate(0, 5),
+            Key::Named(NamedKey::Escape) if self.ui.naming.is_some() => {
+                self.ui.naming = None;
+                self.ui.name_buffer.clear();
+                self.ui.alert("Name cancelled.");
+            }
             Key::Named(NamedKey::Escape) => self.ui.escape(),
+            Key::Named(NamedKey::Enter) if self.ui.naming.is_some() => {
+                self.ui.commit_name();
+            }
+            Key::Named(NamedKey::Backspace) if self.ui.naming.is_some() => {
+                self.ui.name_buffer.pop();
+                self.ui.name_prompt()
+            }
             Key::Named(NamedKey::Enter) => {
                 self.ui.typing = false;
                 self.ui.activate()
@@ -800,7 +815,10 @@ impl App {
             Key::Named(NamedKey::ArrowLeft) => self.navigate(-1, 0),
             Key::Named(NamedKey::ArrowRight) => self.navigate(1, 0),
             Key::Named(NamedKey::Space) => {
-                if self.ui.typing {
+                if self.ui.naming.is_some() {
+                    Stage::push_name_into(&mut self.ui.name_buffer, ' ');
+                    self.ui.name_prompt()
+                } else if self.ui.typing {
                     self.ui.invalidate();
                     if self.ui.query.len() < 48 {
                         self.ui.query.push(' ')
@@ -808,6 +826,12 @@ impl App {
                 } else {
                     self.ui.key(' ')
                 }
+            }
+            Key::Character(c) if self.ui.naming.is_some() => {
+                for ch in c.chars() {
+                    Stage::push_name_into(&mut self.ui.name_buffer, ch);
+                }
+                self.ui.name_prompt();
             }
             Key::Character(c) if self.ui.typing => {
                 self.ui.invalidate();
@@ -1040,7 +1064,7 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state.is_pressed()
                     && !event.repeat
-                    && (self.ui.resting || !self.ui.typing)
+                    && (self.ui.resting || (!self.ui.typing && self.ui.naming.is_none()))
                     && event.logical_key == Key::Character("h".into()) =>
             {
                 self.toggle_rest();
@@ -1050,6 +1074,7 @@ impl ApplicationHandler for App {
                 if event.repeat
                     && (matches!(&event.logical_key, Key::Named(NamedKey::Enter))
                         || (!self.ui.typing
+                            && self.ui.naming.is_none()
                             && matches!(&event.logical_key, Key::Character(_)))) =>
             {
                 return;
@@ -1334,6 +1359,11 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         silent: silent || !cfg!(feature = "audio"),
         caps: Vec::new(),
         village: Village::default(),
+        naming: None,
+        name_buffer: String::new(),
+        zen: false,
+        mem_at: None,
+        mem_line: None,
         view: (0, 0, 1, 0, 0),
     };
     match start.as_str() {
@@ -1659,6 +1689,11 @@ struct Stage {
     silent: bool,
     caps: Vec<crate::capability::Capability>,
     village: Village,
+    naming: Option<Id>,
+    name_buffer: String,
+    zen: bool,
+    mem_at: Option<Instant>,
+    mem_line: Option<String>,
     view: (i32, i32, i32, i32, i32),
 }
 impl Stage {
@@ -1722,6 +1757,42 @@ impl Stage {
         self.lookup_sample = Some(self.sample.clone());
     }
 
+    fn name_prompt(&mut self) {
+        let text = self.name_buffer.clone();
+        self.alert(format!("Name: {text}"));
+        self.invalidate()
+    }
+    /// Save the nickname being typed against the family it belongs to, or drop
+    /// a now empty one so the family returns to its own name.
+    fn commit_name(&mut self) {
+        let Some(id) = self.naming.take() else { return };
+        let name = self.name_buffer.trim().to_string();
+        self.name_buffer.clear();
+        let Some(p) = self.sample.procs.iter().find(|p| p.id == id).cloned() else {
+            self.alert("That process went away.");
+            return;
+        };
+        let key = Self::family_of(&p);
+        if name.is_empty() {
+            self.cfg.nicknames.remove(&key);
+            self.alert(format!("{} goes by its own name again.", p.display_name()));
+        } else {
+            if self.cfg.nicknames.len() >= 64 && !self.cfg.nicknames.contains_key(&key) {
+                self.alert("Sixty-four names is the most this village keeps.");
+                return;
+            }
+            let mut next = self.cfg.clone();
+            next.nicknames.insert(key, name.clone());
+            if next.validate().is_err() {
+                self.alert("That name cannot be saved.");
+                return;
+            }
+            self.cfg = next;
+            self.alert(format!("{} is now {name}.", p.display_name()));
+        }
+        self.config_confirm = false;
+        self.request(Job::Save(Box::new(self.cfg.clone())))
+    }
     fn alert(&mut self, text: impl Into<String>) {
         self.notice = text.into();
         self.until = Instant::now() + Duration::from_secs(4)
@@ -1748,6 +1819,32 @@ impl Stage {
             self.request(Job::Frame(key))
         }
     }
+    /// Append one character to a nickname, counted in bytes so the buffer can never
+    /// exceed what `Config::validate` accepts. Control characters are dropped.
+    pub(super) fn push_name_into(buffer: &mut String, ch: char) {
+        const LIMIT: usize = 16;
+        if !ch.is_control() && buffer.len() + ch.len_utf8() <= LIMIT {
+            buffer.push(ch)
+        }
+    }
+
+    /// The key a nickname hangs on: the application family when the process
+    /// carries one, otherwise its own name, so a nickname survives restarts and
+    /// PID reuse but never follows a different program.
+    fn family_of(p: &Proc) -> String {
+        p.app
+            .as_ref()
+            .map(|a| a.key.clone())
+            .filter(|key| !key.is_empty())
+            .unwrap_or_else(|| format!("name:{}", p.name))
+    }
+    fn nick(&self, p: &Proc) -> Option<String> {
+        self.cfg.nicknames.get(&Self::family_of(p)).cloned()
+    }
+    fn label_of(&self, p: &Proc) -> String {
+        self.nick(p).unwrap_or_else(|| p.display_name().to_string())
+    }
+
     /// Say something in the mascot's voice, choosing a resident the person can
     /// actually see so the line refers to the village in front of them.
     fn note(&mut self, note: Note) {
@@ -1757,15 +1854,14 @@ impl Stage {
             .iter()
             .find(|a| a.kind != 8)
             .and_then(|a| self.sample.procs.iter().find(|p| p.id == a.id))
-            .map_or_else(
-                || "a resident".to_string(),
-                |p| p.display_name().to_string(),
-            );
+            .map_or_else(|| "a resident".to_string(), |p| self.label_of(p));
         let key = self.sample.time ^ self.village.next;
         self.alert(mascot_line(key, &name, note));
     }
 
     fn open(&mut self, t: Tab) {
+        // A destination needs its chrome, so opening one leaves zen first.
+        self.zen = false;
         let was = self.tab;
         self.invalidate();
         self.browser = Default::default();
@@ -1838,7 +1934,39 @@ impl Stage {
     fn ms(&self) -> u64 {
         self.boot.elapsed().as_millis() as u64
     }
+    /// With `MOCHIDA_MEM` set, hand the diagnostics line to the next present so
+    /// nothing reads procfs inside the paint callback. The counters themselves
+    /// are the app's own bounded collections, printed beside its resident size.
+    fn mem_probe(&mut self) {
+        if std::env::var_os("MOCHIDA_MEM").is_none() {
+            return;
+        }
+        if self
+            .mem_at
+            .is_some_and(|at| at.elapsed() < Duration::from_secs(30))
+        {
+            return;
+        }
+        self.mem_at = Some(Instant::now());
+        let rss = std::fs::read_to_string("/proc/self/statm")
+            .ok()
+            .and_then(|t| t.split_whitespace().nth(1)?.parse::<u64>().ok())
+            .map_or(0, |pages| pages * 4);
+        self.mem_line = Some(format!(
+            "mem t={} rss={rss} trail={} sprites={} history={} dex={} journal={} live={} pets={} motes={}",
+            self.boot.elapsed().as_secs(),
+            self.trail.len(),
+            self.sprites.len(),
+            self.history.len(),
+            self.dex.len(),
+            self.journal.len(),
+            self.world.residents(),
+            self.village.pets.len(),
+            self.village.motes.len(),
+        ))
+    }
     fn apply(&mut self, s: Arc<Sample>, reset: bool) {
+        self.mem_probe();
         if self.historical() {
             // History is a recording, so live props and hearts stop here.
             self.village.treats.clear();
@@ -1983,6 +2111,9 @@ impl Stage {
                         self.pinned = None;
                         self.trail.clear()
                     }
+                    // The trail is what the CPU graphs, the resource history and
+                    // the "last seen" walk read, so it keeps a full window; the
+                    // cap bounds resident bytes rather than the sample count.
                     while self.trail.len() >= (24000 / s.procs.len().max(1)).clamp(2, 24) {
                         self.trail.pop_front();
                     }
@@ -2301,7 +2432,7 @@ impl Stage {
             .procs
             .iter()
             .find(|p| p.id == id)
-            .map_or("friend".to_string(), |p| p.display_name().to_string());
+            .map_or("friend".to_string(), |p| self.label_of(p));
         self.alert(mascot_line(key, &name, Note::Friend));
     }
 
@@ -2443,6 +2574,11 @@ impl Stage {
 
     fn escape(&mut self) {
         self.invalidate();
+        if self.zen {
+            self.zen = false;
+            self.alert("Interface restored.");
+            return;
+        }
         if self.village.popover {
             self.village.popover = false;
             return;
@@ -2569,8 +2705,14 @@ impl Stage {
         match k {
             ' ' if self.tab == Tab::Tree && !self.historical() => self.freeze(),
             'o' if self.tab == Tab::Tree => self.context(false),
+            'n' if self.selected.is_some() && self.naming.is_none() => {
+                self.naming = self.selected;
+                self.name_buffer.clear();
+                self.alert("Name this family. Enter saves, Esc cancels.")
+            }
             'o' if self.tab == Tab::Field => {
                 self.village.popover = !self.village.popover;
+                self.zen = false;
                 self.invalidate()
             }
             '1'..='4' if self.tab == Tab::Field && self.village.popover => {
@@ -2589,6 +2731,18 @@ impl Stage {
             'k' if !self.historical() => {
                 self.pinned = self.selected.or(self.pinned);
                 self.detached = !self.detached
+            }
+            '.' => {
+                self.zen = !self.zen;
+                if self.zen {
+                    self.village.popover = false;
+                    self.selected = None;
+                }
+                self.alert(if self.zen {
+                    "Zen mode. . or Esc brings the interface back."
+                } else {
+                    "Interface restored."
+                })
             }
             'z' => self.open(Tab::Diagnosis),
             'e' => self.open(Tab::Overview),

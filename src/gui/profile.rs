@@ -85,10 +85,13 @@ impl Stage {
         b.stamp(x + 5, y + 1, 43, &tile);
         let species = SPECIES.get(p.kind as usize).copied().unwrap_or("Resident");
         b.bold(x + 52, y + 9, species, MOSS);
-        let label = p
-            .app
-            .as_ref()
-            .map_or_else(|| p.name.clone(), |a| format!("{} / {}", a.label, p.name));
+        let label = match self.nick(p) {
+            Some(nick) => format!("{nick} / {}", p.name),
+            None => p
+                .app
+                .as_ref()
+                .map_or_else(|| p.name.clone(), |a| format!("{} / {}", a.label, p.name)),
+        };
         b.label(x + 52, y + 25, &label, INK, 1, 175);
         let left = x + 11;
         if self.advanced {

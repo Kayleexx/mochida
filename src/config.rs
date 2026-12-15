@@ -75,6 +75,9 @@ pub struct Config {
     pub low_power: bool,
     pub reduced_motion: bool,
     pub pace: Pace,
+    /// Nicknames by application family key, so a name survives the processes
+    /// that carry it. Bounded in `validate`.
+    pub nicknames: std::collections::BTreeMap<String, String>,
     pub weather: bool,
     pub night: bool,
     pub fps: u32,
@@ -123,6 +126,7 @@ impl Default for Config {
             low_power: false,
             reduced_motion: false,
             pace: Pace::default(),
+            nicknames: std::collections::BTreeMap::new(),
             weather: true,
             night: false,
             fps: 30,
@@ -187,6 +191,13 @@ impl Config {
             0,
             4,
         )?;
+        if c.nicknames.len() > 64
+            || c.nicknames
+                .iter()
+                .any(|(key, name)| key.is_empty() || key.len() > 64 || name.len() > 16)
+        {
+            return Err("too many nicknames or one is too long".into());
+        }
         if !c.watch.validate() {
             return Err("invalid watch rules or watchlist capacity exceeded".into());
         }

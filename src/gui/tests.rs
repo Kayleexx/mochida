@@ -740,3 +740,127 @@ fn the_popover_is_keyboard_reachable_and_leaves_with_its_tab() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn nicknames_follow_the_application_family_and_survive_a_restart() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let family = crate::identity::AppId {
+        key: "browser".into(),
+        label: "Browser".into(),
+        evidence: "executable".into(),
+        service: None,
+        verified: true,
+    };
+    let mut other = family.clone();
+    other.key = "editor".into();
+    let mut procs = ui.sample.procs.clone();
+    procs[2].app = Some(family.clone());
+    procs[3].app = Some(other);
+    ui.sample = Arc::new(Sample {
+        procs,
+        ..(*ui.sample).clone()
+    });
+    let pid = ui.sample.procs[2].id;
+    ui.select(pid);
+    ui.naming = Some(pid);
+    ui.name_buffer = "Sable".into();
+    ui.commit_name();
+    assert_eq!(
+        ui.cfg.nicknames.get("browser").map(String::as_str),
+        Some("Sable")
+    );
+    assert_eq!(ui.label_of(&ui.sample.procs[2]), "Sable");
+    assert_eq!(
+        ui.label_of(&ui.sample.procs[3]),
+        ui.sample.procs[3].display_name(),
+        "a name never follows a different family"
+    );
+    let stored = ui.cfg.clone();
+    assert_eq!(
+        stored.nicknames.get("browser").map(String::as_str),
+        Some("Sable")
+    );
+    ui.naming = Some(pid);
+    ui.name_buffer = String::new();
+    ui.commit_name();
+    assert!(
+        ui.cfg.nicknames.is_empty(),
+        "an empty name restores the family name"
+    );
+    Ok(())
+}
+
+#[test]
+fn zen_mode_hides_the_chrome_and_offers_a_way_back() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut b = Canvas::new(640, 360);
+    ui.draw(&mut b);
+    let full = ui.hits.len();
+    ui.key('.');
+    assert!(ui.zen);
+    let mut z = Canvas::new(640, 360);
+    ui.draw(&mut z);
+    assert!(
+        ui.hits.len() < full,
+        "zen drops the header and navigation hits"
+    );
+    let restore = ui
+        .hits
+        .iter()
+        .find(|h| matches!(h.action, Action::Key('.')))
+        .ok_or("zen must offer a clickable restore")?;
+    assert_eq!((restore.i, restore.j), (6, 360 - 17));
+    ui.escape();
+    assert!(!ui.zen, "Esc restores the interface");
+    Ok(())
+}
+
+#[test]
+fn a_nickname_never_outgrows_the_config_limit() {
+    let mut buffer = String::new();
+    Stage::push_name_into(&mut buffer, 'é');
+    assert_eq!(buffer.len(), 2);
+    for _ in 0..15 {
+        Stage::push_name_into(&mut buffer, 'a');
+    }
+    assert_eq!(buffer.len(), 16, "the cap counts bytes, not characters");
+    Stage::push_name_into(&mut buffer, 'b');
+    assert_eq!(buffer.len(), 16);
+    Stage::push_name_into(&mut buffer, '\u{7}');
+    assert!(!buffer.contains('\u{7}'));
+    let mut cfg = Config::default();
+    cfg.nicknames.insert("browser".into(), buffer);
+    assert!(cfg.validate().is_ok(), "a full buffer is always savable");
+}
+
+#[test]
+fn opening_a_destination_leaves_zen() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.key('.');
+    assert!(ui.zen);
+    ui.open(Tab::Dex);
+    assert!(!ui.zen, "a destination needs the chrome that names it");
+    ui.key('.');
+    ui.village.popover = false;
+    ui.open(Tab::Field);
+    ui.key('o');
+    assert!(ui.village.popover);
+    assert!(!ui.zen, "a panel that takes keys must be visible");
+    Ok(())
+}
+
+#[test]
+fn a_nickname_takes_spaces() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.selected = Some(ui.sample.procs[2].id);
+    ui.naming = ui.selected;
+    Stage::push_name_into(&mut ui.name_buffer, 'a');
+    Stage::push_name_into(&mut ui.name_buffer, ' ');
+    Stage::push_name_into(&mut ui.name_buffer, 'b');
+    assert_eq!(ui.name_buffer, "a b");
+    Ok(())
+}

@@ -434,7 +434,24 @@ impl World {
         let mut positions = vec![(Id::default(), 0); s.procs.len()];
         let mut live = Vec::with_capacity(batches.len());
         let mut representatives = Vec::with_capacity(batches.len());
-        for (kind, home, ps, old) in batches {
+        let previous: Vec<(u8, Id, i32, i32)> = self
+            .live
+            .iter()
+            .map(|r| (r.actor.kind, r.actor.id, r.actor.x, r.actor.y))
+            .collect();
+        for (kind, home, mut ps, old) in batches {
+            // A group keeps the member that already had a body when that member
+            // is still there, so growing or shrinking a crowd never swaps the
+            // creature standing in the village for a different one.
+            if old.is_none()
+                && let Some(at) = ps.iter().position(|&i| {
+                    previous
+                        .iter()
+                        .any(|&(k, id, _, _)| k == kind && id == s.procs[i].id)
+                })
+            {
+                ps.swap(0, at);
+            }
             let rep = &s.procs[ps[0]];
             let id = rep.id;
             let (x, y) = old
@@ -655,6 +672,9 @@ impl World {
         Some(resident.mind.position(ms, resident.home))
     }
 
+    pub fn residents(&self) -> usize {
+        self.live.len()
+    }
     pub fn position(&self, id: Id) -> Option<(i32, i32)> {
         let a = &self.live[index(&self.positions, id)?].actor;
         Some((a.x, a.y))
