@@ -23,17 +23,15 @@ row says otherwise. Long-form evidence lives in [performance](performance.md),
 ## Final commits
 
 * `main`: merge of #3 at `2d359b9` (hardening pass, head `d4ef461`).
-* `feature/living-village`: this pass, to be merged to main as the second PR.
-  This line is updated with the merge commit once that merge exists.
+* `feature/living-village`: this pass, merged to `main` as `bc84de2`.
 * Preceding work: `d21db10` (repairs), `14c40e2` (hardening), `ccc6661` (soak
   guard), `e6a2914`..`6bfd9fc` (living village), `b1fb14f`.. (this pass).
 
 ## Merged pull requests
 
 1. **#3** hardening and capability tooling — merged.
-2. **#4** living village, frame pacing, polish and the Arch guide — open at the
-   time of writing, merged immediately after this report once its CI run
-   finishes.
+2. **#4** living village, frame pacing, polish and the Arch guide — merged as
+   `bc84de2` after `verify` and `audit` passed on its final head `905898f`.
 
 ## Platform support matrix
 
