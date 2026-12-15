@@ -42,7 +42,7 @@ animation and audio, not to stop sampling.
 
 Use an isolated Xvfb, never a personal display. The checks send keyboard
 and mouse events with `xdotool`. They use temporary XDG directories and
-disable history. `--shot /tmp/pocket.png` optionally captures the X11
+keep local history in that sandbox. `--shot /tmp/pocket.png` optionally captures the X11
 mascot card with `scrot`.
 
 ```sh

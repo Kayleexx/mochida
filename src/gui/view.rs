@@ -665,8 +665,9 @@ impl Stage {
             } else {
                 &self.notice
             };
-            b.panel(8, 30, b.w - 16, 18, PINK);
-            b.label(14, 35, msg, INK, 1, b.w - 28)
+            self.hits.retain(|h| h.j >= 30 || h.i >= b.w - 146);
+            b.panel(6, 3, b.w - 158, 25, PINK);
+            b.wrap(12, 6, msg, INK, b.w - 170, 2);
         }
     }
 }
