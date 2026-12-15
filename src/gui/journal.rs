@@ -190,7 +190,10 @@ impl Stage {
                 "Moving around",
                 &[
                     ("1 2 3 4", "Village, residents, Petdex, journal"),
-                    ("Drag   +/-   0", "Pan the village, zoom, back to the middle"),
+                    (
+                        "Drag   +/-   0",
+                        "Pan the village, zoom, back to the middle",
+                    ),
                     ("/  Esc", "Search, then leave search"),
                 ],
             ),
@@ -198,7 +201,10 @@ impl Stage {
                 "Reading a resident",
                 &[
                     ("Click", "Inspect what the pointer is over"),
-                    ("I  G  D  J", "Details, family tree, tree for one, first child"),
+                    (
+                        "I  G  D  J",
+                        "Details, family tree, tree for one, first child",
+                    ),
                     ("T  F  X  B", "Sort, filter, fold, switch list mode"),
                 ],
             ),
@@ -206,7 +212,10 @@ impl Stage {
                 "Caring for the village",
                 &[
                     ("O", "Pet, treat, ball, bell: the care menu"),
-                    ("Click", "Pet the resident under the pointer while the pet tool is on"),
+                    (
+                        "Click",
+                        "Pet the resident under the pointer while the pet tool is on",
+                    ),
                     ("E  Z  !", "Resources, system health, while you were away"),
                 ],
             ),
@@ -215,7 +224,10 @@ impl Stage {
                 &[
                     ("V  Y", "Watch this process / its whole family"),
                     ("9  U  8", "Watches, diary, preferences"),
-                    ("R  Space  V  [ ]", "Replay, play or pause, speed, previous or next event"),
+                    (
+                        "R  Space  V  [ ]",
+                        "Replay, play or pause, speed, previous or next event",
+                    ),
                 ],
             ),
             (
