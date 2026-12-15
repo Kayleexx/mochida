@@ -143,9 +143,9 @@ are therefore not the explanation.
 
 The `MOCHIDA_MEM=1` counters show the whole story. Every collection the app
 keeps is bounded and stops growing within the first two minutes: the sample
-trail at 8 entries, the sprite cache under 96, the dex list at 70, the live
-village at 36 residents, motifs and treats at zero. Resident size follows the
-same curve and then holds:
+trail at its full 24 entries, the sprite cache under 96, the dex list at 65, the
+live village at 36 residents, motifs and treats at zero. Resident size follows
+the same curve and then holds:
 
 | t (s) | 0 | 30 | 60 | 90 | 152 | 213 | 275 | 335 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
