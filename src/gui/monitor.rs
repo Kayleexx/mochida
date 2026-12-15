@@ -249,7 +249,14 @@ impl Stage {
         let r = &c.watch;
         vec![
             format!("Start in  /  {}", c.default_view),
-            format!("Columns  /  {}", c.columns.join("  ")),
+            format!(
+                "Columns  /  {}",
+                c.columns
+                    .iter()
+                    .map(|c| column_label(c))
+                    .collect::<Vec<_>>()
+                    .join("  ")
+            ),
             format!("Village indicators  /  {}", c.indicators.join("  ")),
             format!("Highlight 90% core or 1 GiB memory  /  {}", c.hotspots),
             format!("Automatic eco on battery  /  {}", c.auto_power),

@@ -21,6 +21,10 @@ pub(super) fn age(t: u64) -> String {
         _ => format!("{}d {}h", t / 86400, t / 3600 % 24),
     }
 }
+/// One of a thing, or several, without ever writing "1 things".
+pub(super) fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
 pub(super) fn memory(n: u64) -> String {
     let (unit, size) = if n >= 1 << 30 {
         ("GiB", 1 << 30)
@@ -144,7 +148,7 @@ impl Stage {
                     .into(),
                 ]);
             } else {
-                lines.push(format!("{} descendants", self.branch.len()));
+                lines.push(plural(self.branch.len(), "descendant", "descendants"));
                 lines.push(format!("Start tick: {}", p.id.start));
                 if let Some(a) = &p.app {
                     lines.push(format!(
@@ -198,7 +202,11 @@ impl Stage {
             b.text(
                 left,
                 y + 101,
-                &format!("Age {}       {} threads", age(p.age), p.threads),
+                &format!(
+                    "Age {}       {}",
+                    age(p.age),
+                    plural(p.threads as usize, "thread", "threads")
+                ),
                 INK,
             );
             if self.replay {

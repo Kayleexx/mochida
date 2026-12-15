@@ -1228,6 +1228,20 @@ fn ambient_frames(ceiling: u32, frame_us: u64, adaptive: bool, cap: u32, share: 
 }
 const RATE_FLOOR: u32 = 4;
 
+/// One adaptive step of the ambient frame cap. Drawing is throttled for its own
+/// cost, not for the sampler's: on a busy machine the per-process walk is the
+/// expensive part, and letting it halve the animation makes the village stutter
+/// for work that was never the frame's.
+fn rate_step(cap: u32, draw_percent: f32, own_cpu: f32) -> u32 {
+    if draw_percent > 1.2 {
+        cap.saturating_sub(1).max(RATE_FLOOR)
+    } else if draw_percent < 1.0 || own_cpu < 1.95 {
+        cap.saturating_add(1).min(30)
+    } else {
+        cap
+    }
+}
+
 impl App {
     fn ambient_rate(&self) -> Option<u32> {
         let u = &self.ui;
@@ -1333,6 +1347,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         trail: VecDeque::new(),
         companion,
         resting: false,
+        return_tab: None,
         pinned: None,
         boot,
         visible: 0,
@@ -1607,6 +1622,8 @@ struct Stage {
     world: World,
     sample: Arc<Sample>,
     selected: Option<Id>,
+    /// Where Escape goes after inspecting a resident picked from a list.
+    return_tab: Option<Tab>,
     advanced: bool,
     story: Option<Story>,
     feed: Feed,
@@ -1715,13 +1732,8 @@ impl Stage {
                 let hz = rustix::param::clock_ticks_per_second() as f32;
                 let load = 100. * (ticks.saturating_sub(last)) as f32 / hz / elapsed;
                 self.own_cpu = self.own_cpu * 0.6 + load * 0.4;
-                self.rate_cap = if self.own_cpu >= 1.95 {
-                    self.rate_cap.saturating_sub(1).max(RATE_FLOOR)
-                } else if self.own_cpu <= 1.8 {
-                    self.rate_cap.saturating_add(1).min(30)
-                } else {
-                    self.rate_cap
-                };
+                let draw = self.draw_us as f32 * self.fps / 10_000.;
+                self.rate_cap = rate_step(self.rate_cap, draw, self.own_cpu);
                 self.own = Some((ticks, now));
             }
         } else if let Some(ticks) = ticks {
@@ -1881,6 +1893,7 @@ impl Stage {
         self.advanced = false;
         self.story = None;
         self.selected = None;
+        self.return_tab = None;
         if t != Tab::Field {
             self.village.popover = false
         }
@@ -2334,6 +2347,7 @@ impl Stage {
         }
         self.branch = world::descendants(&self.sample, id);
         self.playing = false;
+        self.return_tab = (self.tab == Tab::Tree).then_some(Tab::Tree);
         self.selected = Some(id);
         self.typing = false;
         self.tab = Tab::Field;
@@ -2595,7 +2609,10 @@ impl Stage {
             self.story = None
         } else if self.typing {
             self.typing = false
-        } else if self.selected.take().is_some() || self.tab != Tab::Field {
+        } else if self.selected.take().is_some() {
+            let back = self.return_tab.take().unwrap_or(Tab::Field);
+            self.open(back)
+        } else if self.tab != Tab::Field {
             self.open(Tab::Field)
         } else if self.village.tool != Tool::Inspect {
             self.village.tool = Tool::Inspect;

@@ -107,7 +107,7 @@ impl Resource {
                 percent(h.cpu_psi)
             ),
             Self::Ram => format!(
-                "Total {} minus available {}. RSS includes shared pages. Memory pressure: {}.",
+                "Total {} minus available {}. Memory can include shared pages. Memory pressure: {}.",
                 size(h.total),
                 size(h.available),
                 percent(h.mem_psi)
@@ -193,7 +193,7 @@ impl Resource {
         v.into_iter().take(n).map(move |(p, x)| {
             let metric = match self {
                 Self::Cpu => format!("{x:.1}% of one core"),
-                Self::Ram => format!("{} RSS", bytes(p.rss)),
+                Self::Ram => format!("{} of memory", bytes(p.rss)),
                 Self::Disk => rate(p.io),
                 _ => format!("{:.2} ms DRM / poll", x / 1e6),
             };
@@ -245,7 +245,7 @@ pub(crate) fn assess(s: &Sample) -> Assessment {
     } else if low_ram {
         "Under 10% RAM available. Check paging and memory waits."
     } else if memory.is_some() {
-        "Check paging and large residents. RSS can include shared pages."
+        "Check paging and large residents. Memory can include shared pages."
     } else if io.is_some() {
         "Compare disk traffic with task I/O. The counters differ."
     } else if !pressure.is_empty() {
@@ -260,7 +260,7 @@ pub(crate) fn assess(s: &Sample) -> Assessment {
     }
 }
 
-pub(crate) const PSI: &str = "PSI: time with a task waiting (10s average), not usage.";
+pub(crate) const PSI: &str = "Waiting time: how long tasks waited on disk or CPU in the last 10s, not how busy the machine was (PSI).";
 
 pub(crate) fn readings(s: &Sample) -> [(&'static str, String); 5] {
     let h = &s.system;
@@ -333,7 +333,7 @@ pub fn explain(s: &Sample, recent: &[&Sample]) -> Vec<Finding> {
         result.push(note(format!("{label}: {text}")));
     }
     result.push(note(
-        "Top visible tasks by resource, not proven causes. RSS may include shared pages.".into(),
+        "Top visible tasks by resource, not proven causes. Memory may include shared pages.".into(),
     ));
     let start = result.len();
     for r in [Resource::Cpu, Resource::Ram, Resource::Disk, Resource::Gpu] {
@@ -362,7 +362,7 @@ pub fn explain(s: &Sample, recent: &[&Sample]) -> Vec<Finding> {
         {
             result.push(Finding {
                 text: format!(
-                    "Growth +{} RSS in 8 samples  #{}  {}",
+                    "Growth +{} memory in 8 samples  #{}  {}",
                     bytes(delta),
                     p.id.pid,
                     p.display_name()
@@ -443,7 +443,7 @@ mod tests {
         let tasks: Vec<_> = report.iter().filter(|f| f.id == Some(id)).collect();
         assert!(tasks[0].text.contains("230.0% of one core"));
         assert!(tasks[1].text.contains("1.50 ms DRM / poll"));
-        assert!(tasks[2].text.contains("+1.0 KiB RSS"));
+        assert!(tasks[2].text.contains("+1.0 KiB memory"));
         assert!(
             report
                 .iter()

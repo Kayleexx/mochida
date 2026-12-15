@@ -929,3 +929,43 @@ fn a_tooltip_leads_with_the_name_and_explains_a_crowd() {
         "a tooltip stays inside the landscape"
     );
 }
+
+#[test]
+fn a_resident_opened_from_the_list_returns_to_the_list() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Tree);
+    let id = ui.sample.procs[3].id;
+    ui.select(id);
+    assert_eq!(ui.tab, Tab::Field, "the card is drawn over the village");
+    ui.escape();
+    assert_eq!(ui.tab, Tab::Tree, "escape goes back to where you came from");
+    assert_eq!(ui.selected, None);
+    ui.select(id);
+    ui.escape();
+    assert_eq!(ui.tab, Tab::Tree, "and again on the next visit");
+    Ok(())
+}
+
+#[test]
+fn counts_read_as_sentences() {
+    assert_eq!(profile::plural(1, "thread", "threads"), "1 thread");
+    assert_eq!(profile::plural(7, "thread", "threads"), "7 threads");
+    assert_eq!(profile::plural(0, "row", "rows"), "0 rows");
+}
+
+#[test]
+fn the_ambient_cap_follows_the_cost_of_drawing_not_of_sampling() {
+    assert_eq!(
+        rate_step(4, 0.4, 8.0),
+        5,
+        "a busy sampler is no reason to hold frames back when drawing is cheap"
+    );
+    assert_eq!(rate_step(30, 0.4, 9.0), 30);
+    assert_eq!(
+        rate_step(12, 2.5, 0.4),
+        11,
+        "expensive frames are throttled"
+    );
+    assert_eq!(rate_step(4, 2.5, 0.4), 4, "never below the visible floor");
+}

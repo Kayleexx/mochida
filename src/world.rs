@@ -110,7 +110,60 @@ impl<'a> Crowd<'a> {
     }
 }
 
-fn groups(sample: &Sample) -> Vec<(u8, Vec<usize>)> {
+/// Slots per species: a cold start uses the demand split directly, and a warm
+/// village keeps what it already shows unless its own demand fell, so a crowd
+/// does not blink out when another species briefly needs one more spot.
+fn slots(demand: [usize; 8], previous: &[usize; 8]) -> [usize; 8] {
+    let mut target = demand.map(|n| usize::from(n != 0));
+    for _ in target.iter().sum::<usize>()..LIVE {
+        let Some(i) = (0..8)
+            .filter(|&i| target[i] < demand[i] && (i != usize::from(MOLE) || target[i] < 12))
+            .max_by_key(|&i| demand[i].saturating_mul(100) / (target[i] + 1))
+        else {
+            break;
+        };
+        target[i] += 1;
+    }
+    if previous.iter().all(|&n| n == 0) {
+        return target;
+    }
+    let mut slots: [usize; 8] = std::array::from_fn(|i| previous[i].min(demand[i]));
+    let mut total: usize = slots.iter().sum();
+    // A kind the village has never shown still gets a body, paid for by the
+    // kind that is holding the most slots beyond what it needs.
+    for i in 0..8 {
+        if demand[i] == 0 || slots[i] > 0 {
+            continue;
+        }
+        if total < LIVE {
+            slots[i] = 1;
+            total += 1;
+        } else if let Some(j) = (0..8)
+            .filter(|&j| slots[j] > target[j].max(1))
+            .max_by_key(|&j| slots[j] - target[j])
+        {
+            slots[j] -= 1;
+            slots[i] = 1;
+        }
+    }
+    while total < LIVE {
+        let Some(i) = (0..8)
+            .filter(|&i| slots[i] < demand[i] && (i != usize::from(MOLE) || slots[i] < 12))
+            .max_by_key(|&i| target[i].saturating_sub(slots[i]))
+        else {
+            break;
+        };
+        if target[i] <= slots[i] {
+            break;
+        }
+        slots[i] += 1;
+        total += 1;
+    }
+    debug_assert!(slots.iter().sum::<usize>() <= LIVE);
+    slots
+}
+
+fn groups(sample: &Sample, previous: &[usize; 8]) -> Vec<(u8, Vec<usize>)> {
     let mut species: [Crowd; 8] = Default::default();
     for (index, p) in sample.procs.iter().enumerate() {
         let i = usize::from(p.kind);
@@ -120,16 +173,7 @@ fn groups(sample: &Sample) -> Vec<(u8, Vec<usize>)> {
     let demand = species
         .each_ref()
         .map(|c| c.individuals.len() + c.apps.len());
-    let mut slots = demand.map(|n| usize::from(n != 0));
-    for _ in slots.iter().sum::<usize>()..LIVE {
-        let Some(i) = (0..8)
-            .filter(|&i| slots[i] < demand[i] && (i != usize::from(MOLE) || slots[i] < 12))
-            .max_by_key(|&i| demand[i].saturating_mul(100) / (slots[i] + 1))
-        else {
-            break;
-        };
-        slots[i] += 1;
-    }
+    let slots = slots(demand, previous);
     let mut result = Vec::with_capacity(LIVE);
     let age = |&j: &usize| {
         let id = sample.procs[j].id;
@@ -435,7 +479,13 @@ impl World {
         let elapsed = self.last.as_ref().map_or(0, |last| ms - last.2);
         let mut occupied = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
-        for (kind, mut ps) in groups(s) {
+        let previous: [usize; 8] = std::array::from_fn(|k| {
+            self.live
+                .iter()
+                .filter(|r| usize::from(r.actor.kind) == k)
+                .count()
+        });
+        for (kind, mut ps) in groups(s, &previous) {
             // A group keeps the member that already had a body when that member
             // is still there, so growing or shrinking a crowd never swaps the
             // creature standing in the village for a different one. Choosing the
@@ -958,6 +1008,60 @@ mod tests {
             label: "Shared label".into(),
             verified: true,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_full_village_still_makes_room_for_a_new_kind() {
+        let mut settled = [0; 8];
+        settled[0] = LIVE;
+        let kept = slots([400, 0, 0, 0, 0, 0, 0, 0], &settled);
+        assert_eq!(kept.iter().sum::<usize>(), LIVE);
+        assert_eq!(kept[0], LIVE, "a settled kind keeps its bodies");
+        let stealed = slots([400, 0, 0, 5, 0, 0, 0, 0], &settled);
+        assert_eq!(
+            stealed.iter().sum::<usize>(),
+            LIVE,
+            "the village never grows past its places"
+        );
+        assert_eq!(stealed[3], 1, "the new kind is visible straight away");
+    }
+
+    #[test]
+    fn a_growing_kind_does_not_evict_a_settled_crowd() {
+        let mut s = chain(60);
+        for (i, p) in s.procs.iter_mut().enumerate() {
+            p.kind = if i < 30 { 0 } else { 3 };
+            p.app = None;
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        let settled: Vec<Id> = world
+            .visible(0, true)
+            .iter()
+            .filter(|a| a.kind == 0)
+            .map(|a| a.id)
+            .collect();
+        assert!(settled.len() > 4, "the ordinary kind is well represented");
+        let mut busier = s.clone();
+        for k in 0..20u32 {
+            let mut p = s.procs[0].clone();
+            p.id = Id {
+                pid: 900 + k,
+                start: 900 + u64::from(k),
+            };
+            p.kind = 3;
+            p.app = None;
+            busier.procs.push(p);
+        }
+        world.update(&busier, 2_000);
+        let after = world.visible(2_000, true);
+        let kept = after.iter().filter(|a| a.kind == 0).map(|a| a.id);
+        for id in kept {
+            assert!(
+                settled.contains(&id),
+                "a resident of another kind keeps the body it already had"
+            );
         }
     }
 

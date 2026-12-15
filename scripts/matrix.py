@@ -27,8 +27,15 @@ def children(n):
     return [sp.Popen(["sleep", str(seconds * 4 + 120)]) for _ in range(n)]
 
 
+class Died(Exception):
+    """The application left the machine mid-scenario."""
+
+
 def snapshot(root):
-    data = (root / "stat").read_text().rsplit(")", 1)[1].split()
+    try:
+        data = (root / "stat").read_text().rsplit(")", 1)[1].split()
+    except OSError as e:
+        raise Died(str(e)) from e
     ticks = int(data[11]) + int(data[12])
     roll = (root / "smaps_rollup").read_text()
     rss = int(roll.split("Rss:")[1].split()[0])
@@ -94,8 +101,15 @@ def scenario(name, args=(), flags=(), script=(), procs=200, repeat=False):
                         rss.append(r)
                         pss.append(p)
                     t1, ticks, *_ = snapshot(root)
-            finally:
+            except Died:
                 app.terminate()
+                tail = (app.communicate(timeout=10)[1] or "").strip().splitlines()
+                record["crashed"] = tail[-3:] if tail else ["no error output"]
+                print(json.dumps(record), flush=True)
+                return record
+            finally:
+                if app.poll() is None:
+                    app.terminate()
                 errors = app.communicate(timeout=10)[1] or ""
             elapsed = t1 - t0
             rss.sort()
@@ -144,6 +158,8 @@ def main():
     rows.append(scenario("low power", procs=300, args=("--low-power",)))
     rows.append(scenario("rest", procs=300, script=[("key", "h")]))
     rows.append(scenario("headless", procs=300, args=("--headless",)))
+    for pace in ("eco", "balanced", "smooth"):
+        rows.append(scenario(f"pace {pace}", procs=300, flags=[f'pace="{pace}"']))
     (out / "matrix.json").write_text(json.dumps(rows, indent=2))
     keys = ["cpu", "rss", "pss", "fps", "frame_p50", "frame_p95", "latency_us"]
     print("\n| scenario | " + " | ".join(keys) + " |")

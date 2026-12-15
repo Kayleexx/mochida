@@ -171,7 +171,11 @@ impl Stage {
         b.label(
             l + 3,
             y + 54,
-            &format!("Name  /  {} rows  /  by {}", n, self.list.sort.label()),
+            &format!(
+                "Name  /  {}  /  by {}",
+                profile::plural(n, "row", "rows"),
+                self.list.sort.label()
+            ),
             MOSS,
             1,
             cx - l - 5,
