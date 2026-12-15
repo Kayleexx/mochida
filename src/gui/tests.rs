@@ -527,3 +527,64 @@ fn care_panel_opens_from_the_village_and_lists_actions() -> Result<()> {
     assert_eq!(ui.tab, Tab::Field);
     Ok(())
 }
+
+#[test]
+fn pet_tool_never_hijacks_inspection_outside_the_village() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.care(Tool::Pet);
+    let id = ui.sample.procs[4].id;
+    ui.open(Tab::Tree);
+    ui.select(id);
+    assert_eq!(ui.selected, Some(id), "list inspection keeps working");
+    assert!(ui.village.motes.is_empty());
+    ui.open(Tab::Field);
+    ui.select(id);
+    assert!(ui.selected.is_none(), "the village pets instead");
+    Ok(())
+}
+
+#[test]
+fn stationary_routines_do_not_snap_back_to_the_placement_anchor() -> Result<()> {
+    let mut mind = crate::behaviour::Mind::settled(3, (120, 300), 0);
+    mind.target = Some((200, 320));
+    mind.from = (120, 300);
+    mind.start = 1_000;
+    mind.until = 2_000;
+    let walked = mind.position(2_000, (480, 320));
+    assert_eq!(walked, (200, 320));
+    mind.target = None;
+    mind.from = walked;
+    assert_eq!(
+        mind.position(9_000, (480, 320)),
+        walked,
+        "a resting resident keeps its spot instead of jumping home"
+    );
+    Ok(())
+}
+
+#[test]
+fn bell_cooldown_and_aim_keep_care_inside_the_village() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.village.aim = Some((420, 330));
+    ui.drop_treat();
+    assert_eq!(ui.village.treats.len(), 1, "notice: {}", ui.notice);
+    let placed = (ui.village.treats[0].x, ui.village.treats[0].y);
+    assert_eq!(placed, (420, 330), "the treat lands where the pointer was");
+    ui.ring_bell();
+    let first = ui.village.gather.as_ref().map(|(_, at, _)| *at);
+    ui.ring_bell();
+    let second = ui.village.gather.as_ref().map(|(_, at, _)| *at);
+    assert_eq!(
+        first, second,
+        "a second ring inside the cooldown is ignored"
+    );
+    ui.replay = true;
+    let live = ui.sample.clone();
+    ui.apply(live, false);
+    assert!(ui.village.treats.is_empty(), "history shows no live props");
+    assert!(ui.village.motes.is_empty());
+    Ok(())
+}

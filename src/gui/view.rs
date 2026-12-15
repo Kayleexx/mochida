@@ -625,6 +625,18 @@ impl Stage {
         // Cosmetic props: treats, the ball, and bounded hearts. They are drawn
         // in landscape coordinates like the actors they sit beside.
         let ms = self.ms();
+        if !self.historical() {
+            if let Some(aim) = self.world_cursor()
+                && (150..=810).contains(&aim.0)
+                && (250..=540).contains(&aim.1)
+            {
+                self.village.aim = Some(aim);
+            }
+        } else {
+            self.village.treats.clear();
+            self.village.toys.clear();
+            self.village.motes.clear();
+        }
         crate::behaviour::expire(&mut self.village.treats, ms);
         crate::behaviour::expire(&mut self.village.toys, ms);
         for toy in &self.village.toys {

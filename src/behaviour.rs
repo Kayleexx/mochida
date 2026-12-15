@@ -144,9 +144,11 @@ impl Mind {
 
     /// Interpolated cosmetic position at `now`, clamped inside the segment so a
     /// long pause cannot teleport a resident across the village.
-    pub fn position(&self, now: u64, home: (i32, i32)) -> (i32, i32) {
+    pub fn position(&self, now: u64, _home: (i32, i32)) -> (i32, i32) {
+        // A stationary routine holds the position it decided from; it never
+        // snaps back to the placement anchor.
         let Some(target) = self.target else {
-            return home;
+            return self.from;
         };
         let span = self.until.saturating_sub(self.start);
         if span == 0 || now <= self.start {

@@ -1161,8 +1161,8 @@ pub(super) enum Tool {
 impl Tool {
     fn hint(self) -> &'static str {
         match self {
-            Self::Inspect => "Click a resident to inspect. P pets, F treats, B ball, G bell.",
-            Self::Pet => "Pet tool: click a resident. P or Esc returns to inspection.",
+            Self::Inspect => "Click a resident to inspect. O opens Village care.",
+            Self::Pet => "Pet tool: click a resident. Esc returns to inspection.",
         }
     }
 }
@@ -1176,6 +1176,7 @@ pub(super) struct Village {
     toys: Vec<crate::behaviour::Prop>,
     motes: Vec<crate::behaviour::Mote>,
     gather: Option<(Instant, (i32, i32), Vec<Id>)>,
+    aim: Option<(i32, i32)>,
     next: u64,
 }
 
@@ -1188,6 +1189,7 @@ impl Default for Village {
             toys: Vec::new(),
             motes: Vec::new(),
             gather: None,
+            aim: None,
             next: 1,
         }
     }
@@ -1287,6 +1289,10 @@ impl Stage {
     }
     fn seek(&mut self, n: usize) {
         self.invalidate();
+        self.village.treats.clear();
+        self.village.toys.clear();
+        self.village.motes.clear();
+        self.village.gather = None;
         if let Some(&(key, _, _)) = self.history.get(n) {
             self.at = n;
             self.pending = Some(key);
@@ -1351,6 +1357,13 @@ impl Stage {
         self.boot.elapsed().as_millis() as u64
     }
     fn apply(&mut self, s: Arc<Sample>, reset: bool) {
+        if self.historical() {
+            // History is a recording, so live props and hearts stop here.
+            self.village.treats.clear();
+            self.village.toys.clear();
+            self.village.motes.clear();
+            self.village.gather = None;
+        }
         if self.browser.frozen.is_none() {
             self.dirty_list = true;
         }
@@ -1681,7 +1694,7 @@ impl Stage {
         &self.list.rows
     }
     fn select(&mut self, id: Id) {
-        if self.village.tool == Tool::Pet && self.pending.is_none() {
+        if self.village.tool == Tool::Pet && self.tab == Tab::Field && self.pending.is_none() {
             return self.pet(id);
         }
         if self.pending.is_some() || !self.sample.procs.iter().any(|p| p.id == id && !p.stale) {
@@ -1727,6 +1740,9 @@ impl Stage {
     }
 
     fn world_cursor(&self) -> Option<(i32, i32)> {
+        if let Some(aim) = self.village.aim {
+            return Some(aim);
+        }
         let (cx, cy) = self.cursor;
         if cx <= 0 || cy <= 24 {
             return None;
@@ -1762,7 +1778,7 @@ impl Stage {
         }
         self.village.pets.insert(key, now);
         let ms = self.ms();
-        let at = self.world.position(id).unwrap_or((0, 0));
+        let at = self.world.cosmetic(ms, id).unwrap_or((0, 0));
         self.world.react(id, 1, ms, 1_800);
         for n in 0..2u64 {
             crate::behaviour::push_mote(
@@ -1793,7 +1809,7 @@ impl Stage {
             return self.alert("Cosmetic care is paused in replay.");
         }
         let Some((x, y)) = self.world_cursor() else {
-            return self.alert("Point at the meadow, then press F.");
+            return self.alert("Point at the meadow first.");
         };
         let ms = self.ms();
         crate::behaviour::expire(&mut self.village.treats, ms);
@@ -1814,7 +1830,7 @@ impl Stage {
             .procs
             .iter()
             .filter(|p| !p.stale)
-            .filter_map(|p| self.world.position(p.id).map(|at| (p.id, at)))
+            .filter_map(|p| self.world.cosmetic(self.ms(), p.id).map(|at| (p.id, at)))
             .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 60))
             .take(2)
             .map(|(id, _)| id)
@@ -1831,7 +1847,7 @@ impl Stage {
             return self.alert("Cosmetic care is paused in replay.");
         }
         let Some((x, y)) = self.world_cursor() else {
-            return self.alert("Point at the meadow, then press B.");
+            return self.alert("Point at the meadow first.");
         };
         let ms = self.ms();
         crate::behaviour::expire(&mut self.village.toys, ms);
@@ -1874,10 +1890,13 @@ impl Stage {
             return self.alert("The bell is quiet in replay.");
         }
         let ms = self.ms();
-        if let Some((at, _, _)) = &self.village.gather
-            && ms.saturating_sub(at.elapsed().as_millis() as u64) < 8_000
+        if self
+            .village
+            .gather
+            .as_ref()
+            .is_some_and(|(at, _, _)| at.elapsed() < Duration::from_secs(8))
         {
-            return;
+            return self.alert("The bell is still echoing.");
         }
         let center = self.world_cursor().unwrap_or((0, 0));
         let at = center;

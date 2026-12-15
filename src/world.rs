@@ -509,18 +509,19 @@ impl World {
         let mut settled = [(0, 0); LIVE];
         let count = live.len().min(LIVE);
         for (slot, resident) in live.iter().take(count).enumerate() {
-            settled[slot] = resident.mind.position(ms, resident.home);
+            settled[slot] = resident
+                .mind
+                .target
+                .unwrap_or_else(|| resident.mind.position(ms, resident.home));
         }
         for (i, resident) in live.iter_mut().enumerate() {
             if ms < resident.mind.next {
                 continue;
             }
             let at = resident.mind.position(ms, resident.home);
-            let nodes: &[(i32, i32)] = if resident.actor.kind == MOLE {
-                MOLE_MEADOW
-            } else {
-                MEADOW
-            };
+            let at_now = resident.mind.position(ms, resident.home);
+            let underground = resident.actor.kind == MOLE || at_now.1 > 430;
+            let nodes: &[(i32, i32)] = if underground { MOLE_MEADOW } else { MEADOW };
             let mut mind = behaviour::decide(
                 resident.actor.seed,
                 resident.personality,
@@ -613,11 +614,17 @@ impl World {
             let Some(resident) = self.live.get_mut(index) else {
                 continue;
             };
-            let ring = (
+            let from = resident.mind.position(now, resident.home);
+            let underground = from.1 > 430;
+            let mut ring = (
                 at.0 + (n as i32 - 2) * 14,
                 at.1 + if n < 3 { -8 } else { 8 },
             );
-            let from = resident.mind.position(now, resident.home);
+            if underground {
+                ring.1 = ring.1.max(455);
+            } else if ring.1 > 420 {
+                ring.1 = 415;
+            }
             resident.mind.routine = Routine::Greet;
             resident.mind.from = from;
             resident.mind.target = Some(ring);
@@ -628,6 +635,13 @@ impl World {
                 .until
                 .saturating_add(behaviour::stagger(resident.actor.seed, now / 1_000));
         }
+    }
+
+    /// Where the sprite actually is on screen, which is what a pointer hits.
+    pub fn cosmetic(&self, ms: u64, id: Id) -> Option<(i32, i32)> {
+        let index = index(&self.positions, id)?;
+        let resident = self.live.get(index)?;
+        Some(resident.mind.position(ms, resident.home))
     }
 
     pub fn position(&self, id: Id) -> Option<(i32, i32)> {
