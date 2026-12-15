@@ -98,6 +98,50 @@ builds sit at the 2% GUI target rather than clearly under it, which is the same
 place the hardening pass left them; the sampling worker remains the dominant
 cost.
 
+## Frame pacing
+
+The tagline of the first village pass was "the meadow only moves as fast as the
+budget allows"; it was a 4 fps floor, because the CPU guard was a fixed step
+down. It is now a closed loop:
+
+* every frame is timed (`draw` and `present` separately), and a rolling average
+  sets the ambient rate from a 6 ms-per-second presentation share;
+* the application reads its own share of one core from `/proc/self/stat` once
+  per sample and moves a rate cap by one frame either way, so it settles on the
+  highest rate that holds the budget on the machine in front of it;
+* an interaction keeps 30 fps for 1.2 s after the last event, then the ambient
+  rate takes over again;
+* reduced motion and the pocket window keep their own ceilings.
+
+What that produced in the release matrix (`scripts/matrix.py`, 15 s per
+scenario, ~300 processes, this 4-vCPU VM):
+
+| scenario | CPU | fps | frame p50 | frame p95 | RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| idle village | 1.86% | 8.0 | 752 µs | 840 µs | 20,908 KiB |
+| autonomous movement | 2.13% | 4.8 | 802 µs | 910 µs | 21,584 KiB |
+| petting and treats | 2.07% | 4.0 | 790 µs | 944 µs | 21,792 KiB |
+| bell gathering | 2.06% | 5.0 | 746 µs | 1,034 µs | 21,808 KiB |
+| night | 2.00% | 4.0 | 643 µs | 912 µs | 21,672 KiB |
+| continuous interaction | 4.35% | 29.7 | 725 µs | 947 µs | 22,000 KiB |
+| churn | 4.16% | 29.7 | 765 µs | 1,084 µs | 21,240 KiB |
+| pocket | 2.20% | 4.0 | 86 µs | 108 µs | 17,244 KiB |
+| reduced motion | 1.66% | — | — | — | 21,680 KiB |
+| low power | 1.33% | 6.0 | 662 µs | 782 µs | 20,484 KiB |
+| rest | 0.67% | 25.3 | 378 µs | 493 µs | 20,832 KiB |
+| headless | 1.60% | — | — | — | 9,068 KiB |
+
+Interaction latency measured inside the application (input timestamp to
+present): 1.2–33 ms with a median around 15 ms while a key is being held, and
+197 µs in the pocket. The interaction rows deliberately run at 30 fps and cost
+about twice the ambient budget while they last; that is the burst the brief
+asks for, reported separately rather than folded into the steady state.
+
+Honest caveat: at 300–400 processes this VM spends 1.0–1.6% of a core just
+collecting, so the animation budget is what is left. A machine with fewer
+processes or faster syscalls will settle at a higher frame rate; the closed loop
+is what decides, not a constant in the source.
+
 ## Deliberate limits
 
 * No pathfinding beyond the walkable points; residents do not cross the river,

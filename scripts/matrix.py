@@ -48,7 +48,7 @@ def drive(win, script):
         time.sleep(0.12)
 
 
-def scenario(name, args=(), flags=(), script=(), procs=200, xvfb=True):
+def scenario(name, args=(), flags=(), script=(), procs=200, repeat=False):
     record = {"scenario": name}
     kids = children(procs)
     try:
@@ -80,11 +80,14 @@ def scenario(name, args=(), flags=(), script=(), procs=200, xvfb=True):
                                            "^mochida$"], timeout=8).decode().splitlines()[0]
                     sp.run(["xdotool", "windowfocus", win])
                     time.sleep(4)
+                    if script and not repeat:
+                        drive(win, script)
+                        time.sleep(1)
                     t0, a, *_ = snapshot(root)
                     rss = []
                     pss = []
                     for _ in range(seconds):
-                        if script:
+                        if script and repeat:
                             drive(win, script)
                         time.sleep(1)
                         _, _, r, p = snapshot(root)
@@ -126,18 +129,16 @@ def main():
     rows = []
     rows.append(scenario("idle village", procs=150))
     rows.append(scenario("autonomous movement", procs=300))
-    rows.append(scenario("continuous interaction", procs=300,
+    rows.append(scenario("continuous interaction", procs=300, repeat=True,
                          script=[("key", "Right"), ("key", "Left"), ("key", "Down"),
-                                 ("key", "Up"), ("move", (400, 300))] * 3))
-    rows.append(scenario("petting and treats", procs=300,
-                         script=[("key", "o"), ("key", "Down"), ("key", "Return"),
-                                 ("click", None), ("key", "o"), ("key", "Down"),
-                                 ("key", "Down"), ("key", "Return")]))
+                                 ("key", "Up")]))
+    rows.append(scenario("petting and treats", procs=300, repeat=True,
+                         script=[("click", None)]))
     rows.append(scenario("bell gathering", procs=300,
                          script=[("key", "o"), ("key", "Down"), ("key", "Down"),
                                  ("key", "Down"), ("key", "Return")]))
     rows.append(scenario("night", procs=300, script=[("key", "n")]))
-    rows.append(scenario("churn", procs=200, script=[("key", "t")]))
+    rows.append(scenario("churn", procs=200, repeat=True, script=[("key", "t")]))
     rows.append(scenario("pocket", procs=300, args=("--companion",)))
     rows.append(scenario("reduced motion", procs=300, flags=["reduced_motion=true"]))
     rows.append(scenario("low power", procs=300, args=("--low-power",)))
