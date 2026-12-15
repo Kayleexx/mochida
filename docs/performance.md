@@ -143,8 +143,18 @@ In the samples shown, history off holds 24,796 KiB from 197 s onwards and
 history on holds 27,280 KiB from 319 s onwards; the movement before those
 points is +192 KiB for history on and −232 KiB for history off.
 
-That is what an eight-minute control shows and no more: resident memory that
-stops moving at a constant population over its last few samples.
+A third control at the default window size, same harness, sampled every 15 s for
+six minutes (`MOCHIDA_TIMING` off, history on, 200 children, 1,280x720):
+
+| t (s) | 15 | 30 | 60 | 91 | 121 | 151 | 197 | 243 | 319 | 365 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| RSS (KiB) | 21,468 | 22,092 | 22,936 | 24,460 | 25,544 | 25,888 | 26,012 | 26,024 | 26,028 | 26,028 |
+
+It stops moving at 26,028 KiB from 197 s onwards, which is 428 KiB over the
+25,600 KiB budget with the archive enabled at the default window size.
+
+That is what a short control shows and no more: resident memory that stops
+moving at a constant population over its last few samples.
 Nothing here rules out growth that needs a longer run, a larger database or
 churn — the 60-minute soak above is exactly that case.
 

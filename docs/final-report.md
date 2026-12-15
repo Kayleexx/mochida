@@ -80,8 +80,9 @@ children with the archive enabled, sampled every 15 s:
 | 1,280x720 | 1,280x720 | off | 24,796 KiB | flat from 197 s to 486 s |
 
 Against 25 MiB (25,600 KiB) that is 428 KiB and 1,680 KiB over with the archive,
-and 804 KiB under without it. The matrix's 15 s scenarios read 20,908–22,000 KiB
-because they have not yet reached their plateau.
+and 804 KiB under without it. The matrix's 15 s scenarios read 20,484–22,000 KiB
+across the non-pocket, non-headless cases; pocket read 17,244 KiB and headless
+9,068 KiB, which are different canvases entirely.
 
 60-minute soak: 3,602 archived frames, 0 recorded gaps, clean shutdown, CPU
 median 2.20%, resident memory 21,008 → 29,668 KiB with the archive growing to
