@@ -852,8 +852,11 @@ impl Scan {
                 && !probe_gpu
                 && !pss
                 && let Some(old) = previous.and_then(|map| map.get(&pid))
-                && let Some(light) = idle_stat(&path, &mut file, &old.observed, &mut scratch)
+                && let Some(mut light) = idle_stat(&path, &mut file, &old.observed, &mut scratch)
             {
+                if light.proc.pss.is_none() {
+                    light.proc.pss = old.observed.proc.pss;
+                }
                 scan.live.push(light);
                 continue;
             }
@@ -869,7 +872,17 @@ impl Scan {
                 probe_gpu.then_some(&mut *gpu),
                 pss,
             ) {
-                Ok(o) => scan.live.push(o),
+                // A skipped proportional-memory scan keeps the last reading for
+                // the same process identity; a new process starts without one.
+                Ok(mut o) => {
+                    if o.proc.pss.is_none()
+                        && let Some(old) = previous.and_then(|map| map.get(&pid))
+                        && old.observed.proc.id == o.proc.id
+                    {
+                        o.proc.pss = old.observed.proc.pss;
+                    }
+                    scan.live.push(o)
+                }
                 Err(error) => match error.kind() {
                     io::ErrorKind::PermissionDenied => {
                         scan.restricted += 1;
@@ -991,6 +1004,7 @@ impl Collector {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
         let ids = enumerate(&self.root)?;
+        let ids_len = ids.len();
         let boot = boot_id(&self.root);
         let unknown_boot = boot.is_none();
         let boot = boot.unwrap_or_else(|| {
@@ -1007,6 +1021,7 @@ impl Collector {
             .filter(|_| !self.failed && !changed_boot);
         let due = self.gpu.begin(clock.now, elapsed.is_none());
         self.scans = self.scans.wrapping_add(1);
+        self.gpu.plan(ids_len);
         let scan = Scan::read(
             &self.root,
             ids,

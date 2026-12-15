@@ -486,6 +486,7 @@ impl World {
         }
         let elapsed = self.last.as_ref().map_or(0, |last| ms - last.2);
         let mut occupied = HashSet::with_capacity(LIVE);
+        let mut taken = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
         let previous: [usize; 8] = std::array::from_fn(|k| {
             self.live
@@ -509,9 +510,11 @@ impl World {
             }
             let home = habitat(&s.procs[ps[0]]);
             let family = app_key(&s.procs[ps[0]]);
+            let free = |r: &&Resident| !taken.contains(&r.body);
             let old = self
                 .live
                 .iter()
+                .filter(free)
                 .find(|r| {
                     r.actor.kind == kind
                         && r.actor.id == s.procs[ps[0]].id
@@ -519,7 +522,7 @@ impl World {
                 })
                 .or_else(|| {
                     let key = family?;
-                    self.live.iter().find(|r| {
+                    self.live.iter().filter(free).find(|r| {
                         r.actor.kind == kind
                             && r.family.as_deref() == Some(key)
                             && (r.actor.y > 430) == (home == MOLE)
@@ -530,7 +533,7 @@ impl World {
                 // the face can change without the creature moving.
                 .or_else(|| {
                     let mut best: Option<(&Resident, usize)> = None;
-                    for r in &self.live {
+                    for r in self.live.iter().filter(free) {
                         if r.actor.kind != kind || (r.actor.y > 430) != (home == MOLE) {
                             continue;
                         }
@@ -555,6 +558,7 @@ impl World {
                 });
             if let Some(r) = old {
                 occupied.insert((r.actor.x, r.actor.y));
+                taken.insert(r.body);
             }
             batches.push((kind, home, ps, old));
         }
@@ -648,6 +652,9 @@ impl World {
                 self.spirits.pop_front();
             }
             let mut leaving = prev.actor.clone();
+            let (x, y) = prev.mind.position(ms, prev.home);
+            leaving.x = x;
+            leaving.y = y;
             leaving.count = 0;
             self.spirits.push_back((ms, leaving));
         }
@@ -1163,6 +1170,41 @@ mod tests {
                 still || drifting,
                 "{:?} left the village without a transition",
                 actor.id
+            );
+        }
+    }
+
+    #[test]
+    fn every_drawn_body_is_unique() {
+        let mut s = chain(120);
+        for (i, p) in s.procs.iter_mut().enumerate() {
+            p.kind = if i % 3 == 0 { 0 } else { 3 };
+            p.app = if i % 5 == 0 {
+                Some(app("shared"))
+            } else {
+                None
+            };
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        for step in 1..6 {
+            let mut next = s.clone();
+            for p in next.procs.iter_mut().take(20) {
+                p.app = Some(app("newcomer"));
+            }
+            world.update(&next, step * 1_000);
+            let bodies: HashSet<u64> = world.live.iter().map(|r| r.body).collect();
+            assert_eq!(
+                bodies.len(),
+                world.live.len(),
+                "two groups cannot share one body"
+            );
+            let places: HashSet<(i32, i32)> =
+                world.live.iter().map(|r| (r.actor.x, r.actor.y)).collect();
+            assert_eq!(
+                places.len(),
+                world.live.len(),
+                "two bodies cannot stand in the same place"
             );
         }
     }
