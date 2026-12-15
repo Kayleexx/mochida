@@ -48,9 +48,7 @@ with tempfile.TemporaryDirectory() as home:
 
         def care(row):
             key("o")
-            for _ in range(row):
-                key("Down")
-            key("Return")
+            key(str(row + 1))
             time.sleep(0.4)
 
         # Care panel, pet tool, then pet three creatures.

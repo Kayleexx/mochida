@@ -1785,6 +1785,9 @@ impl Stage {
         self.advanced = false;
         self.story = None;
         self.selected = None;
+        if t != Tab::Field {
+            self.village.popover = false
+        }
         self.tab = t;
         if t == Tab::Field && was != Tab::Field {
             let away = self
@@ -2440,6 +2443,10 @@ impl Stage {
 
     fn escape(&mut self) {
         self.invalidate();
+        if self.village.popover {
+            self.village.popover = false;
+            return;
+        }
         if self.browser.menu.take().is_some() {
             return;
         }
@@ -2565,6 +2572,10 @@ impl Stage {
             'o' if self.tab == Tab::Field => {
                 self.village.popover = !self.village.popover;
                 self.invalidate()
+            }
+            '1'..='4' if self.tab == Tab::Field && self.village.popover => {
+                let slot = k as u8 - b'1';
+                self.action(Action::Care(slot))
             }
             'j' if self.tab == Tab::Tree && !self.historical() => self.open(Tab::Departed),
             'i' if self.tab == Tab::Diagnosis => {

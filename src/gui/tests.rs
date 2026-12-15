@@ -712,3 +712,31 @@ fn care_lives_in_a_popover_and_notices_never_cover_the_header() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn the_popover_is_keyboard_reachable_and_leaves_with_its_tab() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.village.aim = Some((400, 330));
+    ui.key('o');
+    assert!(ui.village.popover);
+    ui.key('2');
+    assert!(
+        !ui.village.popover,
+        "a number key runs the action and closes it"
+    );
+    assert_eq!(ui.village.treats.len(), 1, "the treat landed");
+    ui.key('o');
+    assert!(ui.village.popover);
+    ui.escape();
+    assert!(!ui.village.popover, "escape closes the popover");
+    ui.key('o');
+    ui.open(Tab::Tree);
+    ui.open(Tab::Field);
+    assert!(
+        !ui.village.popover,
+        "the popover does not follow a tab change"
+    );
+    Ok(())
+}

@@ -816,7 +816,11 @@ impl Stage {
             let lines = ((need + width - 1) / width).clamp(1, 3);
             let height = 6 + lines * 9;
             let x = b.w - width - 8;
-            let lift = if self.village.popover { 32 } else { 0 };
+            let lift = if self.village.popover && self.tab == Tab::Field {
+                32
+            } else {
+                0
+            };
             let y = b.h - 34 - height - lift;
             b.panel(x, y, width, height, PINK);
             b.wrap(x + 6, y + 4, msg, INK, width - 12, lines as usize);
