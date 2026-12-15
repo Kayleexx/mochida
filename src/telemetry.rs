@@ -818,18 +818,22 @@ impl Scan {
                 scan.missing.insert(pid, *kind);
                 continue;
             }
+            // A large resident whose proportional memory is due takes the full
+            // path: the idle shortcut cannot read `smaps_rollup`, so its PSS
+            // would otherwise drop to unavailable whenever it fell asleep.
+            let large = previous
+                .and_then(|map| map.get(&pid))
+                .is_some_and(|o| o.observed.proc.rss >= PSS_MIN);
+            let pss = large && pss_left > 0;
             if Some(pid) != self_pid
                 && (!due || !gpu.probing())
+                && !pss
                 && let Some(old) = previous.and_then(|map| map.get(&pid))
                 && let Some(light) = idle_stat(&path, &mut file, &old.observed, &mut scratch)
             {
                 scan.live.push(light);
                 continue;
             }
-            let large = previous
-                .and_then(|map| map.get(&pid))
-                .is_some_and(|o| o.observed.proc.rss >= PSS_MIN);
-            let pss = large && pss_left > 0;
             if pss {
                 pss_left -= 1
             }

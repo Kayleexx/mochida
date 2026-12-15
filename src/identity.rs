@@ -100,6 +100,9 @@ struct Index {
     /// claims that basename: a name shared by two entries matches nothing,
     /// because a guess is worse than an unknown.
     wrappers: HashMap<String, Option<String>>,
+    /// How many desktop entries claim each executable basename. A name is only
+    /// matchable when exactly one does.
+    claims: HashMap<String, u8>,
     local: HashSet<String>,
 }
 
@@ -198,6 +201,7 @@ impl Resolver {
                     if dir.exists() {
                         index.commands.clear();
                         index.wrappers.clear();
+                        index.claims.clear();
                     }
                     continue;
                 }
@@ -217,7 +221,8 @@ impl Resolver {
                 }
                 _ => {
                     index.commands.clear();
-                    index.wrappers.clear()
+                    index.wrappers.clear();
+                    index.claims.clear()
                 }
             }
         }
@@ -606,18 +611,16 @@ impl Index {
                 // Two entries naming the same program leave the basename
                 // unusable, and so does one entry that names a real binary:
                 // only a lone entry whose path merely launches another file
-                // can speak for that basename.
-                if launches_elsewhere(root, &exe) {
+                // can speak for that basename. Counting every claim means the
+                // order the entries are read in cannot change the answer.
+                let claims = self.claims.entry(base.to_owned()).or_insert(0);
+                *claims = claims.saturating_add(1);
+                if *claims == 1 && launches_elsewhere(root, &exe) {
                     self.wrappers
                         .entry(base.to_owned())
-                        .and_modify(|v| {
-                            if v.as_deref() != Some(id) {
-                                *v = None
-                            }
-                        })
                         .or_insert_with(|| Some(id.into()));
-                } else if let Some(slot) = self.wrappers.get_mut(base) {
-                    *slot = None;
+                } else {
+                    self.wrappers.insert(base.to_owned(), None);
                 }
             }
             self.commands
@@ -677,6 +680,7 @@ impl Index {
         }
         if let Some(id) = exe
             .and_then(|e| e.rsplit('/').next())
+            .filter(|base| self.claims.get(*base) == Some(&1))
             .and_then(|base| self.wrappers.get(base))
             .and_then(Option::as_deref)
         {
@@ -1139,6 +1143,15 @@ mod tests {
         assert!(
             index.identify(Some("/opt/browser/browser"), None).is_none(),
             "an ambiguous basename matches nothing"
+        );
+        // Reading the real binary first changes nothing: the claim count decides.
+        let mut reversed = Index::default();
+        reversed.add(&apps.join("org.example.Other.desktop"), false, &root);
+        reversed.add(&apps.join("org.example.Browser.desktop"), false, &root);
+        assert!(
+            reversed
+                .identify(Some("/opt/browser/browser"), None)
+                .is_none()
         );
         Ok(())
     }

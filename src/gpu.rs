@@ -141,8 +141,16 @@ impl Gpu {
     }
 
     pub(crate) fn observe(&mut self, dir: &File, id: Id) {
+        let index = self.seen;
         self.seen += 1;
-        if self.budget == 0 || self.slots == 0 || self.seen <= self.offset {
+        if self.budget == 0 || self.slots == 0 {
+            return;
+        }
+        // The slice wraps: starting at `offset` and running `GPU_SLICE` places
+        // forward covers every process over a few intervals, without the tail or
+        // the head of the list ever going unread.
+        let position = (index + self.nodes - self.offset) % self.nodes;
+        if position >= GPU_SLICE {
             return;
         }
         self.slots -= 1;
