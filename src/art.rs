@@ -1319,6 +1319,34 @@ mod tests {
     }
 
     #[test]
+    fn animation_frames_share_one_baseline() {
+        for kind in 0..=8u8 {
+            let mut feet = Vec::new();
+            for frame in 0..4u8 {
+                let image = sprite(kind, 7, frame, false, 0);
+                let mut bottom = 0;
+                let mut top = 24;
+                for y in 0..24 {
+                    for x in 0..24 {
+                        if image[(y * 24 + x) as usize] != 0 {
+                            bottom = bottom.max(y);
+                            top = top.min(y);
+                        }
+                    }
+                }
+                feet.push((top, bottom));
+            }
+            let lowest = feet.iter().map(|f| f.1).max().unwrap_or(0);
+            for (frame, (top, bottom)) in feet.iter().enumerate() {
+                assert!(
+                    lowest - bottom <= 2,
+                    "kind {kind} frame {frame} stands {top}..{bottom} with the rest at {feet:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn species_and_farewell_spirit_are_distinguishable() {
         for kind in 0..=8 {
             let image = sprite(kind, 15, 0, false, 0);

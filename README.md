@@ -89,6 +89,14 @@ preferences, watches, help, churn, restart — and photographs each stop, failin
 when the app stops responding or a screen does not change. It runs on a private
 display against harness-owned children and never touches the desktop session.
 
+`scripts/record.sh OUT SECONDS` checks the other half: it records the village under
+real process churn and compares every rendered frame. Each creature carries a
+stable id and an explicit arriving / active / departing life, so the run fails if
+any body appears away from the edge of the meadow, vanishes without walking out,
+moves further than a walk, or settles on top of another. The final 200-second run
+reports 0 unexplained appearances, 0 unexplained disappearances, 0 teleports and
+0 standing overlaps over 60,000 body-frames.
+
 ## keys
 
 `1`–`4` village, residents, petdex, journal · `?` field guide · `6` settings ·
