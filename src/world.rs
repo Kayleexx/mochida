@@ -655,6 +655,9 @@ impl World {
         Some(resident.mind.position(ms, resident.home))
     }
 
+    pub fn residents(&self) -> usize {
+        self.live.len()
+    }
     pub fn position(&self, id: Id) -> Option<(i32, i32)> {
         let a = &self.live[index(&self.positions, id)?].actor;
         Some((a.x, a.y))

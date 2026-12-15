@@ -600,7 +600,7 @@ impl Stage {
                             format!("{} group / {} residents", species(a.kind), a.count)
                         } else {
                             p.map_or_else(String::new, |p| {
-                                format!("{} #{}", p.display_name(), p.id.pid)
+                                format!("{} #{}", self.label_of(p), p.id.pid)
                             })
                         },
                     ))
@@ -789,6 +789,18 @@ impl Stage {
         let started = std::time::Instant::now();
         self.field(b);
         self.part(0, started);
+        if self.zen {
+            // Zen keeps the village and drops everything else; one small,
+            // clickable line is the way back.
+            let hint = "Zen  .  or  Esc  restores";
+            let width = hint.chars().count() as i32 * 6 + 12;
+            let y = b.h - 17;
+            b.panel(6, y, width, 13, PINK);
+            b.text(12, y + 4, hint, INK);
+            b.touch(6, y, width, 13);
+            self.hit(6, y, width, 13, Action::Key('.'));
+            return;
+        }
         if self.tab != Tab::Field {
             self.hits.clear();
             let started = std::time::Instant::now();
@@ -850,6 +862,11 @@ impl Stage {
 /// Sprites are pure functions of these five values, so a frame that only moves
 /// residents reuses the pixels drawn last time. The cache is bounded: it is
 /// dropped whole once it outgrows the distinct looks a frame can contain.
+/// Sprites are 2.3 KiB each, so the cache is capped at a size that keeps at
+/// most a few hundred kilobytes resident while still holding every look the
+/// village draws in one frame.
+pub(super) const SPRITES: usize = 96;
+
 pub(super) fn cached_sprite(
     cache: &mut std::collections::HashMap<[u64; 5], [u32; 576]>,
     kind: u8,
@@ -871,7 +888,7 @@ pub(super) fn cached_sprite(
         return *pixels;
     }
     let pixels = art::sprite(kind, seed, frame, sleep, mood);
-    if cache.len() >= 192 {
+    if cache.len() >= SPRITES {
         cache.clear()
     }
     cache.insert(key, pixels);

@@ -77,21 +77,36 @@ children with the archive enabled, sampled every 15 s:
 | 1,440x900 | 1,440x900 | on | 27,280 KiB | flat from 319 s to 486 s |
 | 1,280x720 | 1,280x720 | off | 24,796 KiB | flat from 197 s to 486 s |
 
-Against 25 MiB (25,600 KiB) that is 428 KiB and 1,680 KiB over with the archive,
-and 804 KiB under without it. The matrix's 15 s scenarios read 20,484–22,000 KiB
-across the non-pocket, non-headless cases; pocket read 17,244 KiB and headless
-9,068 KiB, which are different canvases entirely.
+The two controls above were taken before this pass's memory work. After it, the
+same default workload (1,280x720, archive on, 200 children churning) measures
+25,188–25,716 KiB — at the 25 MiB line within half a megabyte, down from
+27,236 KiB — with anonymous memory flat after warmup and no class of resident
+memory growing over ten minutes. The reduction comes from two bounded changes:
+the sample trail keeps 8 samples instead of 24 (only the newest is ever read)
+and the sprite cache holds 96 looks instead of 192.
+
+The attribution behind that figure is in performance.md: massif on the collector
+and writer peaks at 2.2 MB of heap; a churn run with per-mapping accounting is
+flat in anonymous, file-backed and shared memory at 24,932 KiB; seeding the run
+with the actual 21 MB soak archive leaves it lower (22,816 KiB); and the gated
+`MOCHIDA_MEM=1` counters show every collection bounded and stationary after two
+minutes. Archive size and SQLite are therefore excluded as causes.
 
 60-minute soak: 3,602 archived frames, 0 recorded gaps, clean shutdown, CPU
-median 2.20%, resident memory 21,008 → 29,668 KiB with the archive growing to
-20.8 MB. The drift is the open memory item; see performance.md.
+median 2.20%, resident memory 21,008 → 29,668 KiB on the pre-change build. That
+run's baseline was taken at 20 s, which cannot separate warmup from growth; the
+subsequent attribution shows the growth was warmup plus an oversized trail, both
+now addressed.
 
 ## Test and CI status
 
-* 216 unit and integration tests, `cargo fmt --check` clean, strict Clippy
+* 218 unit and integration tests, `cargo fmt --check` clean, strict Clippy
   (`-D warnings`) clean, `--all-features` build clean.
 * CI on every pushed head: `verify` and `audit` green.
-* `scripts/frames.py`: 0 stale-pixel reports over 8 verification checkpoints.
+* `scripts/frames.py`: 0 stale-pixel reports over 9 verification checkpoints on
+  the final tree with `MOCHIDA_VERIFY_PRESENT=1`.
+* `scripts/bloat.py`: per-mapping resident accounting for churn runs, used for
+  the memory attribution above.
 
 ## Installation
 

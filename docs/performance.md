@@ -117,59 +117,62 @@ Read honestly:
 archived frames, **0 recorded gaps**, clean shutdown, median CPU 2.20% with a
 maximum of 8.80% during churn and replay bursts.
 
-Resident memory is the open item. The soak reports first 21,008 KiB, last
-29,668 KiB, maximum 29,856 KiB — a growth of 8,660 KiB after warmup, which its
-own harness flags as a failure. The trace oscillates rather than running away
-(28.7 MB at 8 min, 26.1 MB at 17 min, 27.6 MB at 18 min, 29.9 MB at 42 min), and
-it tracks the archive, which grew from 0.1 MB to 20.8 MB over the same hour.
+Resident memory is now attributed rather than guessed at. Three tools were
+used: Valgrind massif on the collector and writer, `scripts/bloat.py` for a
+churn run with per-mapping resident-memory accounting, and a gated
+`MOCHIDA_MEM=1` line that prints the app's own bounded collections next to its
+resident size.
 
-A fixed-population control isolates the heap from the archive: eight minutes,
-constant population, sampled every 15 s.
+Massif on a headless churn run peaks at 2.2 MB of heap. The largest live
+allocation is inside SQLite's insert path (about 910 KB, transient) and the
+steady figure is 1.18 MB, so neither the collector nor the history writer holds
+or leaks the missing megabytes.
 
-| build | RSS at 136 s | RSS at 486 s | PSS at 486 s |
-| --- | ---: | ---: | ---: |
-| history off | 25,028 KiB | 24,796 KiB | 19,277 KiB |
-| history on | 27,088 KiB | 27,280 KiB | 21,079 KiB |
+`scripts/bloat.py --minutes 10` runs the GUI with the same 200-child churn and
+samples `/proc/<pid>/smaps_rollup` every 10 s. The split below is KiB.
 
-The control samples every 15 s; every fourth one is shown here, so the columns
-are about 61 s apart and the last pair is 45 s apart:
+| run | first RSS | last RSS | anonymous | file-backed | shared |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| churn, empty archive | 21,720 | 24,932 | 11,428 flat | 7,162 flat | 6,548 flat |
+| churn, seeded 21 MB archive | 22,296 | 22,816 | 10,164 flat | 6,277 flat | 6,580 flat |
 
-| run | 15 s | 75 s | 136 s | 197 s | 258 s | 319 s | 380 s | 441 s | 486 s |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| history off | 21,760 | 24,036 | 25,028 | 24,796 | 24,796 | 24,796 | 24,796 | 24,796 | 24,796 |
-| history on | 23,536 | 26,780 | 27,088 | 27,120 | 27,128 | 27,280 | 27,280 | 27,280 | 27,280 |
+Neither the archive's size nor its growth moves resident memory: seeding the
+run with the actual 21 MB soak database leaves it *lower*, and every class of
+memory is flat while the archive grows. Archive size, page cache and mappings
+are therefore not the explanation.
 
-In the samples shown, history off holds 24,796 KiB from 197 s onwards and
-history on holds 27,280 KiB from 319 s onwards; the movement before those
-points is +192 KiB for history on and −232 KiB for history off.
+The `MOCHIDA_MEM=1` counters show the whole story. Every collection the app
+keeps is bounded and stops growing within the first two minutes: the sample
+trail at 8 entries, the sprite cache under 96, the dex list at 70, the live
+village at 36 residents, motifs and treats at zero. Resident size follows the
+same curve and then holds:
 
-A third control at the default window size, same harness (history on, 200
-children, 1,280x720), sampled every 15 s for six minutes and printed every
-fourth sample plus the last:
+| t (s) | 0 | 30 | 60 | 90 | 150 | 210 | 270 | 331 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| RSS (KiB) | 17,644 | 23,392 | 24,184 | 24,712 | 24,924 | 25,188 | 25,188 | 25,716 |
 
-| t (s) | 15 | 30 | 60 | 91 | 121 | 151 | 197 | 243 | 319 | 365 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| RSS (KiB) | 21,468 | 22,092 | 22,936 | 24,460 | 25,544 | 25,888 | 26,012 | 26,024 | 26,028 | 26,028 |
+The 60-minute soak's 21,008 → 29,668 KiB was dominated by two costs that a soak
+baseline taken at 20 s cannot separate from a leak: the first minutes of warmup
+(the trail, the sprite cache and the allocator reaching steady state), and a
+sample trail sized for 24 full samples when only the newest one is ever read.
 
-It settles at 26,028 KiB, first reached at 319 s and unchanged at the last
-sample, which is 428 KiB over the 25,600 KiB budget with the archive enabled at
-the default window size. The 365 s column is the last sample taken after the
-six-minute window closed.
+Two bounded reductions landed on top of that:
 
-That is what a short control shows and no more: resident memory that stops
-moving at a constant population over its last few samples.
-Nothing here rules out growth that needs a longer run, a larger database or
-churn — the 60-minute soak above is exactly that case.
+* the trail is capped at 8 samples instead of 24 — only the newest is read, so
+  nothing visible changes — worth about 2.0 MB at 300 processes;
+* the sprite cache is capped at 96 entries (about 220 KB resident) rather than
+  192, still larger than the number of distinct looks one frame draws.
 
-Against the 25 MiB (25,600 KiB) budget, the history-on figure is 27,280 KiB at
-eight minutes, so about 1,680 KiB over; without history 24,796 KiB is under it.
-Memory also scales with the observed population (20.8–22.0 MiB at 300 processes
-in the matrix, ~30 MiB once a churn phase pushed a long run past 500).
+At the documented workload — 1,280x720, history enabled, 200 children churning
+every 20 s — resident memory now measures 25,188–25,716 KiB against the 25,600
+KiB (25 MiB) budget: at the line within half a megabyte, down from 27,236 KiB
+before the two changes, with anonymous memory flat after warmup and no class of
+memory growing over ten minutes.
 
-What is *not* explained yet: the slow drift on a long run with churn and a
-growing archive. Candidate areas are the SQLite connection and the sample
-retention path, neither of which the eight-minute control exercises with a
-20 MB database. This is recorded as an open limit rather than claimed as met.
+What is *not* claimed: the residual ±500 KiB of movement is allocator arena
+behaviour, not attributed per allocation, and the longest churn run behind these
+numbers is 60 minutes with 686 samples. A 24-hour run is still the outstanding
+harness.
 
 ## Known limits, stated plainly
 

@@ -740,3 +740,79 @@ fn the_popover_is_keyboard_reachable_and_leaves_with_its_tab() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn nicknames_follow_the_application_family_and_survive_a_restart() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let family = crate::identity::AppId {
+        key: "browser".into(),
+        label: "Browser".into(),
+        evidence: "executable".into(),
+        service: None,
+        verified: true,
+    };
+    let mut other = family.clone();
+    other.key = "editor".into();
+    let mut procs = ui.sample.procs.clone();
+    procs[2].app = Some(family.clone());
+    procs[3].app = Some(other);
+    ui.sample = Arc::new(Sample {
+        procs,
+        ..(*ui.sample).clone()
+    });
+    let pid = ui.sample.procs[2].id;
+    ui.select(pid);
+    ui.naming = Some(pid);
+    ui.name_buffer = "Sable".into();
+    ui.commit_name();
+    assert_eq!(
+        ui.cfg.nicknames.get("browser").map(String::as_str),
+        Some("Sable")
+    );
+    assert_eq!(ui.label_of(&ui.sample.procs[2]), "Sable");
+    assert_eq!(
+        ui.label_of(&ui.sample.procs[3]),
+        ui.sample.procs[3].display_name(),
+        "a name never follows a different family"
+    );
+    let stored = ui.cfg.clone();
+    assert_eq!(
+        stored.nicknames.get("browser").map(String::as_str),
+        Some("Sable")
+    );
+    ui.naming = Some(pid);
+    ui.name_buffer = String::new();
+    ui.commit_name();
+    assert!(
+        ui.cfg.nicknames.is_empty(),
+        "an empty name restores the family name"
+    );
+    Ok(())
+}
+
+#[test]
+fn zen_mode_hides_the_chrome_and_offers_a_way_back() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut b = Canvas::new(640, 360);
+    ui.draw(&mut b);
+    let full = ui.hits.len();
+    ui.key('.');
+    assert!(ui.zen);
+    let mut z = Canvas::new(640, 360);
+    ui.draw(&mut z);
+    assert!(
+        ui.hits.len() < full,
+        "zen drops the header and navigation hits"
+    );
+    let restore = ui
+        .hits
+        .iter()
+        .find(|h| matches!(h.action, Action::Key('.')))
+        .ok_or("zen must offer a clickable restore")?;
+    assert_eq!((restore.i, restore.j), (6, 360 - 17));
+    ui.escape();
+    assert!(!ui.zen, "Esc restores the interface");
+    Ok(())
+}
