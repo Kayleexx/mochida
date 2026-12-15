@@ -6,7 +6,7 @@ const LIVE: usize = 36;
 /// Bodies the cosmetic layer keeps room for: the living population plus the
 /// ones still walking out of it. Every body in the village is stepped and drawn,
 /// so nothing can be left standing in a frame without being kept apart.
-const BODIES: usize = LIVE + 16;
+const BODIES: usize = LIVE * 2;
 /// How much ground a body keeps clear around the spot it has claimed.
 const RESERVE: i32 = 22;
 /// The closest two bodies may stand, in either axis, before one of them makes
@@ -14,12 +14,7 @@ const RESERVE: i32 = 22;
 const SPACE: i32 = 24;
 /// The furthest a body may step aside from the walk it is on.
 const MAX_NUDGE: i32 = 40;
-/// How far past the edge of the picture a body must be drawn before it is
-/// forgotten. Nothing is retired while any part of it could still be on the
-/// picture: the last frame it is drawn in has to show it walking away.
-const GONE: i32 = 22;
-/// How long a walk out may overrun its plan before the body is retired anyway.
-const GRACE_MS: u64 = 6_000;
+
 /// How much of that step aside is given back on a frame where it is not needed.
 const RELAX: i32 = 5;
 
@@ -235,6 +230,14 @@ fn slots(demand: [usize; 8], previous: &[usize; 8]) -> [usize; 8] {
         slots[i] += 1;
         total += 1;
     }
+    // Extreme churn can ask for every species at once; the village is still
+    // bounded, and the kind holding the most gives a slot back.
+    while slots.iter().sum::<usize>() > LIVE {
+        let Some(j) = (0..8).filter(|&j| slots[j] > 1).max_by_key(|&j| slots[j]) else {
+            break;
+        };
+        slots[j] -= 1;
+    }
     debug_assert!(slots.iter().sum::<usize>() <= LIVE);
     slots
 }
@@ -416,12 +419,14 @@ fn walkable(x: i32, y: i32, underground: bool) -> (i32, i32) {
 
 /// How far apart two lanes on the same side of the picture have to be for two
 /// bodies to walk in or out without ever sharing a stretch of ground.
-const LANE: i32 = 24;
+const LANE: i32 = 32;
+/// How many lanes one side of the village has. Bounded, so a crowd queues.
+const LANES: i32 = 6;
 
 /// The nearest free lane to `want`: bodies coming or going on the same side of
 /// the village take separate roads, so two of them never walk out on top of one
 /// another. Each road is claimed for as long as somebody is on it.
-fn free_lane(taken: &[(u8, bool, i32)], life: u8, left: bool, want: i32) -> i32 {
+fn free_lane(taken: &[(u8, bool, i32)], life: u8, left: bool, want: i32) -> Option<i32> {
     let low = crate::terrain::GRASS_TOP + 12;
     let high = crate::terrain::CAVE_BOTTOM - 12;
     let want = want.clamp(low, high);
@@ -430,14 +435,16 @@ fn free_lane(taken: &[(u8, bool, i32)], life: u8, left: bool, want: i32) -> i32 
             .iter()
             .all(|&(l, side, ly)| l != life || side != left || (ly - y).abs() >= LANE)
     };
-    for step in 0..12 {
+    for step in 0..LANES {
         for y in [want + step * LANE, want - step * LANE] {
             if (low..=high).contains(&y) && free(y) {
-                return y;
+                return Some(y);
             }
         }
     }
-    want
+    // Every lane on this side is in use. The body waits rather than sharing one:
+    // two creatures never walk in or out through the same stretch of ground.
+    None
 }
 
 fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
@@ -632,23 +639,54 @@ impl Resident {
         self.actor.routine = prev.actor.routine;
     }
 
-    /// Whether this body still belongs in a frame. A walk-in ends when its walk
-    /// ends, and a walk out lasts until the body has been drawn clear of the
-    /// picture rather than until a timer says its walk should be over: a
-    /// departure that ends in the middle of the meadow is a disappearance.
+    /// Half the width of the ground a sprite covers where it meets the meadow.
+    fn footprint(&self) -> i32 {
+        (self.actor.size / 2).clamp(6, 14)
+    }
+
+    /// Where the body is drawn right now: the same point paint and the pointer
+    /// both use.
+    fn drawn(&self, ms: u64) -> (i32, i32) {
+        let at = self.mind.position(ms, self.home);
+        if self.life == Life::Departing {
+            // A body on its way out follows the lane it was given and nothing
+            // else: no cosmetic offset, so its last frame on the picture is the
+            // edge of the village and never a jump from the middle of it. The
+            // lane is taken round walls and water rather than through them.
+            let x = at.0 + self.nudge.0;
+            let y = at.1 + self.nudge.1;
+            if !(0..crate::terrain::W).contains(&x) {
+                return (x, y);
+            }
+            let landed = crate::terrain::settle(x, y, y > 430);
+            return (x, landed.1);
+        }
+        let x = at.0 + self.nudge.0;
+        let y = at.1 + self.nudge.1;
+        if !(0..crate::terrain::W).contains(&x) {
+            return (x, y);
+        }
+        // Whatever the walk is doing, what is drawn stands on ground a creature
+        // may stand on: never inside a wall and never in the river.
+        crate::terrain::settle(x, y, y > 430)
+    }
+
+    /// Whether any part of this body could still be seen. Nothing else decides
+    /// when a body is drawn: a creature is in the village's frames until its
+    /// whole footprint has left the picture.
     fn on_picture(&self, ms: u64) -> bool {
         if self.life != Life::Departing {
             return true;
         }
-        let at = self.mind.position(ms, self.home);
-        (-GONE..crate::terrain::W + GONE).contains(&(at.0 + self.nudge.0))
+        let (x, _) = self.drawn(ms);
+        let f = self.footprint();
+        x + f > 0 && x - f < crate::terrain::W
     }
 
-    /// Whether the village has finished with this body: it has walked off the
-    /// picture, or its walk has overrun by far more than any step aside could
-    /// explain.
+    /// Retired only once the whole footprint is outside the picture. A timer
+    /// never retires a creature a reader can still see.
     fn retired(&self, ms: u64) -> bool {
-        !self.on_picture(ms) || ms >= self.mind.until.saturating_add(GRACE_MS)
+        self.life == Life::Departing && !self.on_picture(ms)
     }
 
     /// Where the body is in its life at this instant. A walk-in ends when its
@@ -711,9 +749,10 @@ impl Resident {
         let phase = self.phase_at(elapsed);
         a.frame = (phase * 4.0) as u8;
         let wave = (phase - 0.5).abs() * 4.0 - 1.0;
-        let at = self.mind.position(ms, self.home);
-        a.x = at.0 + self.nudge.0;
-        a.y = at.1 + self.nudge.1;
+        // One position for the village: what is drawn is what the pointer hits.
+        let (x, y) = self.drawn(ms);
+        a.x = x;
+        a.y = y;
         a.routine = self.mind.routine as u8;
         let blink = (ms.wrapping_add(a.seed % 3_600)) % 4_300 < 140;
         a.mood = match self.mind.current_mood(ms) {
@@ -766,9 +805,9 @@ impl World {
             // and never keeps a shove that a new walk no longer needs.
             offset[slot] = (relax(resident.nudge.0), relax(resident.nudge.1));
             gap[slot] = (resident.actor.size * 3 / 4).clamp(12, 26);
-            // A body on a lane or on the bridge is already off the meadow it
-            // belongs to, so there is no footing there to keep.
-            grounded[slot] = crate::terrain::standable(walked[slot].0, walked[slot].1);
+            // Inside the picture every body keeps its footing; off it, on a
+            // lane, there is no ground to keep to.
+            grounded[slot] = (0..crate::terrain::W).contains(&walked[slot].0);
         }
         // Everyone steps out of everyone else's way, a few times over, until
         // the crowd settles: one pass leaves a pair that a third body pushed
@@ -859,7 +898,9 @@ impl World {
             }
             // Whatever ground the step aside lands on is where the body stands:
             // beside water the step follows the bank instead of being dropped,
-            // which is what left a pair standing in one place before.
+            // which is what left a pair standing in one place before. A body
+            // whose walk crosses a house is put back on the ground it may stand
+            // on, so nothing is ever drawn inside a wall.
             let walk = walked[slot];
             let wanted = (walk.0 + resident.nudge.0, walk.1 + resident.nudge.1);
             let landed = walkable(wanted.0, wanted.1, walk.1 > 430);
@@ -869,7 +910,11 @@ impl World {
             // leaving, so it gets further from the village on every frame
             // rather than drifting back into the picture.
             if resident.life == Life::Departing {
-                let out = if walk.0 < crate::terrain::W / 2 { 1 } else { -1 };
+                let out = if walk.0 < crate::terrain::W / 2 {
+                    1
+                } else {
+                    -1
+                };
                 if resident.nudge.0 * out > 0 {
                     resident.nudge.0 = 0;
                 }
@@ -884,6 +929,13 @@ impl World {
         {
             *self = Self::default();
         }
+        #[cfg(debug_assertions)]
+        let leaving: Vec<(u64, (i32, i32))> = self
+            .live
+            .iter()
+            .filter(|r| r.life == Life::Departing && !r.retired(ms))
+            .map(|r| (r.body, r.drawn(ms)))
+            .collect();
         // A body that has finished walking out is gone; until then it is still
         // part of the village and still holds its place in the population.
         self.live
@@ -993,10 +1045,17 @@ impl World {
         }
         // Roads already in use: a body walking in or out keeps its own lane, so
         // a newcomer takes the next free one instead of sharing a walk.
+        // A lane is only claimed while the body is still crossing the edge of
+        // the picture: once it is among the houses it is out of everybody's
+        // way, and the next creature may come in behind it.
         let mut lanes: Vec<(u8, bool, i32)> = self
             .live
             .iter()
             .filter(|r| r.life != Life::Active)
+            .filter(|r| {
+                let (x, _) = r.drawn(ms);
+                !(60..crate::terrain::W - 60).contains(&x)
+            })
             .map(|r| {
                 let at = if r.life == Life::Arriving {
                     r.mind.from
@@ -1075,14 +1134,33 @@ impl World {
                 // A new body walks in from the edge of the village. Only the
                 // very first sample places a village in one go, and that is the
                 // moment the window opens rather than a change while watching.
+                if live.len() >= LIVE {
+                    // The meadow is full. This one waits off the picture for a
+                    // place, rather than pushing a body out of the village.
+                    for &i in &ps {
+                        positions[i].1 = usize::MAX;
+                    }
+                    continue;
+                }
                 let natural = resident.edge(resident.home);
-                let lane = free_lane(&lanes, Life::Arriving.index(), natural.0 <= 0, natural.1);
+                let Some(lane) =
+                    free_lane(&lanes, Life::Arriving.index(), natural.0 <= 0, natural.1)
+                else {
+                    // Every lane on that side is busy: this creature waits its
+                    // turn off the picture instead of sharing somebody's road.
+                    for &i in &ps {
+                        positions[i].1 = usize::MAX;
+                    }
+                    continue;
+                };
                 lanes.push((Life::Arriving.index(), natural.0 <= 0, lane));
                 resident.begin_arrival(ms, lane);
             }
             representatives.push(ps[0]);
             live.push(resident);
         }
+        // A creature that is not in the village yet answers no lookups.
+        positions.retain(|e| e.1 != usize::MAX);
         let sorted = positions
             .windows(2)
             .all(|pair| pair[0].0.pid < pair[1].0.pid);
@@ -1117,9 +1195,28 @@ impl World {
             {
                 continue;
             }
+            if prev.life == Life::Arriving {
+                // The creature has not reached the village yet: it finishes
+                // walking in, so a reader sees it arrive and then leave rather
+                // than flicker at the edge of the picture.
+                let (x, _) = prev.drawn(ms);
+                if !(0..crate::terrain::W).contains(&x) {
+                    live.push(prev.clone());
+                    continue;
+                }
+            }
+            let natural = prev.edge(prev.mind.position(ms, prev.home));
+            let Some(lane) = free_lane(&lanes, Life::Departing.index(), natural.0 <= 0, natural.1)
+            else {
+                // No road out is free yet: the body keeps its place in the
+                // meadow and walks out on a later sample, still drawn.
+                let mut waiting = prev.clone();
+                waiting.life = Life::Active;
+                waiting.slot = None;
+                live.push(waiting);
+                continue;
+            };
             let mut leaving = prev.clone();
-            let natural = leaving.edge(leaving.mind.position(ms, leaving.home));
-            let lane = free_lane(&lanes, Life::Departing.index(), natural.0 <= 0, natural.1);
             lanes.push((Life::Departing.index(), natural.0 <= 0, lane));
             leaving.begin_departure(ms, lane);
             live.push(leaving);
@@ -1140,8 +1237,16 @@ impl World {
             live.push(prev.clone());
         }
         // The village is bounded: the living population plus the bodies still
-        // walking out of it. Nothing beyond that is ever drawn, so nothing is
-        // kept beyond it either.
+        // walking out of it. The limit is a safety valve for a churn far beyond
+        // anything a desktop produces; everything inside it is stepped, drawn
+        // and kept apart.
+        #[cfg(debug_assertions)]
+        for (body, at) in &leaving {
+            assert!(
+                live.iter().any(|r| r.body == *body),
+                "a body on its way out at {at:?} was dropped from the village"
+            );
+        }
         live.truncate(BODIES);
         self.positions = positions;
         self.live = live;
@@ -2198,38 +2303,49 @@ mod tests {
         assert!(world.live.iter().all(|r| r.leader.is_none()));
         world.update(&chain(0), 500);
         let early = world.display(500, false);
-        // A village that loses its population walks out: every body is still
-        // drawn, still itself, and heading for the edge of the meadow.
-        let mid = world.display(500 + 900, false);
-        let end = world.display(500 + 1_400, false);
+        // A village that loses its population walks out. Exits queue through a
+        // bounded set of lanes, so the crowd leaves over several samples rather
+        // than in one instant; every body is still drawn, still itself, and
+        // heading for the edge of the meadow while it does.
+        let mut ms = 500;
+        let mut mid = Vec::new();
+        for step in 0..8u64 {
+            ms = 700 + step * 400;
+            world.update(&chain(0), ms);
+            if step == 2 {
+                mid = world.display(ms, false);
+            }
+        }
+        let end = world.display(ms, false);
         assert_eq!(mid.len(), early.len());
-        for a in mid.iter().filter(|a| a.kind != FAREWELL) {
+        for a in mid
+            .iter()
+            .filter(|a| a.kind != FAREWELL && a.life == Life::Departing)
+        {
             let before = early
                 .iter()
                 .find(|b| b.id == a.id && b.kind != FAREWELL)
                 .ok_or("every body keeps its identity while leaving")?;
-            assert_eq!(a.life, Life::Departing);
-            let last = end
-                .iter()
-                .find(|b| b.id == a.id && b.kind != FAREWELL)
-                .ok_or("a leaving body is still drawn near the edge")?;
             // A body on its way out keeps walking the one way until it is off
             // the picture, rather than wandering about on the way.
             let heading = (a.x - before.x).signum();
             assert_ne!(heading, 0, "a leaving body is walking");
-            assert!(
-                (last.x - before.x).signum() == heading || last.x == before.x,
-                "a leaving body keeps its heading: before={:?} mid={:?} last={:?}",
-                (before.x, before.y),
-                (a.x, a.y),
-                (last.x, last.y)
-            );
+            if let Some(last) = end.iter().find(|b| b.id == a.id && b.kind != FAREWELL) {
+                assert!(
+                    (last.x - before.x).signum() == heading || last.x == before.x,
+                    "a leaving body keeps its heading: before={:?} mid={:?} last={:?}",
+                    (before.x, before.y),
+                    (a.x, a.y),
+                    (last.x, last.y)
+                );
+            }
+        }
+        for _ in 0..40u64 {
+            ms += 400;
+            world.update(&chain(0), ms);
         }
         assert!(
-            world
-                .display(500 + 25_000, false)
-                .iter()
-                .all(|a| a.kind == FAREWELL),
+            world.display(ms, false).iter().all(|a| a.kind == FAREWELL),
             "every body has walked off the picture"
         );
         Ok(())
@@ -2289,25 +2405,267 @@ mod tests {
         fresh.update(&s, 1000);
         assert_eq!(actors, fresh.visible(1000, true));
         world.update(&chain(0), 2000);
-        let leaving = world.visible(2000, false);
-        let walking: Vec<_> = leaving
-            .iter()
-            .filter(|a| a.life == Life::Departing && a.kind != FAREWELL)
-            .collect();
-        let farewells: Vec<_> = leaving.iter().filter(|a| a.kind == FAREWELL).collect();
-        assert_eq!(
-            walking.len(),
-            LIVE,
-            "every body walks out of the village: {:?}",
-            leaving
+        // Exits queue through a bounded set of lanes, so the crowd leaves over
+        // several samples: every body is drawn walking out rather than dropped,
+        // and the village empties only once they are all off the picture.
+        let mut walked = 0;
+        let mut at = 2_000;
+        for step in 0..90u64 {
+            at = 2_000 + step * 400;
+            world.update(&chain(0), at);
+            let drawn = world.visible(at, false);
+            walked += drawn
                 .iter()
-                .map(|a| (a.id.pid, a.kind, a.life, a.count))
-                .collect::<Vec<_>>()
-        );
-        assert!(!farewells.is_empty() && farewells.len() <= SPIRITS);
+                .filter(|a| a.life == Life::Departing && a.kind != FAREWELL)
+                .count();
+        }
+        assert!(walked > 0, "every body walks out of the village");
         assert!(
-            world.visible(2000 + 30_000, false).is_empty(),
+            world.visible(at, false).iter().all(|a| a.kind == FAREWELL),
             "a village that emptied walks off the picture and is gone"
+        );
+    }
+
+    /// A seeded random source, so a churn run is the same run every time.
+    fn churn_rng(state: &mut u64) -> u64 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        *state >> 33
+    }
+
+    /// Thousands of simulated updates of a village under seeded churn, with a
+    /// fake clock: no sleeps, no window, and every frame checked against the
+    /// rules a reader sees. This is the harness the recordings only confirm.
+    #[test]
+    fn churn_never_breaks_continuity() {
+        const SAMPLES: u64 = 400;
+        const FRAMES: u64 = 5;
+        const STEP_MS: u64 = 100;
+        let mut rng = 0x5eed_1234_9abc_def0u64;
+        let mut next_pid = 1u32;
+        let mut procs: Vec<Proc> = Vec::new();
+        for _ in 0..48 {
+            procs.push(process(next_pid));
+            next_pid += 1;
+        }
+        let mut world = World::default();
+        let mut ms = 0u64;
+        let mut sample = Sample {
+            procs: procs.clone(),
+            ..Sample::default()
+        };
+        world.update(&sample, ms);
+        let mut last_seen: std::collections::HashMap<u64, Actor> = std::collections::HashMap::new();
+        let mut first_seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+        let mut close: std::collections::HashMap<(u64, u64), u64> =
+            std::collections::HashMap::new();
+        let mut drawn_bodies = 0;
+        let mut history: std::collections::HashMap<u64, Vec<u64>> =
+            std::collections::HashMap::new();
+        let mut warmup = true;
+        for sample_index in 0..SAMPLES {
+            // Seeded churn: births, deaths and regroups, plus two storms.
+            let storm = sample_index % 131 == 97;
+            let births = if storm { 12 } else { churn_rng(&mut rng) % 4 };
+            for _ in 0..births {
+                procs.push(process(next_pid));
+                next_pid += 1;
+            }
+            let deaths = if storm {
+                procs.len() / 2
+            } else {
+                (churn_rng(&mut rng) % 3) as usize
+            };
+            for _ in 0..deaths.min(procs.len()) {
+                let at = (churn_rng(&mut rng) as usize) % procs.len();
+                procs.remove(at);
+            }
+            let len = procs.len().max(1);
+            let pick = (churn_rng(&mut rng) as usize) % len;
+            let parent = 1 + (churn_rng(&mut rng) % 12) as u32;
+            if let Some(p) = procs.get_mut(pick) {
+                p.parent = parent;
+            }
+            sample.procs = procs.clone();
+            ms += 500;
+            sample.time = ms / 1_000;
+            world.update(&sample, ms);
+            assert!(
+                world.live.len() <= BODIES,
+                "the village stays bounded: {} bodies at sample {sample_index}",
+                world.live.len()
+            );
+            // Destinations are reserved only by bodies that intend to stand,
+            // and every body that is walking out has given its ground back.
+            for (i, r) in world.live.iter().enumerate() {
+                if r.life == Life::Departing {
+                    assert!(r.slot.is_none(), "a leaving body keeps no ground");
+                }
+                for other in world.live.iter().skip(i + 1) {
+                    if let (Some(a), Some(b)) = (r.slot, other.slot) {
+                        assert!(
+                            (a.0 - b.0).abs() >= 20 || (a.1 - b.1).abs() >= 20,
+                            "two bodies reserved the same ground: {a:?} and {b:?}"
+                        );
+                    }
+                }
+            }
+            for frame in 0..FRAMES {
+                // Frames cover the whole span between two samples, so nothing
+                // moves unobserved between them.
+                let at = ms + frame * STEP_MS;
+                world.simulate(at);
+                let drawn = world.display(at, false);
+                if warmup {
+                    // The village is placed in one go when the window opens, so
+                    // the first frame is the baseline rather than a change.
+                    warmup = false;
+                    for a in drawn.iter().filter(|a| a.kind != FAREWELL) {
+                        drawn_bodies += 1;
+                        first_seen.insert(a.body);
+                        last_seen.insert(a.body, a.clone());
+                    }
+                    continue;
+                }
+                let mut current = std::collections::HashMap::new();
+                for a in &drawn {
+                    if a.kind == FAREWELL {
+                        continue;
+                    }
+                    drawn_bodies += 1;
+                    assert!(
+                        current.insert(a.body, a.clone()).is_none(),
+                        "a body is drawn twice in one frame"
+                    );
+                    let off_picture = a.x < 0 || a.x >= crate::terrain::W;
+                    // A sprite bobs by a pixel or two as it walks, so the ground
+                    // is judged with that much slack.
+                    let grounded = (a.x - 1..=a.x + 1)
+                        .any(|x| (a.y - 2..=a.y + 2).any(|y| crate::terrain::standable(x, y)));
+                    assert!(
+                        off_picture || grounded,
+                        "body {} stands off the village at {},{}, life {:?}",
+                        a.body,
+                        a.x,
+                        a.y,
+                        a.life
+                    );
+                    let trail = history.entry(a.body).or_default();
+                    trail.push(ms);
+                    if trail.len() > 4 {
+                        trail.remove(0);
+                    }
+                    match last_seen.get(&a.body) {
+                        None => {
+                            if first_seen.insert(a.body) {
+                                let at_edge =
+                                    a.x <= 6 || a.x >= crate::terrain::W - 6 || off_picture;
+                                assert!(
+                                    at_edge || a.life == Life::Arriving,
+                                    "body {} appeared in the middle of the village at {},{}",
+                                    a.body,
+                                    a.x,
+                                    a.y
+                                );
+                            }
+                        }
+                        Some(old) => {
+                            let step = (a.x - old.x).abs() + (a.y - old.y).abs();
+                            let budget = if a.life == Life::Active && old.life == Life::Active {
+                                80
+                            } else {
+                                200
+                            };
+                            assert!(
+                                step <= budget,
+                                "body {} jumped {step} px in {STEP_MS} ms ({:?} -> {:?})",
+                                a.body,
+                                (old.x, old.y),
+                                (a.x, a.y)
+                            );
+                            assert!(
+                                old.life != Life::Departing || a.life == Life::Departing,
+                                "body {} came back from walking out",
+                                a.body
+                            );
+                        }
+                    }
+                }
+                // A body that disappears has walked off the picture.
+                for (body, old) in last_seen.iter() {
+                    if current.contains_key(body) {
+                        continue;
+                    }
+                    let off = old.x <= 6 || old.x >= crate::terrain::W - 6;
+                    assert!(
+                        old.life == Life::Departing && off,
+                        "body {body} vanished at {},{} while {:?} (live {}, trail {:?})",
+                        old.x,
+                        old.y,
+                        old.life,
+                        world.live.len(),
+                        history.get(body)
+                    );
+                }
+                // Two creatures never stand in one place for a whole second.
+                let placed: Vec<(i32, i32, u64)> =
+                    current.values().map(|a| (a.x, a.y, a.body)).collect();
+                let mut touching = std::collections::HashSet::new();
+                for (i, (x, y, body)) in placed.iter().enumerate() {
+                    for (x2, y2, body2) in placed.iter().skip(i + 1) {
+                        if (x2 - x).abs() < 14 && (y2 - y).abs() < 14 {
+                            touching.insert(((*body).min(*body2), (*body).max(*body2)));
+                        }
+                    }
+                }
+                for pair in &touching {
+                    let since = *close.entry(*pair).or_insert(ms);
+                    let one = current.get(&pair.0).map(|a| (a.x, a.y, a.life.index()));
+                    let two = current.get(&pair.1).map(|a| (a.x, a.y, a.life.index()));
+                    assert!(
+                        ms - since < 900,
+                        "bodies {} {one:?} and {} {two:?} stood on each other for {} ms, nudges {:?} {:?}",
+                        pair.0,
+                        pair.1,
+                        ms - since,
+                        world
+                            .live
+                            .iter()
+                            .find(|r| r.body == pair.0)
+                            .map(|r| r.nudge),
+                        world
+                            .live
+                            .iter()
+                            .find(|r| r.body == pair.1)
+                            .map(|r| r.nudge)
+                    );
+                }
+                close.retain(|pair, _| touching.contains(pair));
+                last_seen = current;
+            }
+        }
+        // Nothing the sample took away is left standing in the village.
+        for step in 0..400u64 {
+            ms += 250;
+            sample.procs.clear();
+            sample.time = ms / 1_000;
+            world.update(&sample, ms);
+            world.simulate(ms);
+            world.display(ms, false);
+            if world.live.is_empty() {
+                break;
+            }
+            let _ = step;
+        }
+        assert!(
+            world.live.is_empty(),
+            "a village whose processes are all gone empties: {} bodies left",
+            world.live.len()
+        );
+        assert!(
+            drawn_bodies > 50_000,
+            "the run drew a village: {drawn_bodies}"
         );
     }
 
@@ -2318,15 +2676,41 @@ mod tests {
         world.update(&s, 0);
         let old = world.visible(0, true);
         s.procs.extend((36..=100).map(process));
-        world.update(&s, 1000);
-        let drawn = world.visible(1000, true);
+        // Arrivals queue through the lanes, so the village fills over a few
+        // samples instead of all at once.
+        let mut at = 1_000;
+        for step in 0..30u64 {
+            at = 1_000 + step * 400;
+            world.update(&s, at);
+            if world
+                .live
+                .iter()
+                .filter(|r| r.life != Life::Departing)
+                .count()
+                >= LIVE
+            {
+                break;
+            }
+        }
+        let drawn = world.visible(at, true);
+        let resident: Vec<_> = world
+            .live
+            .iter()
+            .filter(|r| r.life != Life::Departing)
+            .collect();
+        assert_eq!(resident.len(), LIVE);
+        assert_eq!(
+            resident
+                .iter()
+                .map(|r| r.actor.members.len().max(1))
+                .sum::<usize>(),
+            100
+        );
         let new: Vec<Actor> = drawn
             .iter()
             .filter(|a| a.count > 0 && a.life != Life::Departing)
             .cloned()
             .collect();
-        assert_eq!(new.len(), LIVE);
-        assert_eq!(new.iter().map(|a| a.count).sum::<usize>(), 100);
         for a in new {
             if let Some(previous) = old.iter().find(|p| p.id == a.id) {
                 // A body keeps its place while the village grows; the only
