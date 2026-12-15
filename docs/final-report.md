@@ -114,8 +114,9 @@ minutes. Archive size and SQLite are therefore excluded as causes.
 60-minute soak: 3,602 archived frames, 0 recorded gaps, clean shutdown, CPU
 median 2.20%, resident memory 21,008 → 29,668 KiB on the pre-change build. That
 run's baseline was taken at 20 s, which cannot separate warmup from growth; the
-subsequent attribution shows the growth was warmup plus an oversized trail, both
-now addressed.
+subsequent attribution shows the growth was warmup plus a larger sprite cache and
+a procfs read in the paint path, all three now addressed; the trail keeps its
+full depth because the live views read it.
 
 ## Test and CI status
 
