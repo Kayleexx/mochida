@@ -1360,6 +1360,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         health_details: false,
         cursor: (-1, -1),
         notice: String::new(),
+        quiet: false,
         until: boot,
         stale: false,
         received: boot,
@@ -1692,6 +1693,8 @@ struct Stage {
     health_details: bool,
     cursor: (i32, i32),
     notice: String,
+    /// The notice belongs in the header strip, not over the landscape.
+    quiet: bool,
     until: Instant,
     stale: bool,
     received: Instant,
@@ -1807,6 +1810,15 @@ impl Stage {
     }
     fn alert(&mut self, text: impl Into<String>) {
         self.notice = text.into();
+        self.quiet = false;
+        self.until = Instant::now() + Duration::from_secs(4)
+    }
+
+    /// Say something small in the header instead of a toast over the meadow:
+    /// frame pacing notices should not cover the village they are about.
+    fn alert_quiet(&mut self, text: impl Into<String>) {
+        self.notice = text.into();
+        self.quiet = true;
         self.until = Instant::now() + Duration::from_secs(4)
     }
     fn request(&mut self, j: Job) {
@@ -1868,7 +1880,12 @@ impl Stage {
             .and_then(|a| self.sample.procs.iter().find(|p| p.id == a.id))
             .map_or_else(|| "a resident".to_string(), |p| self.label_of(p));
         let key = self.sample.time ^ self.village.next;
-        self.alert(mascot_line(key, &name, note));
+        let line = mascot_line(key, &name, note);
+        if matches!(note, Note::Slow) {
+            self.alert_quiet(line)
+        } else {
+            self.alert(line)
+        }
     }
 
     fn open(&mut self, t: Tab) {

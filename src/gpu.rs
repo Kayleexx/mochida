@@ -93,7 +93,6 @@ pub(crate) struct Gpu {
     /// a few samples later, instead of every process on every sample.
     slots: usize,
     offset: usize,
-    seen: usize,
     nodes: usize,
     cursor: usize,
 }
@@ -109,7 +108,6 @@ impl Gpu {
             budget: 0,
             slots: 0,
             offset: 0,
-            seen: 0,
             nodes: 0,
             cursor: 0,
         }
@@ -131,30 +129,33 @@ impl Gpu {
         self.last = Some(now);
         self.current.clear();
         let present = Path::new("/dev/dri").exists();
-        self.nodes = self.seen.max(1);
-        self.seen = 0;
-        self.offset = self.cursor % self.nodes;
-        self.cursor = self.cursor.wrapping_add(GPU_SLICE);
         self.slots = if present { GPU_SLICE } else { 0 };
         self.budget = if present { GPU_FDS } else { 0 };
         true
     }
 
-    pub(crate) fn probing(&self) -> bool {
-        self.budget > 0
+    /// Choose this scan's slice from the number of processes about to be read,
+    /// so the window moves over the whole population instead of only over the
+    /// processes that happened to be probed last time.
+    pub(crate) fn plan(&mut self, population: usize) {
+        self.nodes = population.max(1);
+        self.offset = self.cursor % self.nodes;
+        self.cursor = self.cursor.wrapping_add(GPU_SLICE);
+    }
+
+    /// Whether this process is in the slice being read now. Deciding by
+    /// process id rather than by call order lets the sampler keep its cheap
+    /// path for every other process instead of opening every directory.
+    pub(crate) fn wants(&self, id: Id) -> bool {
+        if self.slots == 0 {
+            return false;
+        }
+        let slot = (id.pid as usize + self.nodes - self.offset) % self.nodes;
+        slot < GPU_SLICE
     }
 
     pub(crate) fn observe(&mut self, dir: &File, id: Id) {
-        let index = self.seen;
-        self.seen += 1;
         if self.budget == 0 || self.slots == 0 {
-            return;
-        }
-        // The slice wraps: starting at `offset` and running `GPU_SLICE` places
-        // forward covers every process over a few intervals, without the tail or
-        // the head of the list ever going unread.
-        let position = (index + self.nodes - self.offset) % self.nodes;
-        if position >= GPU_SLICE {
             return;
         }
         self.slots -= 1;

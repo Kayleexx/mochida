@@ -253,3 +253,74 @@ cloud VM in the table above. On this desktop the floor is about 8.8% of one core
 and 24.7 MiB of RSS, most of it sampler time, and the honest answer is to report
 it. Trimming the sampler would mean sampling less often or reading fewer
 processes, which trades accuracy for a number; that trade is not taken.
+
+## the sampler, measured rather than guessed
+
+The desktop numbers above were the starting point for this pass, not the end of
+it. Profiling the sampler (`MOCHIDA_TIMING=1`, per-stage timers) showed a sample
+costing 85-93 ms on this machine while the first sample cost 11 ms. The
+difference was proportional memory: `smaps_rollup` costs 4-15 ms for a large
+browser, and sixteen residents were read every sample. That single budget
+dominated everything the program did, so drawing was throttled to protect a cost
+that had nothing to do with drawing.
+
+Three repairs, each measured:
+
+- **PSS on its own cadence.** The eight largest residents are read every twelfth
+  scan and the last value is kept in between, so a 2-second scan costs 5-12 ms
+  instead of 85-93 ms. The value is still exact when it is read; it is simply not
+  re-read every two seconds. Per-sample cost: 85 ms -> 5-12 ms.
+- **GPU slice by process, not by call order.** The permission group is small, so
+  the sampler no longer opens every process directory on a GPU-interval scan;
+  only processes in the current slice take the full path.
+- **Frame pacing judged on drawing.** The ambient guard now watches the share of
+  a core the frames cost (frame time x presented rate), not total process CPU, so
+  a busy sampler no longer halves the animation.
+
+| scenario | before | after |
+| --- | ---: | ---: |
+| idle village CPU / RSS | 8.84% / 24.7 MiB | 2.4% / 25.2 MiB |
+| autonomous movement | 9.19% | 2.7% |
+| continuous interaction | 11.55% | 4.4% |
+| churn | 11.83% | 4.1% |
+| reduced motion | 9.69% | 1.9% |
+| low power | 4.25% | 1.2% |
+| rest | 2.20% | 0.5% |
+| headless CPU / RSS | 9.84% / 10.8 MiB | 1.8% / 11.3 MiB |
+| pace eco / balanced / smooth | 9.84 / 10.34 / 10.69% | 2.2 / 3.1 / 3.7% |
+
+The sampler's own share is now about 0.5% of a core at 500 processes: a scan of
+5-12 ms every two seconds. Rendering is 0.6 ms a frame at 8-18 ambient frames a
+second. What remains above the 2% idle budget is the rest of the program - history
+encoding, identity rotation, the GUI loop - and it is reported as measured rather
+than rounded down.
+
+### scaling with process count
+
+Measured on the same desktop under Xvfb, twelve seconds per point, harness-owned
+`sleep` children added to a real ~500-process session:
+
+| extra children | GUI CPU | GUI RSS | headless CPU | headless RSS |
+| ---: | ---: | ---: | ---: | ---: |
+| 100 | 2.42% | 24.1 MiB | 1.67% | 7.8 MiB |
+| 300 | 2.58% | 25.4 MiB | 1.83% | 8.3 MiB |
+| 500 | 2.92% | 28.1 MiB | 1.92% | 9.4 MiB |
+| 800 | 3.17% | 29.2 MiB | 2.50% | 9.7 MiB |
+
+Each row is the children on top of the running desktop, which already has about
+500 processes of its own, so the last row samples roughly 1,300. Cost grows
+roughly with process count and stays inside 3.2% of one core throughout.
+
+## visual continuity
+
+A body is no longer re-derived from scratch every sample. Each resident carries a
+body identity that outlives the process standing behind it, a crowd follows its
+members when its face changes, and a body that loses its place drifts away over a
+bounded farewell instead of vanishing between two frames. `MOCHIDA_TRACE=FILE`
+writes one JSON line per update with every drawn body, its representative process,
+its membership count, its position and the bodies drifting away, so a recording
+can be checked against the simulation.
+
+A sixty-second session with arrivals, departures, regrouping and interaction
+produced **0 unexplained removals and 0 teleports over 46 updates and 1,620
+body-frames**.

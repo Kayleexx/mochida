@@ -168,11 +168,35 @@ impl Stage {
             }
             cols.push((name, cx, width));
         }
+        let scope = if self.members.is_empty() {
+            String::new()
+        } else {
+            let mut apps: Vec<&str> = self
+                .members
+                .iter()
+                .filter_map(|id| {
+                    self.sample
+                        .procs
+                        .iter()
+                        .find(|p| p.id == *id)
+                        .and_then(|p| p.app.as_ref())
+                        .map(|a| a.label.as_str())
+                })
+                .collect();
+            apps.sort_unstable();
+            apps.dedup();
+            let of = match apps.as_slice() {
+                [] => "unresolved processes".to_string(),
+                [one] => format!("processes of {one}"),
+                many => format!("{} different applications", many.len()),
+            };
+            format!(" / this group: {of} (Esc clears)")
+        };
         b.label(
             l + 3,
             y + 54,
             &format!(
-                "Name  /  {}  /  by {}",
+                "Name  /  {}  /  by {}{scope}",
                 profile::plural(n, "row", "rows"),
                 self.list.sort.label()
             ),

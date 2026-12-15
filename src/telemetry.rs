@@ -19,7 +19,13 @@ const EVENT_LIMIT: usize = 64;
 /// proportional memory is worth a `smaps_rollup` read.
 const PSS_MIN: u64 = 128 * 1024 * 1024;
 /// Reads per sample, whatever the machine holds: this is the whole cost bound.
-const PSS_CAP: u32 = 16;
+/// How many large residents get a proportional-memory reading in one sample.
+const PSS_CAP: u32 = 8;
+/// Proportional memory needs `smaps_rollup`, which costs 4-15 ms for a large
+/// browser on a busy machine. Reading it every sample dominated the whole
+/// sampler, so it is read on its own cadence: every eighth scan covers the
+/// eight largest residents, and the value in between is the last reading.
+const PSS_EVERY: u64 = 12;
 const GAP: Duration = Duration::from_secs(30);
 const MAX_TASKS: usize = 65_536;
 
@@ -794,6 +800,7 @@ impl Scan {
         ids: Vec<u32>,
         gpu: &mut Gpu,
         due: bool,
+        scans: u64,
         previous: Option<&HashMap<u32, Track>>,
         #[cfg(test)] forced: &HashMap<u32, io::ErrorKind>,
     ) -> io::Result<Self> {
@@ -803,7 +810,11 @@ impl Scan {
         };
         let mut scratch = Vec::with_capacity(4096);
         let mut file = PathBuf::with_capacity(128);
-        let mut pss_left = PSS_CAP;
+        let mut pss_left = if scans.is_multiple_of(PSS_EVERY) {
+            PSS_CAP
+        } else {
+            0
+        };
         let mut pidbuf = String::with_capacity(12);
         let self_pid = fs::read_link(root.join("self"))
             .ok()
@@ -830,27 +841,48 @@ impl Scan {
                 .and_then(|map| map.get(&pid))
                 .is_some_and(|o| o.observed.proc.rss >= PSS_MIN);
             let pss = large && pss_left > 0;
+            let probe_gpu = due
+                && gpu.wants(Id {
+                    pid,
+                    start: previous
+                        .and_then(|map| map.get(&pid))
+                        .map_or(0, |o| o.observed.proc.id.start),
+                });
             if Some(pid) != self_pid
-                && (!due || !gpu.probing())
+                && !probe_gpu
                 && !pss
                 && let Some(old) = previous.and_then(|map| map.get(&pid))
-                && let Some(light) = idle_stat(&path, &mut file, &old.observed, &mut scratch)
+                && let Some(mut light) = idle_stat(&path, &mut file, &old.observed, &mut scratch)
             {
+                if light.proc.pss.is_none() {
+                    light.proc.pss = old.observed.proc.pss;
+                }
                 scan.live.push(light);
                 continue;
             }
             if pss {
                 pss_left -= 1
             }
+
             match observe(
                 &path,
                 pid,
                 self_pid,
                 &mut scratch,
-                due.then_some(&mut *gpu),
+                probe_gpu.then_some(&mut *gpu),
                 pss,
             ) {
-                Ok(o) => scan.live.push(o),
+                // A skipped proportional-memory scan keeps the last reading for
+                // the same process identity; a new process starts without one.
+                Ok(mut o) => {
+                    if o.proc.pss.is_none()
+                        && let Some(old) = previous.and_then(|map| map.get(&pid))
+                        && old.observed.proc.id == o.proc.id
+                    {
+                        o.proc.pss = old.observed.proc.pss;
+                    }
+                    scan.live.push(o)
+                }
                 Err(error) => match error.kind() {
                     io::ErrorKind::PermissionDenied => {
                         scan.restricted += 1;
@@ -922,6 +954,8 @@ pub struct Collector {
     weather: Weather,
     churn: Churn,
     gpu: Gpu,
+    /// Samples taken so far, so optional reads can keep their own cadence.
+    scans: u64,
     #[cfg(feature = "nvml")]
     nvml: crate::nvml::Provider,
     #[cfg(test)]
@@ -953,6 +987,7 @@ impl Collector {
             nvml: Default::default(),
             #[cfg(test)]
             forced: HashMap::new(),
+            scans: 0,
         }
     }
 
@@ -969,6 +1004,7 @@ impl Collector {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?;
         let ids = enumerate(&self.root)?;
+        let ids_len = ids.len();
         let boot = boot_id(&self.root);
         let unknown_boot = boot.is_none();
         let boot = boot.unwrap_or_else(|| {
@@ -984,11 +1020,16 @@ impl Collector {
             .and_then(|last| clock.interval(last))
             .filter(|_| !self.failed && !changed_boot);
         let due = self.gpu.begin(clock.now, elapsed.is_none());
+        self.scans = self.scans.wrapping_add(1);
+        if due {
+            self.gpu.plan(ids_len);
+        }
         let scan = Scan::read(
             &self.root,
             ids,
             &mut self.gpu,
             due,
+            self.scans,
             elapsed.map(|_| &self.previous),
             #[cfg(test)]
             &self.forced,

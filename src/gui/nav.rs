@@ -70,6 +70,10 @@ impl Stage {
         b.text(left + 4, 12, &state, INK);
         self.hit(left, 8, sw, 15, Action::Open(Tab::Events));
         left += sw + 7;
+        if self.quiet && !self.notice.is_empty() {
+            b.label(left, 12, &self.notice, MOSS, 1, (w - left - 260).max(40));
+            left += self.notice.chars().count() as i32 * 6 + 12;
+        }
         let mut end = w - 10;
         for (label, action) in [
             (

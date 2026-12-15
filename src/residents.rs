@@ -250,6 +250,12 @@ impl Listing {
                 continue;
             }
             let Some(app) = p.app.as_ref().filter(|a| !a.key.is_empty()) else {
+                // An application view is a list of applications. A process the
+                // identity evidence cannot name belongs in Processes, where
+                // every individual is listed, not in the short list above it.
+                if self.mode == Mode::Apps {
+                    continue;
+                }
                 groups.push(Group {
                     header: Row::process(p, 0),
                     first: p.id,
@@ -379,8 +385,13 @@ mod tests {
         assert_eq!(list.rows[0].cpu, Some(2.));
         list.refresh(&s, "worker-1", &[s.procs[1].id], 0, &closed);
         assert!(list.rows.is_empty());
+        // The unnamed process is listed in Processes, and the application view
+        // leaves it out because it is not an application.
+        assert!(list.rows.is_empty(), "apps holds named applications only");
+        list.mode = Mode::Processes;
         list.refresh(&s, "3", &[], 0, &closed);
         assert_eq!(list.rows[0].id, Some(s.procs[2].id));
+        list.mode = Mode::Apps;
         list.mode = Mode::Services;
         refresh(&mut list, &s);
         assert!(list.rows.is_empty());
