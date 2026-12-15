@@ -23,15 +23,28 @@ impl Field<'_> {
         let cx = self.origin.0 + x * z + z / 2;
         let cy = self.origin.1 + y * z + z / 2;
         let (rx, ry) = (radii.0 * z, radii.1 * z);
+        if rx <= 0 || ry <= 0 {
+            return;
+        }
+        // One reciprocal per axis replaces a division per pixel, which is what
+        // made a lantern heavy enough to show up in the frame budget.
+        self.canvas.touch(cx - rx, cy - ry, rx * 2, ry * 2);
+        let (rx2, ry2) = ((rx * rx) as i64, (ry * ry) as i64);
+        let (mx, my) = ((256i64 << 32) / rx2, (256i64 << 32) / ry2);
         let b = &mut self.canvas;
         for j in (cy - ry).max(0)..(cy + ry).min(b.h) {
-            let row = 256 - 256 * (j - cy).pow(2) / (ry * ry);
+            let dy = (j - cy) as i64;
+            let row = 256 - ((dy * dy * my) >> 32) as i32;
+            if row <= 0 {
+                continue;
+            }
             for i in (cx - rx).max(0)..(cx + rx).min(b.w) {
-                let d = row - 256 * (i - cx).pow(2) / (rx * rx);
+                let dx = (i - cx) as i64;
+                let d = row - ((dx * dx * mx) >> 32) as i32;
                 if d <= 0 {
                     continue;
                 }
-                let t = (d * strength / 256) as u32;
+                let t = (d * strength / 256).clamp(0, 256) as u32;
                 let p = &mut b.data[(j * b.w + i) as usize];
                 let mix = |shift: u32| {
                     (((*p >> shift & 255) * (256 - t) + (color >> shift & 255) * t) >> 8) << shift
@@ -118,7 +131,7 @@ pub fn decorate(
             field.glow(x, y, (12, 12), 0xffba56, 62 + sway(t + x, 24));
             field.mark(x - 2, y - 1, 2, 3, 0xffed9a);
         }
-        for i in 0..30 {
+        for i in 0..14 {
             let x = 22 + (i * 197) % 910 + sway(t / 2 + i * 5, 9);
             let y = 266 + (i * i * 43) % 146 + sway(t / 3 + i * 7, 6);
             let pulse = sway(t + i * 7, 65);
@@ -128,7 +141,7 @@ pub fn decorate(
             }
         }
     } else {
-        for i in 0..44 {
+        for i in 0..22 {
             let age = (t + i * 47) % 201;
             let x = (i * 173 + age * if windy { 3 } else { 1 } + sway(t / 2 + i, 6)) % 960;
             let y = 124 + (i * 73) % 98 + age;
@@ -139,7 +152,7 @@ pub fn decorate(
     let tick = (ms / 40 % 1_000_000) as i32;
     match weather {
         Some("Rain") => {
-            for i in 0..190 {
+            for i in 0..120 {
                 let x = (i * 223 + tick) % 960;
                 let y = (i * i * 41 + tick * 6) % 422;
                 let c = if night { 0x839ec5 } else { 0xbddcea };
@@ -256,12 +269,12 @@ mod tests {
             a.kind = kind;
             for frame in 0..4 {
                 a.frame = frame;
-                let original = art::sprite(kind, 0, frame, false);
+                let original = art::sprite(kind, 0, frame, false, 0);
                 let mut blink = original;
                 pose(&a, &mut blink, 0);
                 assert_eq!(blink == original, matches!(kind, 6 | 8));
                 assert_eq!(blink.map(|c| c == 0), original.map(|c| c == 0));
-                let mut sleeping = art::sprite(kind, 0, frame, true);
+                let mut sleeping = art::sprite(kind, 0, frame, true, 0);
                 let asleep = sleeping;
                 a.sleep = true;
                 pose(&a, &mut sleeping, 0);

@@ -7,6 +7,51 @@ use std::{
 };
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// How much of the machine the animation may use. Eco gives the machine more
+/// room and the village less; Smooth spends more on frames. Balanced is the
+/// default and lets the measured loop decide inside the documented budget.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pace {
+    Eco,
+    #[default]
+    Balanced,
+    Smooth,
+}
+
+impl Pace {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Eco => "eco",
+            Self::Balanced => "balanced",
+            Self::Smooth => "smooth",
+        }
+    }
+    /// Microseconds of one core per second the ambient frames may spend.
+    pub fn share_us(self) -> u64 {
+        match self {
+            Self::Eco => 3_000,
+            Self::Balanced => 6_000,
+            Self::Smooth => 12_000,
+        }
+    }
+    /// How long an interaction keeps the full frame rate afterwards.
+    pub fn burst_ms(self) -> u64 {
+        match self {
+            Self::Eco => 600,
+            Self::Balanced => 1_200,
+            Self::Smooth => 2_500,
+        }
+    }
+    pub fn next(self) -> Self {
+        match self {
+            Self::Eco => Self::Balanced,
+            Self::Balanced => Self::Smooth,
+            Self::Smooth => Self::Eco,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -29,6 +74,7 @@ pub struct Config {
     pub mib: u32,
     pub low_power: bool,
     pub reduced_motion: bool,
+    pub pace: Pace,
     pub weather: bool,
     pub night: bool,
     pub fps: u32,
@@ -76,6 +122,7 @@ impl Default for Config {
             mib: 100,
             low_power: false,
             reduced_motion: false,
+            pace: Pace::default(),
             weather: true,
             night: false,
             fps: 30,

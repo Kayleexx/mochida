@@ -165,6 +165,17 @@ Groups with no local capability report `skipped`, never a pass. It requires no
 root and changes nothing on the host; `--notify` sends exactly one test
 notification and `--gpu-workload` runs one bounded child.
 
+`scripts/matrix.py` runs the twelve qualification scenarios (idle, autonomous
+movement, interaction, treats, bell, night, churn, pocket, reduced motion, low
+power, rest, headless) and prints CPU, RSS, PSS, frame percentiles, the
+presented rate and measured input latency for each:
+
+    xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/matrix.py /tmp/matrix
+
+`scripts/village.py` drives the cosmetic layer under Xvfb (care panel, petting,
+a treat, the ball, the bell, night) and records an 18-second clip, so village
+claims are backed by the real application rather than by mockups.
+
 `scripts/soak.py` is the bounded long-run pass with fixed ladders
 (`smoke` 15 min, `stability` 1 h, `long` 6 h, `release` 24 h). It records RSS,
 PSS, CPU, threads, frames, recorded breaks, database and WAL size and process

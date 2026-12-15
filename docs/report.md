@@ -248,6 +248,22 @@ With pocket: 1.32%, 20,304/15,805 KiB. Resting: 0.16%, 20,548/15,999 KiB.
 Shared-process RSS includes normal history and allocator growth, not just
 the second surface. [Actual pocket](everyday/pocket.png).
 
+## Final Linux refinement pass
+
+Root causes, repairs and the full scenario matrix are in
+[frame pacing](performance.md). In short: the frame path did a division per
+pixel and a fill call per sprite pixel, regenerated every sprite every frame,
+scanned all processes per resident, and uploaded the whole window each frame;
+the ambient rate was a fixed floor rather than a measured loop. All five are
+fixed, residents now ease into and out of a walk, and the rate follows the
+application's own CPU share instead of a constant.
+
+Ambient scenarios hold 1.33–2.13% of one core at 4–8 fps with 0.64–0.80 ms
+frames; interactions run at 29.7 fps for a bounded burst (4.2–4.4%); headless
+stays at 1.60% and 9,068 KiB. The mascot gained deterministic lines for
+returns, waking, the frame guard and unavailable capabilities, none of which
+state a number the observation does not back.
+
 ## Village refinement pass
 
 **Matched 90-second X11 runs:** 1.95% → 1.73% of one CPU, 19.46 → 19.71 MiB median RSS. The adaptive guard was at 4 FPS, not 30. Input-to-XDamage p50/p95 changed from 200.09/200.66 to 2.03/2.38 ms in a separate 4 FPS test. Headless RSS 7.78 MiB; rest CPU 0.40% with five-second intervals confirmed. The 10k synthetic grouping and storage tests got slower; see [measurements](reproduce.md). No 24-hour run.
@@ -296,6 +312,8 @@ Commits: `a22fcd8` elapsed replay; `ee39084` CI caches; `765b36d` integrated typ
 |28|Capability inspector|Implemented and verified|Preferences lists collector, executable identity, display backend, GPU provider, pressure, temperature, battery, audio, notification and storage state with detected/degraded/unavailable/unsupported/unverified wording. `doctor --report` prints the same list with no process names, paths, command lines or user names.|
 |29|Soak and failure injection|Implemented and verified in cloud|Fixed 15-minute, 1-hour, 6-hour and 24-hour ladders. Bounded CSV plus summary, harness-owned churn, replay and pocket navigation, synthetic ordinal-only frames in its own archive, clean-shutdown check. Only the 15-minute rung was executed here; the longer rungs are reproducible commands, not results.|
 |30|Hardware qualification harness|Implemented, needs physical hardware|Non-root comparison against `/proc`, sysfs, pressure, diskstats and smaps, plus optional reference tools and one bounded GPU workload. Absent capabilities report skipped rather than passed. Executed only on hardware-free cloud guests.|
+|32|Living village|Implemented and verified in cloud|Deterministic per-resident personalities, nine cosmetic routines shaped by the current observation, staggered decisions, waypoint movement on the existing walkable points, facial expressions, and bounded petting, treats, ball and bell interactions. Inspections stay the default; replay never invents care. Evidence: `scripts/village.py` stills and clip.|
+|33|Personalization and social model|Deliberately deferred|Nicknames, accessories and richer creature-to-creature interaction need an application-family key and a separate persistence decision; the bell gathering is the only social behaviour for now.|
 |31|Configuration locking|Implemented and verified|Advisory lock beside `config.toml`, revision re-read under the lock, atomic replace with directory sync. External editors do not participate, which is documented.|
 
 ## Engineering review

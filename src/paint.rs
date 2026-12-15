@@ -10,20 +10,104 @@ pub const MOSS: u32 = 0x315952;
 pub const PINK: u32 = 0xffaca3;
 pub const SHADE: u32 = 0x674959;
 pub const PAPER: u32 = 0xefd6ad;
+/// Side of the square cells a frame records its damage in. Twenty pixels keeps
+/// the band list short without widening what has to be re-presented.
+const CELL: i32 = 20;
+
 pub struct Canvas {
     pub w: i32,
     pub h: i32,
     pub data: Vec<u32>,
+    /// One bit per 20-pixel column, one word per row of cells, for this frame
+    /// and for the previous one: a sprite that moves has to repaint both where
+    /// it was and where it went.
+    marks: Vec<u64>,
+    previous: Vec<u64>,
+    rows: i32,
+    wide: bool,
 }
 impl Canvas {
     pub fn new(w: i32, h: i32) -> Self {
+        let rows = (h.max(1) / CELL + 2).max(1);
+        let wide = w.max(1) / CELL + 2 > 64;
         Self {
             w,
             h,
             data: vec![0; (w * h) as usize],
+            marks: vec![0; rows as usize],
+            previous: vec![0; rows as usize],
+            rows,
+            wide,
         }
     }
+    /// Record the cells a draw touched, so the frame can present only them.
+    fn mark(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        if self.wide {
+            // A canvas too wide for one word of columns presents whole frames
+            // rather than losing the right-hand side.
+            self.marks.fill(u64::MAX);
+            return;
+        }
+        let cells = self.w.max(1) / CELL + 2;
+        let x0 = (x.max(0) / CELL).clamp(0, cells - 1);
+        let x1 = ((x + w - 1).max(0) / CELL).clamp(0, cells - 1);
+        let y0 = (y.max(0) / CELL).clamp(0, self.rows - 1);
+        let y1 = ((y + h - 1).max(0) / CELL).clamp(0, self.rows - 1);
+        let width = (x1 - x0 + 1).max(1) as u32;
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            ((1u64 << width) - 1) << x0 as u32
+        };
+        for row in y0..=y1 {
+            if let Some(slot) = self.marks.get_mut(row as usize) {
+                *slot |= mask;
+            }
+        }
+    }
+    /// Record damage for a region drawn straight into the pixels.
+    pub fn touch(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        self.mark(x, y, w, h)
+    }
+    /// Start a frame: last frame's damage becomes the damage to repair.
+    pub fn next_frame(&mut self) {
+        std::mem::swap(&mut self.marks, &mut self.previous);
+        self.marks.fill(0);
+    }
+    /// Damage as horizontal bands in canvas coordinates, one per touched row of
+    /// cells, so a frame that only moved sprites presents a small region.
+    pub fn bands(&self) -> Vec<(i32, i32, i32, i32)> {
+        if self.wide {
+            return vec![(0, 0, self.w, self.h)];
+        }
+        let mut out: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(8);
+        let cells = self.w.max(1) / CELL + 2;
+        for (row, (now, was)) in self.marks.iter().zip(&self.previous).enumerate() {
+            let bits = now | was;
+            if bits == 0 {
+                continue;
+            }
+            let first = bits.trailing_zeros() as i32;
+            let last = (63 - bits.leading_zeros() as i32).min(cells - 1);
+            let y0 = row as i32 * CELL;
+            if y0 >= self.h {
+                continue;
+            }
+            let band = (first * CELL, y0, (last + 1) * CELL, (y0 + CELL).min(self.h));
+            match out.last_mut() {
+                Some(open) if open.1 == band.1 && open.0 == band.0 && open.2 == band.2 => {
+                    open.3 = band.3
+                }
+                _ => out.push(band),
+            }
+        }
+        out
+    }
     pub fn fill(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
+        self.mark(x, y, w, h);
         let left = x.max(0);
         let right = (x + w).min(self.w);
         if left >= right {
@@ -47,6 +131,7 @@ impl Canvas {
         self.scaled(x, y, s, c, 1, self.w - x)
     }
     pub fn label(&mut self, x: i32, y: i32, s: &str, c: u32, k: i32, width: i32) {
+        self.mark(x, y, width.min(self.w - x).max(0), HEIGHT);
         if k != 1 {
             return self.scaled(x, y, s, c, k, width);
         }
@@ -129,12 +214,78 @@ impl Canvas {
         }
     }
     pub fn stamp(&mut self, x: i32, y: i32, size: i32, pixels: &[u32; 576]) {
+        self.mark(x, y, size, size);
+        if size <= 0 {
+            return;
+        }
+        let left = x.max(0);
+        let right = (x + size).min(self.w);
+        if left >= right {
+            return;
+        }
         for dy in 0..size {
-            for dx in 0..size {
-                let c = pixels[((dy * 24 / size) * 24 + dx * 24 / size) as usize];
+            let py = y + dy;
+            if !(0..self.h).contains(&py) {
+                continue;
+            }
+            let source = (dy * 24 / size) as usize * 24;
+            let row = &mut self.data[(py * self.w) as usize..][..self.w as usize];
+            for px in left..right {
+                let c = pixels[source + ((px - x) * 24 / size) as usize];
                 if c != 0 {
-                    self.fill(x + dx, y + dy, 1, 1, c)
+                    row[px as usize] = c
                 }
+            }
+        }
+    }
+    /// Expand one band of rows, which is what a damaged frame needs.
+    pub fn expand_band(
+        &self,
+        dest: &mut [u32],
+        stride: usize,
+        k: usize,
+        (_, y0, _, y1): (i32, i32, i32, i32),
+    ) {
+        let first = y0.max(0) as usize;
+        let last = (y1 as usize).min(self.h as usize);
+        let start = first * self.w as usize;
+        if first >= last || start >= self.data.len() || dest.is_empty() {
+            return;
+        }
+        let source = &self.data[start..(last * self.w as usize).min(self.data.len())];
+        // A canvas is rounded up to the window when it is scaled down, so the
+        // band may reach past the presented buffer: the destination is clipped
+        // here, a row at a time, while every source row still gets its pixels.
+        let offset = (first * k * stride).min(dest.len());
+        let target = &mut dest[offset..];
+        for (src, rows) in source
+            .chunks_exact(self.w as usize)
+            .zip(target.chunks_mut(stride * k))
+        {
+            let visible = rows.len().min(stride);
+            let Some((top, rest)) = rows.split_at_mut_checked(visible) else {
+                break;
+            };
+            let src = &src[..visible.min(src.len())];
+            if visible < stride {
+                for (d, c) in top.chunks_mut(k).zip(src) {
+                    d.fill(*c)
+                }
+                break;
+            }
+            match k {
+                1 => top.copy_from_slice(src),
+                2 => stretch::<2>(src, top),
+                3 => stretch::<3>(src, top),
+                4 => stretch::<4>(src, top),
+                _ => {
+                    for (d, c) in top.chunks_mut(k).zip(src) {
+                        d.fill(*c)
+                    }
+                }
+            }
+            for line in rest.chunks_exact_mut(stride) {
+                line.copy_from_slice(top)
             }
         }
     }
@@ -269,5 +420,70 @@ mod tests {
         let mut dest = [0; 15];
         c.expand(&mut dest, 5, 2);
         assert_eq!(dest, [1, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 0]);
+    }
+
+    #[test]
+    fn a_band_never_writes_past_the_presented_buffer() {
+        // A rounded-up canvas row can reach past a buffer that only has room for
+        // the window, which must clip instead of panicking.
+        let mut c = Canvas::new(3, 3);
+        c.fill(0, 0, 3, 3, 7);
+        let mut dest = [0; 10];
+        c.expand_band(&mut dest, 3, 2, (0, 0, 3, 3));
+        assert_eq!(
+            dest,
+            [7, 7, 7, 7, 7, 7, 7, 7, 7, 0],
+            "every row that has a source is written, and nothing past the buffer"
+        );
+    }
+
+    #[test]
+    fn marks_report_this_frame_and_the_one_before() {
+        let mut c = Canvas::new(64, 64);
+        c.fill(10, 10, 4, 4, 1);
+        assert_eq!(c.bands(), vec![(0, 0, 20, 20)], "one cell holds the mark");
+        c.next_frame();
+        assert_eq!(
+            c.bands(),
+            vec![(0, 0, 20, 20)],
+            "the frame after a move still repairs where the draw was"
+        );
+        c.next_frame();
+        assert!(
+            c.bands().is_empty(),
+            "two quiet frames leave nothing to send"
+        );
+    }
+
+    #[test]
+    fn a_full_width_span_marks_the_whole_row() {
+        let mut c = Canvas::new(1250, 64);
+        c.fill(0, 10, 1250, 4, 1);
+        assert_eq!(
+            c.bands(),
+            vec![(0, 0, 1260, 20)],
+            "every 20-pixel column of the span is in the band"
+        );
+    }
+
+    #[test]
+    fn rows_past_the_canvas_do_not_skew_the_damage() {
+        let mut c = Canvas::new(64, 40);
+        c.fill(0, 60, 10, 10, 1);
+        assert!(c.bands().iter().all(|(_, y0, _, y1)| y1 > y0));
+    }
+
+    #[test]
+    fn a_tall_canvas_keeps_its_lower_rows() {
+        let mut c = Canvas::new(64, 900);
+        c.fill(10, 700, 4, 4, 1);
+        assert_eq!(c.bands(), vec![(0, 700, 20, 720)]);
+    }
+
+    #[test]
+    fn a_wide_canvas_presents_whole_frames_instead_of_dropping_columns() {
+        let mut c = Canvas::new(1400, 200);
+        c.fill(1300, 100, 10, 10, 1);
+        assert_eq!(c.bands(), vec![(0, 0, 1400, 200)]);
     }
 }

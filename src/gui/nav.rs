@@ -7,6 +7,10 @@ const SIGNS: [[u8; 9]; 4] = [
 ];
 impl Stage {
     pub(super) fn bar(&mut self, b: &mut Canvas) {
+        self.paint_bar(b)
+    }
+
+    fn paint_bar(&mut self, b: &mut Canvas) {
         let (w, h) = (b.w, b.h);
         let village = self.tab == Tab::Field;
         let frozen = self.browser.frozen.is_some();
@@ -22,7 +26,7 @@ impl Stage {
             "Live"
         };
         b.panel(5, 3, w - 10, 25, MILK);
-        b.stamp(8, 4, 22, &art::sprite(7, 0, 0, false));
+        b.stamp(8, 4, 22, &art::sprite(7, 0, 0, false, 0));
         let mut left = 32;
         if w >= 570 {
             b.bold(left, 12, "mochida", MOSS);

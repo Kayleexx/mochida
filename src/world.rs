@@ -1,3 +1,4 @@
+use crate::behaviour::{self, Mind, Personality, Routine, Situation};
 use crate::model::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -15,6 +16,10 @@ pub struct Actor {
     pub kind: u8,
     pub x: i32,
     pub y: i32,
+    /// Cosmetic expression: 0 neutral, 1 happy, 2 eating, 3 surprised.
+    pub mood: u8,
+    /// Cosmetic routine index, for tooltips only.
+    pub routine: u8,
     pub size: i32,
     pub frame: u8,
     pub sleep: bool,
@@ -32,6 +37,9 @@ struct Resident {
     phase: f32,
     leader: Option<(u64, i32)>,
     arrival: Option<(u64, i32, i32)>,
+    mind: Mind,
+    home: (i32, i32),
+    personality: Personality,
 }
 
 #[derive(Default)]
@@ -175,6 +183,46 @@ const MEADOW: &[(i32, i32)] = &[
     (709, 393), (741, 399), (773, 406),
 ];
 
+/// Underground grid used for moles, mirroring `pick_spot`.
+const MOLE_MEADOW: &[(i32, i32)] = &[
+    (194, 462),
+    (227, 462),
+    (260, 462),
+    (293, 462),
+    (326, 462),
+    (359, 462),
+    (392, 462),
+    (425, 462),
+    (458, 462),
+    (491, 462),
+    (524, 462),
+    (557, 462),
+    (590, 462),
+    (623, 462),
+    (656, 462),
+    (689, 462),
+    (722, 462),
+    (755, 462),
+    (210, 504),
+    (243, 504),
+    (276, 504),
+    (309, 504),
+    (342, 504),
+    (375, 504),
+    (408, 504),
+    (441, 504),
+    (474, 504),
+    (507, 504),
+    (540, 504),
+    (573, 504),
+    (606, 504),
+    (639, 504),
+    (672, 504),
+    (705, 504),
+    (738, 504),
+    (771, 504),
+];
+
 fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
     let (cx, cy) = match kind {
         1 => (660, 330),
@@ -248,6 +296,8 @@ impl Resident {
             count: group.len(),
             io,
             gpu,
+            mood: 0,
+            routine: 0,
             members,
         };
         Self {
@@ -257,6 +307,9 @@ impl Resident {
             phase: (seed % 1000) as f32 / 1000.0,
             leader: None,
             arrival: None,
+            mind: Mind::settled(seed, (x, y), 0),
+            home: (x, y),
+            personality: Personality::of(seed),
         }
     }
 
@@ -269,6 +322,29 @@ impl Resident {
             .clamp(prev.actor.size - 1, prev.actor.size + 1);
         self.phase = prev.phase_at(elapsed);
         self.arrival = prev.arrival.filter(|(at, _, _)| ms - at < ARRIVAL_MS);
+    }
+
+    /// Cosmetic state survives a telemetry update. A process update is not a
+    /// reason to teleport a resident or restart its routine.
+    fn carry(&mut self, prev: &Self) {
+        if prev.actor.id == self.actor.id && prev.actor.kind == self.actor.kind {
+            self.mind = prev.mind;
+            self.home = prev.home;
+            self.personality = prev.personality;
+        }
+    }
+
+    fn situation(&self) -> Situation {
+        Situation {
+            busy: self.cpu >= 12.0 && !self.actor.sleep,
+            storage: self.actor.io,
+            compute: self.actor.gpu,
+            sleeping: matches!(self.state, 'S' | 'I'),
+            waiting: self.state == 'D',
+            stopped: matches!(self.state, 'T' | 't'),
+            zombie: self.state == 'Z' || self.actor.kind == 6,
+            growth: false,
+        }
     }
 
     fn speed(&self) -> f32 {
@@ -298,18 +374,24 @@ impl Resident {
         let phase = self.phase_at(elapsed);
         a.frame = (phase * 4.0) as u8;
         let wave = (phase - 0.5).abs() * 4.0 - 1.0;
+        let at = self.mind.position(ms, self.home);
+        a.x = at.0;
+        a.y = at.1;
+        a.routine = self.mind.routine as u8;
+        let blink = (ms.wrapping_add(a.seed % 3_600)) % 4_300 < 140;
+        a.mood = match self.mind.current_mood(ms) {
+            0 if blink && !a.sleep && !matches!(self.state, 'T' | 't' | 'Z') => 1,
+            other => other,
+        };
         match self.state {
             'T' | 't' => a.frame = 0,
             'D' => a.frame %= 2,
             _ if a.sleep => a.y += (wave * 0.8).round() as i32,
-            _ => {
-                let (pace, direction) = self.leader.unwrap_or((a.seed, 0));
-                let delay = if direction == 0 { 0 } else { 360 };
-                let step = (ms.saturating_sub(delay) % 6400 + pace % 6400) % 6400;
-                let walk = (step as i32 - 3200).abs() - 1600;
-                a.x += walk / 400 + direction;
-                a.y -= (1.0 - wave.abs()).round() as i32;
+            _ if self.mind.walking(ms) => {
+                a.frame = ((ms / 170) % 4) as u8;
+                a.y -= (wave.abs() * 1.4).round() as i32;
             }
+            _ => a.y += (wave * 0.6).round() as i32,
         }
         if let Some((born, x, y)) = self.arrival {
             let t = ms.saturating_sub(born).min(ARRIVAL_MS) as f32 / ARRIVAL_MS as f32;
@@ -375,6 +457,7 @@ impl World {
             let mut resident = Resident::new(s, kind, &ps, (x, y));
             if let Some(prev) = old {
                 resident.continue_from(prev, elapsed, ms);
+                resident.carry(prev);
             }
             representatives.push(ps[0]);
             live.push(resident);
@@ -409,10 +492,63 @@ impl World {
                 resident.arrival = Some((ms, start.0, start.1));
             }
         }
+        self.behave(&mut live, ms);
         self.farewells(&positions, ms, s.degraded);
         self.positions = positions;
         self.live = live;
         self.last = Some((s.boot.clone(), s.time, ms));
+    }
+
+    /// Staggered cosmetic decisions. Every resident keeps its own cadence, so
+    /// the village never moves in lockstep, and no decision looks at any state
+    /// that is not already part of the observation or the cosmetic layer.
+    fn behave(&mut self, live: &mut [Resident], ms: u64) {
+        if live.is_empty() {
+            return;
+        }
+        let mut settled = [(0, 0); LIVE];
+        let count = live.len().min(LIVE);
+        for (slot, resident) in live.iter().take(count).enumerate() {
+            settled[slot] = resident
+                .mind
+                .target
+                .unwrap_or_else(|| resident.mind.position(ms, resident.home));
+        }
+        for (i, resident) in live.iter_mut().enumerate() {
+            if ms < resident.mind.next {
+                continue;
+            }
+            let at = resident.mind.position(ms, resident.home);
+            let at_now = resident.mind.position(ms, resident.home);
+            let underground = resident.actor.kind == MOLE || at_now.1 > 430;
+            let nodes: &[(i32, i32)] = if underground { MOLE_MEADOW } else { MEADOW };
+            let mut mind = behaviour::decide(
+                resident.actor.seed,
+                resident.personality,
+                resident.situation(),
+                ms,
+                at,
+                nodes,
+                &settled[..count],
+            );
+            if let Some(target) = mind.target {
+                mind.until = ms.saturating_add(behaviour::travel_ms(at, target));
+            }
+            // Keep an active reaction (petting, a treat) alive across a
+            // routine change.
+            let mood = resident.mind.current_mood(ms);
+            if mood != 0 {
+                mind.react(mood, ms, resident.mind.mood_until.saturating_sub(ms));
+            }
+            resident.mind = mind;
+            resident.mind.next = resident.mind.next.max(ms.saturating_add(400));
+            // Reserve the destination of the walk that was just decided, so a
+            // resident deciding later in this same pass cannot choose it too.
+            settled[i] = resident
+                .mind
+                .target
+                .unwrap_or_else(|| resident.mind.position(ms, resident.home));
+        }
     }
 
     fn farewells(&mut self, positions: &[(Id, usize)], ms: u64, degraded: bool) {
@@ -444,6 +580,8 @@ impl World {
                             kind: FAREWELL,
                             x: a.x,
                             y: a.y,
+                            mood: 1,
+                            routine: 8,
                             size: 20,
                             frame: 0,
                             sleep: false,
@@ -457,6 +595,64 @@ impl World {
                 }
             }
         }
+    }
+
+    /// A cosmetic reaction (content, nibbling, delight) for one resident.
+    /// Returns false when the identity is no longer on the map.
+    pub fn react(&mut self, id: Id, mood: u8, now: u64, hold_ms: u64) -> bool {
+        let Some(index) = index(&self.positions, id) else {
+            return false;
+        };
+        if let Some(resident) = self.live.get_mut(index) {
+            resident.mind.react(mood, now, hold_ms);
+            return true;
+        }
+        false
+    }
+
+    /// Send a bounded set of residents towards one point (the village bell).
+    pub fn gather(&mut self, ids: &[Id], at: (i32, i32), now: u64) {
+        for (n, id) in ids.iter().enumerate() {
+            let Some(index) = index(&self.positions, *id) else {
+                continue;
+            };
+            let Some(resident) = self.live.get_mut(index) else {
+                continue;
+            };
+            let from = resident.mind.position(now, resident.home);
+            let underground = from.1 > 430;
+            let mut ring = (
+                at.0 + (n as i32 - 2) * 14,
+                at.1 + if n < 3 { -8 } else { 8 },
+            );
+            if underground {
+                ring.1 = ring.1.max(455);
+            } else if ring.1 > 420 {
+                ring.1 = 415;
+            }
+            resident.mind.routine = Routine::Greet;
+            resident.mind.from = from;
+            resident.mind.target = Some(ring);
+            resident.mind.start = now;
+            resident.mind.until = now.saturating_add(behaviour::travel_ms(from, ring));
+            resident.mind.next = resident
+                .mind
+                .until
+                .saturating_add(behaviour::stagger(resident.actor.seed, now / 1_000));
+        }
+    }
+
+    /// Where the sprite actually is on screen, which is what a pointer hits.
+    /// Reduced motion pins a sprite to its placement, so the cosmetic layer
+    /// reports the same point the paint path draws rather than the hidden
+    /// position the mind keeps advancing.
+    pub fn cosmetic(&self, ms: u64, reduced: bool, id: Id) -> Option<(i32, i32)> {
+        let index = index(&self.positions, id)?;
+        let resident = self.live.get(index)?;
+        if reduced {
+            return Some((resident.actor.x, resident.actor.y));
+        }
+        Some(resident.mind.position(ms, resident.home))
     }
 
     pub fn position(&self, id: Id) -> Option<(i32, i32)> {
@@ -648,6 +844,59 @@ mod tests {
             procs: (1..=n).map(process).collect(),
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn cosmetic_positions_follow_what_is_drawn() {
+        let mut world = World::default();
+        let sample = chain(8);
+        world.update(&sample, 1_000);
+        let id = world.live[0].actor.id;
+        let home = (world.live[0].actor.x, world.live[0].actor.y);
+        let walked = (home.0 + 40, home.1 - 60);
+        let mut mind = crate::behaviour::Mind::settled(1, walked, 0);
+        mind.from = walked;
+        world.live[0].mind = mind;
+        assert_eq!(
+            world.cosmetic(5_000, false, id),
+            Some(walked),
+            "moving residents are cared for where they stand"
+        );
+        assert_eq!(
+            world.cosmetic(5_000, true, id),
+            Some(home),
+            "reduced motion draws the sprite at its placement, so care aims there"
+        );
+    }
+
+    #[test]
+    fn residents_move_over_time_and_stay_inside_the_village() {
+        let mut world = World::default();
+        let sample = chain(12);
+        world.update(&sample, 1_000);
+        let mut previous: Vec<_> = world.visible(1_000, false);
+        let mut moved = 0;
+        for step in 1..=40u64 {
+            let ms = 1_000 + step * 700;
+            if step % 4 == 0 {
+                world.update(&sample, ms);
+            }
+            let actors = world.visible(ms, false);
+            for new in &actors {
+                assert!(
+                    (150..=800).contains(&new.x) && (250..=540).contains(&new.y),
+                    "a resident stays inside the village: {:?}",
+                    (new.x, new.y)
+                );
+                if let Some(old) = previous.iter().find(|old| old.id == new.id)
+                    && (old.x, old.y) != (new.x, new.y)
+                {
+                    moved += 1;
+                }
+            }
+            previous = actors;
+        }
+        assert!(moved > 0, "residents should not stand still for ever");
     }
 
     fn app(key: &str) -> crate::identity::AppId {

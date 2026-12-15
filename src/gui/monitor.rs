@@ -234,13 +234,17 @@ impl Stage {
                 c.dense = !c.dense;
                 return;
             }
+            15 => {
+                c.pace = c.pace.next();
+                return;
+            }
             _ => return,
         }
         if i >= 10 {
             self.change_rules(r)
         }
     }
-    fn preferences(&self) -> Vec<String> {
+    pub(super) fn preferences(&self) -> Vec<String> {
         let c = &self.cfg;
         let r = &c.watch;
         vec![
@@ -259,6 +263,38 @@ impl Stage {
             format!("Watch RSS  /  {} MiB", r.rss_mib),
             format!("Watch duration  /  {} scans", r.samples),
             format!("Dense resident rows  /  {}", c.dense),
+            format!(
+                "Animation pace  /  {} ({} ms/s of frames, {} ms of full rate after input)",
+                c.pace.label(),
+                c.pace.share_us() / 1_000,
+                c.pace.burst_ms()
+            ),
+        ]
+    }
+    #[cfg(test)]
+    pub(super) fn care_rows(&self) -> Vec<String> {
+        vec![
+            format!(
+                "Pet tool  /  {}",
+                if self.village.tool == Tool::Pet {
+                    "on - click a resident"
+                } else {
+                    "off"
+                }
+            ),
+            format!(
+                "Drop a treat  /  {} on the meadow",
+                self.village.treats.len()
+            ),
+            format!(
+                "Ball  /  {}",
+                if self.village.toys.is_empty() {
+                    "put down a ball"
+                } else {
+                    "move the ball here"
+                }
+            ),
+            "Ring the village bell  /  gather nearby residents".to_string(),
         ]
     }
     fn watches(&self) -> Vec<String> {

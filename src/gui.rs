@@ -8,7 +8,7 @@ use crate::{
     runtime::*,
     world::{self, World},
 };
-use softbuffer::{Context, Surface};
+use softbuffer::{Context, Rect, Surface};
 use std::{
     collections::{HashSet, VecDeque},
     num::NonZeroU32,
@@ -63,9 +63,10 @@ impl Redraw {
         }
     }
 
-    fn deadline(self, last: Instant, ambient: Option<u32>) -> Option<Instant> {
+    fn deadline(self, last: Instant, ambient: Option<u32>, burst: bool) -> Option<Instant> {
         let rate = match self {
             Self::Input => 30,
+            Self::Idle if burst => 30,
             Self::Idle => ambient?,
             Self::Pending | Self::ZeroSize => return None,
         };
@@ -94,23 +95,69 @@ impl Redraw {
 fn input_bypasses_ambient_guard_without_a_followup_frame() {
     let last = Instant::now();
     let mut redraw = Redraw::default();
-    assert_eq!(redraw.deadline(last, None), None);
+    assert_eq!(redraw.deadline(last, None, false), None);
     assert_eq!(
-        redraw.deadline(last, Some(4)),
+        redraw.deadline(last, Some(4), false),
         Some(last + Duration::from_millis(250))
     );
     redraw.input();
     redraw.input();
     let input = Some(last + Duration::from_micros(33_333));
-    assert_eq!(redraw.deadline(last, Some(4)), input);
-    assert_eq!(redraw.deadline(last, None), input);
+    assert_eq!(redraw.deadline(last, Some(4), false), input);
+    assert_eq!(redraw.deadline(last, None, false), input);
+}
+
+#[test]
+fn the_ambient_rate_follows_the_measured_frame_cost() {
+    let balanced = crate::config::Pace::Balanced.share_us();
+    assert_eq!(ambient_frames(30, 300, true, 30, balanced), 20);
+    assert_eq!(ambient_frames(30, 800, true, 30, balanced), 7);
+    assert_eq!(
+        ambient_frames(30, 5_000, true, 30, balanced),
+        4,
+        "never below the floor"
+    );
+    assert_eq!(
+        ambient_frames(12, 100, true, 30, balanced),
+        12,
+        "never above the ceiling"
+    );
+    assert_eq!(
+        ambient_frames(30, 100, true, 6, balanced),
+        6,
+        "the cap wins"
+    );
+    assert_eq!(
+        ambient_frames(30, 300, true, 30, crate::config::Pace::Eco.share_us()),
+        10,
+        "eco spends half the second's frames"
+    );
+    assert_eq!(
+        ambient_frames(30, 100, false, 4, crate::config::Pace::Eco.share_us()),
+        30,
+        "adaptive off means the ceiling, cap and all"
+    );
+}
+
+#[test]
+fn an_interaction_keeps_full_rate_only_briefly() {
+    let last = Instant::now();
+    let redraw = Redraw::Idle;
+    assert_eq!(
+        redraw.deadline(last, Some(6), true),
+        Some(last + Duration::from_micros(33_333))
+    );
+    assert_eq!(
+        redraw.deadline(last, Some(6), false),
+        Some(last + Duration::from_micros(166_666))
+    );
 }
 
 #[test]
 fn waiting_for_present_or_resize_never_arms_a_frame_timer() {
     for mut redraw in [Redraw::Pending, Redraw::ZeroSize] {
         redraw.input();
-        assert_eq!(redraw.deadline(Instant::now(), Some(30)), None);
+        assert_eq!(redraw.deadline(Instant::now(), Some(30), false), None);
     }
 }
 
@@ -189,11 +236,124 @@ fn present(
     h: NonZeroU32,
     scale: u32,
 ) -> Result<()> {
+    present_damage(
+        Frame {
+            window,
+            surface,
+            canvas,
+            w,
+            h,
+            scale,
+        },
+        &[],
+        true,
+    )
+}
+
+/// Whether the present verifier is on. It is a diagnostic, so the release path
+/// only pays one relaxed load rather than an environment lookup per frame.
+/// How many partial presents the verifier has compared, so a harness can prove
+/// the check actually ran instead of passing because nothing happened.
+static VERIFIED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn verifying() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MOCHIDA_VERIFY_PRESENT").is_some())
+}
+
+/// Compare the buffer about to be presented with a full expansion of the same
+/// canvas, so a partial present can be proven to leave no stale pixel behind.
+/// Diagnostics only: it walks the whole frame, so it is gated behind an
+/// environment variable.
+fn verify_present(buf: &[u32], canvas: &Canvas, stride: usize, k: usize) {
+    let mut reference = vec![0; buf.len()];
+    canvas.expand(&mut reference, stride, k);
+    let mut count = 0usize;
+    let mut box4 = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for (at, (want, got)) in reference.iter().zip(buf).enumerate() {
+        if want == got {
+            continue;
+        }
+        count += 1;
+        let (x, y) = (at % stride, at / stride);
+        box4 = (box4.0.min(x), box4.1.min(y), box4.2.max(x), box4.3.max(y));
+    }
+    if count > 0 {
+        eprintln!(
+            "present mismatch {count} px, box {}..{} x {}..{} (canvas {}x{} scale {k})",
+            box4.0, box4.2, box4.1, box4.3, canvas.w, canvas.h
+        );
+    }
+}
+
+/// Push the frame to the window. A frame that touched part of the canvas is
+/// expanded and handed over only there, so a village that merely stepped is
+/// not copied across the whole window every tick.
+struct Frame<'a> {
+    window: &'a Window,
+    surface: &'a mut Screen,
+    canvas: &'a Canvas,
+    w: NonZeroU32,
+    h: NonZeroU32,
+    scale: u32,
+}
+
+fn present_damage(frame: Frame<'_>, bands: &[(i32, i32, i32, i32)], whole: bool) -> Result<()> {
+    let Frame {
+        window,
+        surface,
+        canvas,
+        w,
+        h,
+        scale,
+    } = frame;
     surface.resize(w, h)?;
     let mut buf = surface.buffer_mut()?;
-    canvas.expand(&mut buf, w.get() as usize, scale as usize);
     window.pre_present_notify();
-    buf.present()?;
+    // A buffer that does not hold the previous frame cannot be patched in
+    // place, whatever the damage says.
+    let whole = whole || bands.is_empty() || buf.age() != 1;
+    if whole || bands.is_empty() {
+        canvas.expand(&mut buf, w.get() as usize, scale as usize);
+        buf.present()?;
+        return Ok(());
+    }
+    let stride = w.get() as usize;
+    let k = scale as usize;
+    let mut damage = Vec::with_capacity(bands.len());
+    for band in bands {
+        canvas.expand_band(&mut buf, stride, k, *band);
+        let (x0, y0, x1, y1) = *band;
+        let left = (x0.max(0) as u32) * scale;
+        let top = (y0.max(0) as u32) * scale;
+        let right = ((x1.min(canvas.w) as u32) * scale).min(w.get());
+        let bottom = ((y1.min(canvas.h) as u32) * scale).min(h.get());
+        if right <= left || bottom <= top {
+            continue;
+        }
+        if let (Some(width), Some(height)) =
+            (NonZeroU32::new(right - left), NonZeroU32::new(bottom - top))
+        {
+            damage.push(Rect {
+                x: left,
+                y: top,
+                width,
+                height,
+            })
+        }
+    }
+    if verifying() {
+        let seen = VERIFIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if seen == 1 || seen.is_multiple_of(60) {
+            eprintln!("verified {seen} partial presents");
+        }
+        verify_present(&buf, canvas, stride, k);
+    }
+    if damage.is_empty() {
+        buf.present()?;
+    } else {
+        buf.present_with_damage(&damage)?;
+    }
     Ok(())
 }
 
@@ -230,7 +390,7 @@ impl Pocket {
         let animated = !ui.cfg.reduced_motion && !ui.historical();
         let rate = (!ui.resting && (self.dirty || animated)).then(|| pocket_rate(&ui.cfg, ui.slow));
         if self.visible() {
-            let deadline = self.redraw.deadline(self.last, rate);
+            let deadline = self.redraw.deadline(self.last, rate, false);
             self.redraw.schedule(&self.window, now, deadline, wake);
         }
     }
@@ -302,7 +462,7 @@ impl Stage {
         };
         b.panel(x + 2, y + 2, 164, 55, bg);
         let Some(p) = self.pocket_resident() else {
-            b.stamp(x + 8, y + 9, 40, &art::sprite(8, 0, 0, false));
+            b.stamp(x + 8, y + 9, 40, &art::sprite(8, 0, 0, false, 0));
             b.text(x + 51, y + 25, "No longer observed", fg);
             b.text(x + 8, y + 62, "Click to return", MILK);
             return;
@@ -316,7 +476,7 @@ impl Stage {
             x + 5,
             y + 5,
             48,
-            &self.pixels(p, p.id.start, frame, p.state == 'S'),
+            &self.pixels(p, p.id.start, frame, p.state == 'S', 0),
         );
         b.label(x + 56, y + 10, &p.name, fg, 1, 104);
         if p.stale || self.stale {
@@ -401,6 +561,13 @@ struct App {
     stamp: Instant,
     frames: u32,
     timings: Option<Vec<u64>>,
+    shows: Vec<u64>,
+    painted: bool,
+    cover: (usize, i64),
+    frame_us: u64,
+    burst: Option<Instant>,
+    input_at: Option<Instant>,
+    latency: Option<u64>,
     hidden: bool,
     dirty: bool,
     redraw: Redraw,
@@ -423,6 +590,9 @@ impl App {
         self.next = Instant::now();
         self.ui.audio_update(self.paused());
         self.drag = None;
+        // A window that was unmapped may come back with undefined contents, so
+        // the next frame is uploaded whole rather than as a band.
+        self.painted = false;
     }
 
     fn render(&mut self) -> Result<()> {
@@ -454,15 +624,64 @@ impl App {
         let cw = size.width.div_ceil(self.scale) as i32;
         let ch = size.height.div_ceil(self.scale) as i32;
         if self.canvas.w != cw || self.canvas.h != ch {
-            self.canvas = Canvas::new(cw, ch)
+            self.canvas = Canvas::new(cw, ch);
+            self.painted = false
         }
+        self.canvas.next_frame();
+        let mut whole = !self.painted;
         if self.ui.resting {
             self.canvas.data.fill(MOSS);
             self.canvas.text(8, 9, "Resting / H to wake", MILK);
+            whole = true;
         } else {
             self.ui.draw(&mut self.canvas);
         }
-        present(window, surface, &self.canvas, w, h, self.scale)?;
+        let drawn = start.elapsed().as_micros() as u64;
+        let bands = self.canvas.bands();
+        let covered: i64 = bands
+            .iter()
+            .map(|(x0, y0, x1, y1)| i64::from((x1 - x0) * (y1 - y0)))
+            .sum();
+        let total = i64::from(self.canvas.w) * i64::from(self.canvas.h);
+        if bands.is_empty() || covered * 20 > total * 17 {
+            whole = true;
+        }
+        self.cover = (
+            bands.len(),
+            (covered * 100).checked_div(total.max(1)).unwrap_or(0),
+        );
+        if whole {
+            present_damage(
+                Frame {
+                    window,
+                    surface,
+                    canvas: &self.canvas,
+                    w,
+                    h,
+                    scale: self.scale,
+                },
+                &[],
+                true,
+            )?;
+        } else {
+            present_damage(
+                Frame {
+                    window,
+                    surface,
+                    canvas: &self.canvas,
+                    w,
+                    h,
+                    scale: self.scale,
+                },
+                &bands,
+                false,
+            )?;
+        }
+        self.painted = true;
+        if let Some(at) = self.input_at.take() {
+            self.latency = Some(at.elapsed().as_micros() as u64);
+        }
+        let shown = start.elapsed().as_micros() as u64 - drawn;
         self.dirty = false;
         if self.frames == 0
             && self.stamp == self.ui.boot
@@ -471,20 +690,46 @@ impl App {
             eprintln!("first present {} us", self.ui.boot.elapsed().as_micros())
         }
         self.ui.draw_us = start.elapsed().as_micros() as u64;
+        self.frame_us = (self.frame_us * 7 + self.ui.draw_us).max(1) / 8;
         if let Some(times) = &mut self.timings {
             times.push(self.ui.draw_us);
-            if times.len() >= 100 {
+            if times.len() >= 32 {
                 times.sort_unstable();
+                let mut present = std::mem::take(&mut self.shows);
+                present.sort_unstable();
+                if let Some(parts) = &mut self.ui.parts {
+                    eprintln!(
+                        "parts us/frame: field {} (terrain {} walk {} ambience {}), book {}, bar {}, rows {}",
+                        parts[0] / 32,
+                        parts[6] / 32,
+                        parts[2] / 32,
+                        parts[7] / 32,
+                        parts[3] / 32,
+                        parts[4] / 32,
+                        parts[5] / 32
+                    );
+                    *parts = [0; 8];
+                }
+                if let Some(latency) = self.latency {
+                    eprintln!("input to present {latency} us");
+                }
                 eprintln!(
-                    "100 frames: p50 {} us p95 {} us, {:.1} fps, queue {} dropped {}",
-                    times[50],
-                    times[95],
+                    "damage bands {} covering {}% of the canvas",
+                    self.cover.0, self.cover.1
+                );
+                eprintln!(
+                    "32 frames: p50 {} us p95 {} us (draw {} / present {}), {:.1} fps, queue {} dropped {}",
+                    times[times.len() / 2],
+                    times[times.len() * 95 / 100],
+                    times[times.len() / 2].saturating_sub(present[present.len() / 2]),
+                    present[present.len() / 2],
                     self.ui.fps,
                     self.ui.workers.stats.queued.load(Relaxed),
                     self.ui.workers.stats.lost.load(Relaxed)
                 );
                 times.clear();
             }
+            self.shows.push(shown);
         }
         self.frames += 1;
         if self.stamp.elapsed() >= Duration::from_secs(1) {
@@ -584,12 +829,26 @@ impl App {
         el.exit()
     }
 
+    /// Record that the person just acted, so the next second of frames runs at
+    /// full rate before the ambient guard takes over again.
+    fn touched(&mut self) {
+        let now = Instant::now();
+        self.burst = Some(now);
+        self.input_at = Some(now)
+    }
+
     fn toggle_rest(&mut self) {
         self.ui.resting = !self.ui.resting;
+        // Wake straight away rather than waiting out the rest poll interval.
+        self.next = Instant::now();
+        if !self.ui.resting && !self.ui.historical() && self.ui.tab == Tab::Field {
+            self.ui.note(Note::Wake);
+        }
         self.ui.playing = false;
         if let Some(pocket) = &mut self.pocket {
             pocket.redraw.input();
         }
+        self.touched();
         self.redraw.input();
         self.visibility_changed();
     }
@@ -699,7 +958,7 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
-        let rgba = art::sprite(7, 0, 0, false)
+        let rgba = art::sprite(7, 0, 0, false, 0)
             .into_iter()
             .flat_map(|rgb| {
                 [
@@ -890,6 +1149,7 @@ impl ApplicationHandler for App {
         }
         self.resize();
         self.sync_pocket(el);
+        self.touched();
         self.redraw.input();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
@@ -902,7 +1162,10 @@ impl ApplicationHandler for App {
             }
             self.next = now
                 + Duration::from_millis(if self.paused() {
-                    500
+                    // Resting is the cheapest state there is: the sample cadence
+                    // is already stretched to at least five seconds, so checking
+                    // every two seconds loses nothing.
+                    2_000
                 } else if !self.hidden() && self.ui.focus.is_some() {
                     30
                 } else {
@@ -916,12 +1179,29 @@ impl ApplicationHandler for App {
         if !self.hidden()
             && let Some(w) = &self.window
         {
-            let deadline = self.redraw.deadline(self.last, self.ambient_rate());
+            let deadline = self
+                .redraw
+                .deadline(self.last, self.ambient_rate(), self.bursting(now));
             self.redraw.schedule(w, now, deadline, &mut wake);
         }
         el.set_control_flow(ControlFlow::WaitUntil(wake))
     }
 }
+
+/// Frames per second the measured frame cost can afford, never above the
+/// ceiling the user set and never below a visible floor.
+fn ambient_frames(ceiling: u32, frame_us: u64, adaptive: bool, cap: u32, share: u64) -> u32 {
+    let ceiling = ceiling.max(RATE_FLOOR);
+    if !adaptive {
+        return ceiling;
+    }
+    let affordable = share / frame_us.clamp(40, share);
+    let affordable = affordable.min(u64::from(cap));
+    u32::try_from(affordable)
+        .unwrap_or(RATE_FLOOR)
+        .clamp(RATE_FLOOR, ceiling)
+}
+const RATE_FLOOR: u32 = 4;
 
 impl App {
     fn ambient_rate(&self) -> Option<u32> {
@@ -933,22 +1213,30 @@ impl App {
         if self.redraw != Redraw::Idle || !(active || self.dirty) {
             return None;
         }
-        Some(if self.compact {
+        let ceiling = if self.compact {
             pocket_rate(&u.cfg, u.slow)
         } else if u.cfg.low_power {
             u.cfg.fps.min(6)
-        } else if u.cfg.adaptive && u.slow {
-            u.cfg.fps.min(4)
-        } else if u
-            .sample
-            .procs
-            .iter()
-            .any(|p| p.cpu.unwrap_or_default() > 20.)
-        {
-            u.cfg.fps
         } else {
-            u.cfg.fps.min(7)
+            u.cfg.fps
+        };
+        Some(if self.compact {
+            ceiling
+        } else {
+            ambient_frames(
+                ceiling,
+                self.frame_us,
+                u.cfg.adaptive,
+                u.rate_cap,
+                u.cfg.pace.share_us(),
+            )
         })
+    }
+    /// Interaction keeps the full rate briefly, then the ambient guard resumes.
+    fn bursting(&self, now: Instant) -> bool {
+        let window = Duration::from_millis(self.ui.cfg.pace.burst_ms());
+        self.burst
+            .is_some_and(|at| now.saturating_duration_since(at) < window)
     }
 }
 fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<Stage> {
@@ -974,6 +1262,17 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         jump: None,
         past_cpu: vec![],
         previous_land: None,
+        sprites: std::collections::HashMap::new(),
+        rate_cap: 8,
+        land_key: None,
+        left_village: None,
+        noted_slow: None,
+        own: None,
+        own_cpu: 0.,
+
+        parts: std::env::var_os("MOCHIDA_TIMING").map(|_| [0; 8]),
+        lookup: std::collections::HashMap::new(),
+        lookup_sample: None,
         branch: Vec::new(),
         members: vec![],
         closed: HashSet::new(),
@@ -1034,6 +1333,8 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         sound: false,
         silent: silent || !cfg!(feature = "audio"),
         caps: Vec::new(),
+        village: Village::default(),
+        view: (0, 0, 1, 0, 0),
     };
     match start.as_str() {
         "residents" => stage.mode(Mode::Processes),
@@ -1062,6 +1363,13 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         stamp: boot,
         frames: 0,
         timings: std::env::var_os("MOCHIDA_TIMING").map(|_| Vec::with_capacity(100)),
+        shows: Vec::with_capacity(100),
+        painted: false,
+        cover: (0, 0),
+        frame_us: 800,
+        burst: None,
+        input_at: None,
+        latency: None,
         hidden: false,
         dirty: true,
         redraw: Redraw::default(),
@@ -1076,7 +1384,7 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
     }
     Ok(())
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Departed,
     Overview,
@@ -1106,6 +1414,7 @@ enum Action {
     Mode(Mode),
     Column(Sort),
     Preference(usize),
+    Care(u8),
     Save,
     Watch(bool),
     WatchPressure,
@@ -1132,6 +1441,138 @@ impl Hit {
         x >= self.i && x < self.i + self.w && y >= self.j && y < self.j + self.h
     }
 }
+/// Which pointer action the village expects. Inspection stays the default so a
+/// plain click never turns into an ambiguous cosmetic action.
+/// What the mascot talks about. Each kind draws from its own list, so a line
+/// never claims a state the observation does not show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Note {
+    /// A resident was greeted or petted.
+    Friend,
+    /// Arriving back at the village.
+    Return,
+    /// Coming back from resting or low power.
+    Wake,
+    /// The ambient guard lowered the frame rate to protect the budget.
+    Slow,
+    /// A capability the machine does not offer was asked for.
+    Missing,
+}
+
+/// How many lines each list holds, so the pick can avoid repeating the last.
+const NOTES: usize = 6;
+
+fn note_lines(note: Note) -> [&'static str; NOTES] {
+    match note {
+        Note::Friend => [
+            "henlo, {name}! that was nice.",
+            "{name} looks happy now.",
+            "taking a little note: {name} says thanks.",
+            "{name} wiggles back at you.",
+            "the village noticed your visit.",
+            "{name} has decided you are trustworthy.",
+        ],
+        Note::Return => [
+            "you are back! the meadow kept your seat.",
+            "welcome back. {name} was showing off again.",
+            "the lanterns stayed lit while you were away.",
+            "nothing was asked of you while you were gone.",
+            "the village is the same size. the residents disagree.",
+            "back again. the river never hurried.",
+        ],
+        Note::Wake => [
+            "waking up. the frames can come back now.",
+            "nap finished. nothing was missed.",
+            "resting is a feature, not a punishment.",
+            "awake, and the village did not mind waiting.",
+            "{name} heard you wake up.",
+            "the low power nap is over, gently.",
+        ],
+        Note::Slow => [
+            "drawing fewer frames so the machine stays yours.",
+            "the frame rate stepped down to hold the budget.",
+            "slow ticks, same observations.",
+            "the meadow is calm; so is the frame pacing.",
+            "fewer frames while things are busy.",
+            "the budget guard trimmed the animation, not the data.",
+        ],
+        Note::Missing => [
+            "this machine does not offer that; nothing was faked.",
+            "no reading for that capability here.",
+            "that part is unavailable on this machine.",
+            "the village cannot see that on this system.",
+            "unsupported here, and it says so.",
+            "that capability is absent; the panel shows it.",
+        ],
+    }
+}
+
+/// Short, deterministic mascot lines. Nothing here claims a system state.
+fn mascot_line(key: u64, name: &str, note: Note) -> String {
+    let line = &note_lines(note)[(key ^ u64::from(note as u8)) as usize % NOTES];
+    line.replace("{name}", name)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tool {
+    Inspect,
+    Pet,
+}
+
+impl Tool {
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Inspect => "Click a resident to inspect. O opens Village care.",
+            Self::Pet => "Pet tool: click a resident. Esc returns to inspection.",
+        }
+    }
+}
+
+/// A resident's observation, resolved through the frame's index.
+fn observed<'a>(
+    index: &std::collections::HashMap<Id, u32>,
+    sample: &'a Option<std::sync::Arc<Sample>>,
+    id: Id,
+) -> Option<&'a Proc> {
+    let n = *index.get(&id)?;
+    sample.as_ref()?.procs.get(n as usize)
+}
+
+/// The band of the landscape that care actions may be placed in.
+fn meadow(at: (i32, i32)) -> bool {
+    (150..=810).contains(&at.0) && (250..=540).contains(&at.1)
+}
+
+/// Bounded cosmetic state: pets, treats, one or two toys, hearts and one
+/// gathering. Nothing here grows with process count or time.
+pub(super) struct Village {
+    tool: Tool,
+    pets: std::collections::HashMap<u64, Instant>,
+    treats: Vec<crate::behaviour::Prop>,
+    toys: Vec<crate::behaviour::Prop>,
+    motes: Vec<crate::behaviour::Mote>,
+    gather: Option<(Instant, (i32, i32), Vec<Id>)>,
+    aim: Option<(i32, i32)>,
+    popover: bool,
+    next: u64,
+}
+
+impl Default for Village {
+    fn default() -> Self {
+        Self {
+            tool: Tool::Inspect,
+            pets: std::collections::HashMap::new(),
+            treats: Vec::new(),
+            toys: Vec::new(),
+            motes: Vec::new(),
+            gather: None,
+            aim: None,
+            popover: false,
+            next: 1,
+        }
+    }
+}
+
 struct Stage {
     world: World,
     sample: Arc<Sample>,
@@ -1146,6 +1587,17 @@ struct Stage {
     jump: Option<Destination>,
     past_cpu: Vec<Option<f32>>,
     previous_land: Option<(Vec<u32>, Instant)>,
+    sprites: std::collections::HashMap<[u64; 5], [u32; 576]>,
+    rate_cap: u32,
+    land_key: Option<(i32, i32, i32, i32, i32, bool)>,
+    left_village: Option<Instant>,
+    noted_slow: Option<Instant>,
+    own: Option<(u64, Instant)>,
+    own_cpu: f32,
+
+    parts: Option<[u64; 8]>,
+    lookup: std::collections::HashMap<Id, u32>,
+    lookup_sample: Option<std::sync::Arc<Sample>>,
     branch: Vec<Id>,
     members: Vec<Id>,
     closed: HashSet<Id>,
@@ -1206,8 +1658,70 @@ struct Stage {
     sound: bool,
     silent: bool,
     caps: Vec<crate::capability::Capability>,
+    village: Village,
+    view: (i32, i32, i32, i32, i32),
 }
 impl Stage {
+    /// Our own share of one core, read once per sample, so the frame rate can
+    /// hold the budget on this machine instead of a rate assumed at build time.
+    fn observe_own(&mut self) {
+        let ticks = std::fs::read("/proc/self/stat").ok().and_then(|data| {
+            let text = std::str::from_utf8(&data).ok()?;
+            let rest = text.rsplit_once(')')?.1;
+            let mut fields = rest.split_whitespace();
+            let utime: u64 = fields.nth(11)?.parse().ok()?;
+            let stime: u64 = fields.next()?.parse().ok()?;
+            Some(utime + stime)
+        });
+        let now = Instant::now();
+        if let (Some(ticks), Some((last, at))) = (ticks, self.own) {
+            let elapsed = now.saturating_duration_since(at).as_secs_f32();
+            if elapsed >= 0.5 {
+                let hz = rustix::param::clock_ticks_per_second() as f32;
+                let load = 100. * (ticks.saturating_sub(last)) as f32 / hz / elapsed;
+                self.own_cpu = self.own_cpu * 0.6 + load * 0.4;
+                self.rate_cap = if self.own_cpu >= 1.95 {
+                    self.rate_cap.saturating_sub(1).max(RATE_FLOOR)
+                } else if self.own_cpu <= 1.8 {
+                    self.rate_cap.saturating_add(1).min(30)
+                } else {
+                    self.rate_cap
+                };
+                self.own = Some((ticks, now));
+            }
+        } else if let Some(ticks) = ticks {
+            self.own = Some((ticks, now));
+        }
+    }
+
+    /// Section timers for `MOCHIDA_TIMING`, so a slow frame can be attributed
+    /// to the layer that caused it instead of guessed at.
+    pub(super) fn part(&mut self, slot: usize, started: std::time::Instant) {
+        if let Some(parts) = &mut self.parts
+            && let Some(at) = parts.get_mut(slot)
+        {
+            *at = at.saturating_add(started.elapsed().as_micros() as u64);
+        }
+    }
+
+    /// The process index for the observation on screen. It is rebuilt only
+    /// when a new sample arrives, so a frame resolves each resident with two
+    /// hash lookups instead of a scan of every process.
+    fn refresh_lookup(&mut self) {
+        if self
+            .lookup_sample
+            .as_ref()
+            .is_some_and(|held| std::sync::Arc::ptr_eq(held, &self.sample))
+        {
+            return;
+        }
+        self.lookup.clear();
+        for (n, p) in self.sample.procs.iter().enumerate() {
+            self.lookup.insert(p.id, n as u32);
+        }
+        self.lookup_sample = Some(self.sample.clone());
+    }
+
     fn alert(&mut self, text: impl Into<String>) {
         self.notice = text.into();
         self.until = Instant::now() + Duration::from_secs(4)
@@ -1224,13 +1738,35 @@ impl Stage {
     }
     fn seek(&mut self, n: usize) {
         self.invalidate();
+        self.village.treats.clear();
+        self.village.toys.clear();
+        self.village.motes.clear();
+        self.village.gather = None;
         if let Some(&(key, _, _)) = self.history.get(n) {
             self.at = n;
             self.pending = Some(key);
             self.request(Job::Frame(key))
         }
     }
+    /// Say something in the mascot's voice, choosing a resident the person can
+    /// actually see so the line refers to the village in front of them.
+    fn note(&mut self, note: Note) {
+        let name = self
+            .world
+            .visible(self.ms(), self.cfg.reduced_motion)
+            .iter()
+            .find(|a| a.kind != 8)
+            .and_then(|a| self.sample.procs.iter().find(|p| p.id == a.id))
+            .map_or_else(
+                || "a resident".to_string(),
+                |p| p.display_name().to_string(),
+            );
+        let key = self.sample.time ^ self.village.next;
+        self.alert(mascot_line(key, &name, note));
+    }
+
     fn open(&mut self, t: Tab) {
+        let was = self.tab;
         self.invalidate();
         self.browser = Default::default();
         self.health_details = false;
@@ -1249,7 +1785,21 @@ impl Stage {
         self.advanced = false;
         self.story = None;
         self.selected = None;
+        if t != Tab::Field {
+            self.village.popover = false
+        }
         self.tab = t;
+        if t == Tab::Field && was != Tab::Field {
+            let away = self
+                .left_village
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+            if away && !self.resting && !self.historical() {
+                self.note(Note::Return);
+                self.left_village = None;
+            }
+        } else if t != Tab::Field && was == Tab::Field {
+            self.left_village = Some(Instant::now());
+        }
         self.row = 0;
         self.typing = false;
         self.members.clear();
@@ -1289,6 +1839,13 @@ impl Stage {
         self.boot.elapsed().as_millis() as u64
     }
     fn apply(&mut self, s: Arc<Sample>, reset: bool) {
+        if self.historical() {
+            // History is a recording, so live props and hearts stop here.
+            self.village.treats.clear();
+            self.village.toys.clear();
+            self.village.motes.clear();
+            self.village.gather = None;
+        }
         if self.browser.frozen.is_none() {
             self.dirty_list = true;
         }
@@ -1380,6 +1937,7 @@ impl Stage {
                     self.feed.push(&s);
                     self.stale = false;
                     self.received = Instant::now();
+                    self.observe_own();
                     let guard = self.slow;
                     if let Some(cpu) = s.procs.iter().find(|p| p.kind == 7).and_then(|p| p.cpu) {
                         self.budget = (self.budget
@@ -1395,6 +1953,15 @@ impl Stage {
                             self.slow = true
                         } else if self.budget <= -5 {
                             self.slow = false
+                        }
+                    }
+                    if guard != self.slow && self.slow && self.tab == Tab::Field {
+                        let quiet = self
+                            .noted_slow
+                            .is_none_or(|at| at.elapsed() >= Duration::from_secs(300));
+                        if quiet {
+                            self.noted_slow = Some(Instant::now());
+                            self.note(Note::Slow);
                         }
                     }
                     if guard != self.slow && self.cfg.adaptive && !self.cfg.low_power {
@@ -1619,6 +2186,9 @@ impl Stage {
         &self.list.rows
     }
     fn select(&mut self, id: Id) {
+        if self.village.tool == Tool::Pet && self.tab == Tab::Field && self.pending.is_none() {
+            return self.pet(id);
+        }
         if self.pending.is_some() || !self.sample.procs.iter().any(|p| p.id == id && !p.stale) {
             return self.alert("This resident is no longer observed.");
         }
@@ -1648,11 +2218,239 @@ impl Stage {
             .filter_map(|(i, e)| (q.is_empty() || e.name.to_lowercase().contains(&q)).then_some(i))
             .collect()
     }
+    fn care(&mut self, tool: Tool) {
+        if self.historical() {
+            return self.alert("Cosmetic care is paused in replay.");
+        }
+        self.invalidate();
+        self.village.tool = tool;
+        if tool == Tool::Inspect {
+            return;
+        }
+        self.typing = false;
+        self.alert(tool.hint());
+    }
+
+    /// The pointer in landscape coordinates, with no memory of earlier aims.
+    fn pointer_landscape(&self) -> Option<(i32, i32)> {
+        let (cx, cy) = self.cursor;
+        if cx <= 0 || cy <= 24 {
+            return None;
+        }
+        let (ox, oy, z, mx, my) = self.view;
+        if z <= 0 {
+            return None;
+        }
+        Some(((cx - mx) / z + ox, (cy - my) / z + oy))
+    }
+
+    /// Where care lands: the point under the pointer while it is over the
+    /// meadow, otherwise the last meadow point the pointer was over.
+    fn world_cursor(&self) -> Option<(i32, i32)> {
+        self.pointer_landscape()
+            .filter(|at| meadow(*at))
+            .or(self.village.aim)
+    }
+
+    fn pet(&mut self, id: Id) {
+        if self.historical() {
+            return self.alert("Cosmetic care is paused in replay.");
+        }
+        if !self.sample.procs.iter().any(|p| p.id == id && !p.stale) {
+            return self.alert("This resident is no longer observed.");
+        }
+        let now = Instant::now();
+        let key = crate::behaviour::key(id);
+        if self
+            .village
+            .pets
+            .get(&key)
+            .is_some_and(|last| now.duration_since(*last) < Duration::from_millis(1_200))
+        {
+            return;
+        }
+        if self.village.pets.len() > 64 {
+            self.village
+                .pets
+                .retain(|_, at| now.duration_since(*at) < Duration::from_secs(8));
+        }
+        self.village.pets.insert(key, now);
+        let ms = self.ms();
+        let at = self
+            .world
+            .cosmetic(ms, self.cfg.reduced_motion, id)
+            .unwrap_or((0, 0));
+        self.world.react(id, 1, ms, 1_800);
+        for n in 0..2u64 {
+            crate::behaviour::push_mote(
+                &mut self.village.motes,
+                crate::behaviour::Mote {
+                    x: at.0 + (n as i32 - 1) * 5 + 2,
+                    y: at.1 - 12,
+                    born: ms + n * 90,
+                    seed: key ^ n,
+                },
+                ms,
+            );
+        }
+        self.invalidate();
+        #[cfg(feature = "audio")]
+        self.audio.cue();
+        let name = self
+            .sample
+            .procs
+            .iter()
+            .find(|p| p.id == id)
+            .map_or("friend".to_string(), |p| p.display_name().to_string());
+        self.alert(mascot_line(key, &name, Note::Friend));
+    }
+
+    fn drop_treat(&mut self) {
+        if self.historical() {
+            return self.alert("Cosmetic care is paused in replay.");
+        }
+        let Some((x, y)) = self.world_cursor() else {
+            return self.alert("Point at the meadow first.");
+        };
+        let ms = self.ms();
+        crate::behaviour::expire(&mut self.village.treats, ms);
+        if self.village.treats.len() >= crate::behaviour::MAX_TREATS {
+            return self.alert("That is enough food for now.");
+        }
+        let id = self.village.next;
+        self.village.next += 1;
+        self.village.treats.push(crate::behaviour::Prop {
+            id,
+            x,
+            y,
+            born: ms,
+            until: ms + crate::behaviour::TREAT_MS,
+        });
+        let near: Vec<Id> = self
+            .sample
+            .procs
+            .iter()
+            .filter(|p| !p.stale)
+            .filter_map(|p| {
+                let reduced = self.cfg.reduced_motion;
+                self.world
+                    .cosmetic(self.ms(), reduced, p.id)
+                    .map(|at| (p.id, at))
+            })
+            .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 60))
+            .take(2)
+            .map(|(id, _)| id)
+            .collect();
+        for id in near {
+            self.world.react(id, 2, ms, 2_400);
+        }
+        self.invalidate();
+        self.alert("Placed a treat. Residents may nibble it.");
+    }
+
+    fn place_toy(&mut self) {
+        if self.historical() {
+            return self.alert("Cosmetic care is paused in replay.");
+        }
+        let Some((x, y)) = self.world_cursor() else {
+            return self.alert("Point at the meadow first.");
+        };
+        let ms = self.ms();
+        crate::behaviour::expire(&mut self.village.toys, ms);
+        let at = (x, y);
+        if let Some(toy) = self.village.toys.first_mut() {
+            toy.x = at.0;
+            toy.y = at.1;
+            toy.until = ms + crate::behaviour::TOY_MS;
+            self.invalidate();
+            return self.alert("Moved the ball.");
+        }
+        let id = self.village.next;
+        self.village.next += 1;
+        self.village.toys.push(crate::behaviour::Prop {
+            id,
+            x: at.0,
+            y: at.1,
+            born: ms,
+            until: ms + crate::behaviour::TOY_MS,
+        });
+        let playful: Vec<Id> = self
+            .sample
+            .procs
+            .iter()
+            .filter(|p| !p.stale)
+            .filter_map(|p| {
+                let reduced = self.cfg.reduced_motion;
+                self.world
+                    .cosmetic(ms, reduced, p.id)
+                    .map(|pos| (p.id, pos))
+            })
+            .filter(|(_, pos)| crate::behaviour::near(*pos, at, 90))
+            .take(3)
+            .map(|(id, _)| id)
+            .collect();
+        for id in playful {
+            self.world.react(id, 1, ms, 2_600);
+        }
+        self.invalidate();
+        self.alert("Put down the ball.");
+    }
+
+    fn ring_bell(&mut self) {
+        if self.historical() {
+            return self.alert("The bell is quiet in replay.");
+        }
+        let ms = self.ms();
+        if self
+            .village
+            .gather
+            .as_ref()
+            .is_some_and(|(at, _, _)| at.elapsed() < Duration::from_secs(8))
+        {
+            return self.alert("The bell is still echoing.");
+        }
+        let center = self.world_cursor().unwrap_or((0, 0));
+        let at = center;
+        let mut near: Vec<(Id, i32)> = self
+            .sample
+            .procs
+            .iter()
+            .filter(|p| !p.stale)
+            .filter_map(|p| {
+                let reduced = self.cfg.reduced_motion;
+                self.world
+                    .cosmetic(ms, reduced, p.id)
+                    .map(|pos| (p.id, pos))
+            })
+            .map(|(id, pos)| (id, (pos.0 - at.0).abs() + (pos.1 - at.1).abs() * 2))
+            .filter(|(_, distance)| *distance <= 320)
+            .collect();
+        near.sort_unstable_by_key(|(_, distance)| *distance);
+        let ids: Vec<Id> = near.into_iter().take(6).map(|(id, _)| id).collect();
+        if ids.is_empty() {
+            return self.alert("Nobody is close enough to hear the bell.");
+        }
+        self.world.gather(&ids, at, ms);
+        for id in &ids {
+            self.world.react(*id, 1, ms, 2_000);
+        }
+        self.village.gather = Some((Instant::now(), at, ids));
+        self.invalidate();
+        #[cfg(feature = "audio")]
+        self.audio.cue();
+        self.alert("You rang the bell. A few residents wander over.");
+    }
+
     fn escape(&mut self) {
         self.invalidate();
+        if self.village.popover {
+            self.village.popover = false;
+            return;
+        }
         if self.browser.menu.take().is_some() {
             return;
         }
+
         if self.companion {
             self.companion = false;
         } else if self.advanced {
@@ -1663,6 +2461,8 @@ impl Stage {
             self.typing = false
         } else if self.selected.take().is_some() || self.tab != Tab::Field {
             self.open(Tab::Field)
+        } else if self.village.tool != Tool::Inspect {
+            self.village.tool = Tool::Inspect;
         } else if self.historical() {
             self.live()
         }
@@ -1676,7 +2476,31 @@ impl Stage {
             Action::Dismiss => self.dismiss_guide(),
             Action::Menu(k) => self.menu_key(k),
             Action::Bound(..) => self.bound(a),
-            Action::Idle | Action::Row(_) => (),
+            Action::Care(0) => {
+                let tool = if self.village.tool == Tool::Pet {
+                    Tool::Inspect
+                } else {
+                    Tool::Pet
+                };
+                self.care(tool);
+                self.open(Tab::Field);
+            }
+            Action::Care(1) => {
+                self.village.popover = false;
+                self.open(Tab::Field);
+                self.drop_treat()
+            }
+            Action::Care(2) => {
+                self.village.popover = false;
+                self.open(Tab::Field);
+                self.place_toy()
+            }
+            Action::Care(3) => {
+                self.village.popover = false;
+                self.open(Tab::Field);
+                self.ring_bell()
+            }
+            Action::Care(_) | Action::Idle | Action::Row(_) => (),
             Action::Mode(m) => self.mode(m),
             Action::Column(sort) => {
                 self.invalidate();
@@ -1745,6 +2569,14 @@ impl Stage {
         match k {
             ' ' if self.tab == Tab::Tree && !self.historical() => self.freeze(),
             'o' if self.tab == Tab::Tree => self.context(false),
+            'o' if self.tab == Tab::Field => {
+                self.village.popover = !self.village.popover;
+                self.invalidate()
+            }
+            '1'..='4' if self.tab == Tab::Field && self.village.popover => {
+                let slot = k as u8 - b'1';
+                self.action(Action::Care(slot))
+            }
             'j' if self.tab == Tab::Tree && !self.historical() => self.open(Tab::Departed),
             'i' if self.tab == Tab::Diagnosis => {
                 self.health_details = !self.health_details;
@@ -1900,8 +2732,10 @@ impl Stage {
                 if !self.silent {
                     self.sound = !self.sound;
                     self.sync_audio()
-                } else {
+                } else if cfg!(feature = "audio") {
                     self.alert("Sound disabled for this run")
+                } else {
+                    self.note(Note::Missing)
                 }
             }
             'c' if !self.historical() => {

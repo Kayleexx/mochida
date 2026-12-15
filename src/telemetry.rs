@@ -960,6 +960,7 @@ impl Collector {
             #[cfg(test)]
             &self.forced,
         )?;
+        let collected = clock.now.elapsed().as_micros();
         let mut events = Events {
             time: wall.as_secs(),
             ..Events::default()
@@ -1048,6 +1049,15 @@ impl Collector {
             degraded,
             latency_us: 0,
         };
+        if std::env::var_os("MOCHIDA_TIMING").is_some() {
+            eprintln!(
+                "sample: {} procs, collect {} us, identity {} us, total {} us",
+                sample.procs.len(),
+                collected,
+                clock.now.elapsed().as_micros() - collected,
+                clock.now.elapsed().as_micros()
+            );
+        }
         self.identity
             .resolve_scan(&self.root, &mut sample, &unreadable);
         sample.unreadable_pids = unreadable;

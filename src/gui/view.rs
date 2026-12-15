@@ -174,7 +174,7 @@ impl Stage {
                 for k in 0..8 {
                     let px = left + k as i32 * 27;
                     if known.contains(&k) {
-                        b.stamp(px, y + 27, 25, &art::sprite(k, 0, 0, false))
+                        b.stamp(px, y + 27, 25, &art::sprite(k, 0, 0, false, 0))
                     } else {
                         b.text(px + 8, y + 36, "?", SHADE)
                     }
@@ -268,13 +268,13 @@ impl Stage {
                         "The Immortal" => (2, "Observed a process at least seven days old."),
                         _ => (0, "Recorded discovery."),
                     };
-                    b.stamp(left, j, 23, &art::sprite(kind, 2, 0, false));
+                    b.stamp(left, j, 23, &art::sprite(kind, 2, 0, false, 0));
                     b.label(left + 30, j + 8, &self.awards[i], INK, 1, 108);
                     b.label(left + 146, j + 8, reason, MOSS, 1, width - 166);
                 }
                 Tab::Dex => {
                     let e = &self.dex[discoveries[i]];
-                    b.stamp(left, j, 32, &art::sprite(e.kind, e.first, 0, false));
+                    b.stamp(left, j, 32, &art::sprite(e.kind, e.first, 0, false, 0));
                     b.label(
                         left + 38,
                         j + 4,
@@ -449,7 +449,14 @@ impl Stage {
         self.hits.push(hit);
         x + w + 4
     }
-    pub(super) fn pixels(&self, p: &Proc, seed: u64, frame: u8, sleep: bool) -> [u32; 576] {
+    pub(super) fn pixels(
+        &self,
+        p: &Proc,
+        seed: u64,
+        frame: u8,
+        sleep: bool,
+        mood: u8,
+    ) -> [u32; 576] {
         if p.kind < 6
             && let Some(pack) = self
                 .packs
@@ -462,9 +469,11 @@ impl Stage {
                 self.ms()
             });
         }
-        art::sprite(p.kind, seed, frame, sleep)
+        art::sprite(p.kind, seed, frame, sleep, mood)
     }
+
     fn field(&mut self, b: &mut Canvas) {
+        self.refresh_lookup();
         let z = self.zoom;
         let span = (b.w / z, b.h / z);
         self.center.0 = self.center.0.clamp(0, 960);
@@ -473,6 +482,7 @@ impl Stage {
         let oy = (self.center.1 - span.1 / 2).clamp(0, (540 - span.1).max(0));
         let mx = (b.w - 960 * z).max(0) / 2;
         let my = (b.h - 540 * z).max(0) / 2;
+        self.view = (ox, oy, z, mx, my);
         if self.cfg.reduced_motion
             || self.cfg.low_power
             || self
@@ -486,24 +496,60 @@ impl Stage {
             .previous_land
             .as_ref()
             .map(|(old, start)| (old, (start.elapsed().as_millis() / 75).min(16) as u32));
+        let started = std::time::Instant::now();
+        // The landscape is copied by source pixel and expanded into spans, so
+        // no pixel needs a division and the writes stay in row order.
         for (y, row) in b.data.chunks_exact_mut(b.w as usize).enumerate() {
             let wy = ((y as i32 - my) / z + oy).clamp(0, 539);
-            let start = (wy * 960 + ox) as usize;
+            let source = &self.land[(wy * 960) as usize..][..960];
             if let Some((old, step)) = fade {
+                let old = &old[(wy * 960) as usize..][..960];
                 for (x, c) in row.iter_mut().enumerate() {
-                    let idx = (wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize;
-                    *c = twilight(old[idx], self.land[idx], step)
+                    let idx = ((x as i32 - mx) / z + ox).clamp(0, 959) as usize;
+                    *c = twilight(old[idx], source[idx], step)
                 }
             } else if z == 1 && b.w <= 960 {
-                row.copy_from_slice(&self.land[start..start + b.w as usize])
+                row.copy_from_slice(&source[ox as usize..ox as usize + b.w as usize])
+            } else if z == 2 && mx == 0 {
+                let (pairs, tail) = row.as_chunks_mut::<2>();
+                for (pair, c) in pairs.iter_mut().zip(&source[ox as usize..]) {
+                    *pair = [*c; 2]
+                }
+                // An odd canvas width leaves one column past the pairs.
+                if let Some(last) = tail.first_mut() {
+                    *last = source[(pairs.len() + ox as usize).min(959)]
+                }
+            } else if mx == 0 {
+                // Whole columns are visible: one pass per source column.
+                let mut wx = ox;
+                let mut left = 0;
+                while left < b.w as usize && wx < 960 {
+                    let right = ((left as i32 + z) as usize).min(b.w as usize);
+                    row[left..right].fill(source[wx as usize]);
+                    left = right;
+                    wx += 1;
+                }
+                if left < b.w as usize {
+                    row[left..].fill(source[959]);
+                }
             } else {
-                for (x, c) in row.iter_mut().enumerate() {
-                    *c = self.land[(wy * 960 + ((x as i32 - mx) / z + ox).clamp(0, 959)) as usize]
+                for (x, slot) in row.iter_mut().enumerate() {
+                    *slot = source[((x as i32 - mx) / z + ox).clamp(0, 959) as usize];
                 }
             }
         }
+        // The landscape is written straight into the pixels, so a frame that
+        // rebakes it — a pan, a zoom, a night toggle or a twilight fade — has to
+        // present the whole canvas rather than the damage bands.
+        let key = (b.w, b.h, z, ox, oy, self.cfg.night);
+        if fade.is_some() || self.land_key != Some(key) {
+            self.land_key = Some(key);
+            b.touch(0, 0, b.w, b.h);
+        }
+        self.part(6, started);
         let ms = self.ms();
         let fixed = self.cfg.reduced_motion || self.replay;
+        let ambient = std::time::Instant::now();
         if !fixed && !self.cfg.low_power {
             crate::ambience::decorate(
                 b,
@@ -514,8 +560,11 @@ impl Stage {
                 self.cfg.weather.then_some(self.sample.weather.as_str()),
             );
         }
+        self.part(7, ambient);
         self.landmarks(b, (mx - ox * z, my - oy * z), z);
+        let walk = std::time::Instant::now();
         let actors = self.world.display(ms, fixed);
+        self.part(2, walk);
         self.visible = 0;
         let mut tip = None;
         for a in &actors {
@@ -528,7 +577,7 @@ impl Stage {
                 continue;
             }
             self.visible += 1;
-            let p = self.sample.procs.iter().find(|p| p.id == a.id);
+            let p = super::observed(&self.lookup, &self.lookup_sample, a.id);
             if a.kind != 8 {
                 let hit = Hit {
                     i: l,
@@ -570,9 +619,9 @@ impl Stage {
             let mut pixels = if let Some(p) = p
                 && a.kind != 8
             {
-                self.pixels(p, a.seed, a.frame, a.sleep)
+                self.pixels(p, a.seed, a.frame, a.sleep, a.mood)
             } else {
-                art::sprite(a.kind, a.seed, a.frame, a.sleep)
+                cached_sprite(&mut self.sprites, a.kind, a.seed, a.frame, a.sleep, a.mood)
             };
             if !fixed && self.active.is_none() {
                 crate::ambience::pose(a, &mut pixels, ms)
@@ -612,6 +661,89 @@ impl Stage {
                 b.fill(l + 1, t + size / 2, 4, 4, GOLD)
             }
         }
+        // Cosmetic props: treats, the ball, and bounded hearts. They are drawn
+        // in landscape coordinates like the actors they sit beside.
+        let ms = self.ms();
+        if !self.historical() {
+            if let Some(aim) = self.pointer_landscape().filter(|at| super::meadow(*at)) {
+                self.village.aim = Some(aim);
+            }
+        } else {
+            self.village.treats.clear();
+            self.village.toys.clear();
+            self.village.motes.clear();
+        }
+        crate::behaviour::expire(&mut self.village.treats, ms);
+        crate::behaviour::expire(&mut self.village.toys, ms);
+        for toy in &self.village.toys {
+            let x = (toy.x - ox) * z + mx;
+            let y = (toy.y - oy) * z + my;
+            b.fill(x - 2, y - 2, 5, 5, INK);
+            b.fill(x - 1, y - 1, 3, 3, MILK);
+            b.fill(x, y - 1, 1, 1, MILK);
+        }
+        let mut eaten = [false; crate::behaviour::MAX_TREATS];
+        for (slot, treat) in self.village.treats.iter().enumerate() {
+            let x = (treat.x - ox) * z + mx;
+            let y = (treat.y - oy) * z + my;
+            b.fill(x - 2, y - 1, 5, 4, INK);
+            b.fill(x - 1, y, 3, 2, 0xd94a5a);
+            b.fill(x - 1, y - 2, 3, 1, 0x5f8a4a);
+            if let Some(a) = actors
+                .iter()
+                .find(|a| a.kind != 8 && crate::behaviour::near((a.x, a.y), (treat.x, treat.y), 9))
+            {
+                eaten[slot] = true;
+                if self.world.react(a.id, 2, ms, 1_600) {
+                    crate::behaviour::push_mote(
+                        &mut self.village.motes,
+                        crate::behaviour::Mote {
+                            x: treat.x,
+                            y: treat.y - 8,
+                            born: ms,
+                            seed: treat.id,
+                        },
+                        ms,
+                    );
+                }
+            }
+        }
+        let mut slot = 0;
+        self.village.treats.retain(|_| {
+            let keep = !eaten[slot];
+            slot += 1;
+            keep
+        });
+        let motes = std::mem::take(&mut self.village.motes);
+        for mote in &motes {
+            let age = ms.saturating_sub(mote.born);
+            if age >= crate::behaviour::MOTE_MS {
+                continue;
+            }
+            let rise = (age / 70) as i32;
+            let x = (mote.x - ox) * z + mx + ((mote.seed % 7) as i32 - 3) * z;
+            let y = (mote.y - oy) * z + my - rise * z;
+            let pink = 0xe46a86;
+            b.fill(x, y + 1, 2, 1, pink);
+            b.fill(x + 3, y + 1, 2, 1, pink);
+            b.fill(x, y + 2, 5, 2, pink);
+            b.fill(x + 1, y + 4, 3, 1, pink);
+            b.fill(x + 2, y + 5, 1, 1, pink);
+        }
+        self.village.motes = motes;
+        self.village
+            .motes
+            .retain(|mote| ms.saturating_sub(mote.born) < crate::behaviour::MOTE_MS);
+        if self.village.tool == Tool::Pet {
+            // A small paw-like marker follows the pointer so the active mode is
+            // obvious without covering the village or the guide bubble.
+            let (cx, cy) = self.cursor;
+            if cx > 0 && cy > 24 {
+                b.fill(cx + 6, cy + 6, 5, 4, INK);
+                b.fill(cx + 7, cy + 7, 3, 2, 0xe46a86);
+                b.fill(cx + 8, cy + 5, 1, 2, 0xe46a86);
+            }
+        }
         if let Some((x, y, name)) = tip {
             let s = short(&name, 28);
             let w = s.chars().count() as i32 * 6 + 12;
@@ -626,6 +758,7 @@ impl Stage {
             self.input.compact = self.pocket_target();
             let fg = if self.cfg.night { MILK } else { INK };
             b.data.fill(if self.cfg.night { INK } else { MILK });
+            b.touch(0, 0, b.w, b.h);
             if let Some(p) = self.sample.procs.iter().find(|p| Some(p.id) == self.pinned) {
                 let frame = if self.cfg.reduced_motion {
                     0
@@ -636,7 +769,7 @@ impl Stage {
                     (b.w - 44) / 2,
                     2,
                     44,
-                    &self.pixels(p, p.id.start, frame, p.state == 'S'),
+                    &self.pixels(p, p.id.start, frame, p.state == 'S', 0),
                 );
                 let name = short(&p.name, 15);
                 b.bold((b.w - 8 * name.chars().count() as i32) / 2, 47, &name, fg);
@@ -647,17 +780,22 @@ impl Stage {
                 };
                 b.label(5, 61, &info, fg, 1, b.w - 10)
             } else {
-                b.stamp((b.w - 36) / 2, 3, 36, &art::sprite(8, 0, 0, false));
+                b.stamp((b.w - 36) / 2, 3, 36, &art::sprite(8, 0, 0, false, 0));
                 b.text(6, 43, "No longer observed", fg);
                 b.text(6, 57, "Click to return", fg)
             }
             return;
         }
+        let started = std::time::Instant::now();
         self.field(b);
+        self.part(0, started);
         if self.tab != Tab::Field {
             self.hits.clear();
-            self.book(b)
+            let started = std::time::Instant::now();
+            self.book(b);
+            self.part(3, started);
         }
+        let started = std::time::Instant::now();
         self.bar(b);
         if let Some(id) = self.selected {
             self.inspector(b, id)
@@ -665,18 +803,79 @@ impl Stage {
         if self.browser.menu.is_some() {
             self.draw_menu(b)
         }
+        // Notices are a small toast above the navigation bar: they say what just
+        // happened without covering the header or taking a click.
         if !self.notice.is_empty() || self.pending.is_some() {
             let msg = if self.notice.is_empty() {
                 "Reading archive..."
             } else {
                 &self.notice
             };
-            self.hits.retain(|h| h.j >= 30 || h.i >= b.w - 146);
-            b.panel(6, 3, b.w - 158, 25, PINK);
-            b.wrap(12, 6, msg, INK, b.w - 170, 2);
+            let need = msg.chars().count() as i32 * 6 + 14;
+            let width = need.clamp(120, (b.w * 3 / 5).max(120));
+            let lines = ((need + width - 1) / width).clamp(1, 3);
+            let height = 6 + lines * 9;
+            let x = b.w - width - 8;
+            let lift = if self.village.popover && self.tab == Tab::Field {
+                32
+            } else {
+                0
+            };
+            let y = b.h - 34 - height - lift;
+            b.panel(x, y, width, height, PINK);
+            b.wrap(x + 6, y + 4, msg, INK, width - 12, lines as usize);
+            b.touch(x, y, width, height);
         }
+        if self.village.popover && self.tab == Tab::Field {
+            let labels = ["Pet", "Treat", "Ball", "Bell"];
+            let width = 4 * 44 + 8;
+            let x = (b.w - width) / 2;
+            let y = b.h - 34 - 30;
+            b.panel(x, y, width, 26, MILK);
+            for (i, label) in labels.iter().enumerate() {
+                let at = x + 4 + i as i32 * 44;
+                let on = i == 0 && self.village.tool == Tool::Pet;
+                b.panel(at, y + 4, 40, 18, if on { MINT } else { PAPER });
+                b.text(at + (40 - label.len() as i32 * 6) / 2, y + 9, label, INK);
+                self.hit(at, y + 4, 40, 18, Action::Care(i as u8));
+            }
+        }
+        self.part(4, started);
+        let started = std::time::Instant::now();
         self.bind_rows();
+        self.part(5, started);
     }
+}
+
+/// Sprites are pure functions of these five values, so a frame that only moves
+/// residents reuses the pixels drawn last time. The cache is bounded: it is
+/// dropped whole once it outgrows the distinct looks a frame can contain.
+pub(super) fn cached_sprite(
+    cache: &mut std::collections::HashMap<[u64; 5], [u32; 576]>,
+    kind: u8,
+    seed: u64,
+    frame: u8,
+    sleep: bool,
+    mood: u8,
+) -> [u32; 576] {
+    // The whole key is compared, so two looks can never be confused for one
+    // another the way a folded hash could.
+    let key = [
+        world::sprite_style(seed),
+        u64::from(kind),
+        u64::from(frame),
+        u64::from(sleep),
+        u64::from(mood),
+    ];
+    if let Some(pixels) = cache.get(&key) {
+        return *pixels;
+    }
+    let pixels = art::sprite(kind, seed, frame, sleep, mood);
+    if cache.len() >= 192 {
+        cache.clear()
+    }
+    cache.insert(key, pixels);
+    pixels
 }
 
 #[cfg(test)]

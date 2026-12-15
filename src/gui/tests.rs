@@ -45,6 +45,98 @@ fn painted_row(ui: &Stage, n: usize) -> Result<Action> {
 }
 
 #[test]
+fn petting_is_cosmetic_identity_bound_and_replay_safe() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let id = ui.sample.procs[3].id;
+    ui.cursor = (120, 120);
+    ui.care(Tool::Pet);
+    assert_eq!(ui.village.tool, Tool::Pet);
+    ui.select(id);
+    assert!(ui.selected.is_none(), "petting must not open an inspector");
+    assert!(!ui.village.motes.is_empty());
+    assert_eq!(ui.village.tool, Tool::Pet);
+    let before = ui.village.motes.len();
+    ui.select(id);
+    assert_eq!(
+        ui.village.motes.len(),
+        before,
+        "a second pet is rate limited"
+    );
+    ui.key('r');
+    ui.select(id);
+    assert!(ui.selected.is_none());
+    ui.care(Tool::Inspect);
+    ui.select(id);
+    assert_eq!(ui.selected, Some(id), "inspection is the default again");
+    Ok(())
+}
+
+#[test]
+fn treats_toys_motes_and_gathering_stay_bounded() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.cursor = (400, 340);
+    for _ in 0..20 {
+        ui.drop_treat();
+    }
+    assert!(ui.village.treats.len() <= crate::behaviour::MAX_TREATS);
+    for _ in 0..5 {
+        ui.place_toy();
+    }
+    assert_eq!(ui.village.toys.len(), 1);
+    let now = ui.ms();
+    for n in 0..100u64 {
+        crate::behaviour::push_mote(
+            &mut ui.village.motes,
+            crate::behaviour::Mote {
+                x: 0,
+                y: 0,
+                born: now + n,
+                seed: n,
+            },
+            now + n,
+        );
+    }
+    assert!(ui.village.motes.len() <= crate::behaviour::MAX_MOTES);
+    if let Some((x, y)) = ui.world.position(ui.sample.procs[5].id) {
+        ui.cursor = (x, y);
+    }
+    ui.ring_bell();
+    let gathered = ui.village.gather.as_ref().map(|(_, _, ids)| ids.len());
+    assert!(
+        gathered.is_some_and(|n| n <= 6),
+        "gathering is bounded: {gathered:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn care_of_an_unobserved_or_historical_resident_is_harmless() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let ghost = Id {
+        pid: 999_999,
+        start: 7,
+    };
+    ui.cursor = (120, 120);
+    ui.care(Tool::Pet);
+    ui.select(ghost);
+    assert!(ui.village.motes.is_empty());
+    assert!(ui.selected.is_none());
+    assert!(
+        ui.notice.contains("no longer observed"),
+        "notice was {:?}",
+        ui.notice
+    );
+    let id = ui.sample.procs[2].id;
+    ui.replay = true;
+    ui.pet(id);
+    assert!(ui.village.motes.is_empty(), "replay never invents care");
+    Ok(())
+}
+
+#[test]
 fn exit_between_paint_and_click_does_not_select_row_zero() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut ui = scene(tmp.path().into())?;
@@ -389,7 +481,13 @@ fn narrow_panels_and_static_motion() -> Result<()> {
     let first = b.data.clone();
     ui.boot -= Duration::from_secs(5);
     ui.draw(&mut b);
-    assert_eq!(first, b.data);
+    if let Some(n) = first.iter().zip(&b.data).position(|(a, b)| a != b) {
+        return Err(format!(
+            "frame changed at pixel {} ({}x): {:x} -> {:x}",
+            n, b.w, first[n], b.data[n]
+        )
+        .into());
+    }
     Ok(())
 }
 #[test]
@@ -418,5 +516,227 @@ fn no_departures_across_seeks_and_no_false_live_links() -> Result<()> {
     ui.playing = true;
     ui.schedule();
     assert!(!ui.playing);
+    Ok(())
+}
+
+#[test]
+fn care_panel_opens_from_the_village_and_lists_actions() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.key('o');
+    assert!(
+        ui.village.popover,
+        "o opens the care popover in the village"
+    );
+    assert_eq!(ui.tab, Tab::Field, "the village stays on screen");
+    let rows = ui.care_rows();
+    assert_eq!(rows.len(), 4);
+    assert!(rows[0].starts_with("Pet tool"));
+    ui.key('o');
+    assert!(!ui.village.popover, "o closes it again");
+    Ok(())
+}
+
+#[test]
+fn pet_tool_never_hijacks_inspection_outside_the_village() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.care(Tool::Pet);
+    let id = ui.sample.procs[4].id;
+    ui.open(Tab::Tree);
+    ui.select(id);
+    assert_eq!(ui.selected, Some(id), "list inspection keeps working");
+    assert!(ui.village.motes.is_empty());
+    ui.open(Tab::Field);
+    ui.select(id);
+    assert!(ui.selected.is_none(), "the village pets instead");
+    Ok(())
+}
+
+#[test]
+fn stationary_routines_do_not_snap_back_to_the_placement_anchor() -> Result<()> {
+    let mut mind = crate::behaviour::Mind::settled(3, (120, 300), 0);
+    mind.target = Some((200, 320));
+    mind.from = (120, 300);
+    mind.start = 1_000;
+    mind.until = 2_000;
+    let walked = mind.position(2_000, (480, 320));
+    assert_eq!(walked, (200, 320));
+    mind.target = None;
+    mind.from = walked;
+    assert_eq!(
+        mind.position(9_000, (480, 320)),
+        walked,
+        "a resting resident keeps its spot instead of jumping home"
+    );
+    Ok(())
+}
+
+#[test]
+fn care_follows_the_live_pointer_instead_of_a_stale_aim() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.village.aim = Some((420, 330));
+    ui.cursor = (600, 400);
+    ui.drop_treat();
+    assert_eq!(ui.village.treats.len(), 1, "notice: {}", ui.notice);
+    assert_eq!(
+        (ui.village.treats[0].x, ui.village.treats[0].y),
+        (600, 400),
+        "the treat lands under the pointer, not on an earlier aim"
+    );
+    ui.cursor = (10, 700);
+    assert_eq!(
+        ui.world_cursor(),
+        Some((420, 330)),
+        "off the meadow the last valid point still stands"
+    );
+    Ok(())
+}
+
+#[test]
+fn bell_cooldown_and_aim_keep_care_inside_the_village() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.village.aim = Some((420, 330));
+    ui.drop_treat();
+    assert_eq!(ui.village.treats.len(), 1, "notice: {}", ui.notice);
+    let placed = (ui.village.treats[0].x, ui.village.treats[0].y);
+    assert_eq!(placed, (420, 330), "the treat lands where the pointer was");
+    ui.ring_bell();
+    let first = ui.village.gather.as_ref().map(|(_, at, _)| *at);
+    ui.ring_bell();
+    let second = ui.village.gather.as_ref().map(|(_, at, _)| *at);
+    assert_eq!(
+        first, second,
+        "a second ring inside the cooldown is ignored"
+    );
+    ui.replay = true;
+    let live = ui.sample.clone();
+    ui.apply(live, false);
+    assert!(ui.village.treats.is_empty(), "history shows no live props");
+    assert!(ui.village.motes.is_empty());
+    Ok(())
+}
+
+#[test]
+fn the_mascot_greets_a_return_and_wakes_without_claiming_state() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Dex);
+    ui.left_village = Some(Instant::now() - Duration::from_secs(120));
+    ui.open(Tab::Field);
+    assert!(!ui.notice.is_empty(), "a return is greeted");
+    assert!(ui.left_village.is_none(), "the greeting is not repeated");
+    for note in [
+        Note::Friend,
+        Note::Return,
+        Note::Wake,
+        Note::Slow,
+        Note::Missing,
+    ] {
+        for key in 0..64u64 {
+            let line = mascot_line(key, "guest-7", note);
+            assert!(!line.is_empty());
+            assert!(!line.contains("{name}") || line.contains("guest-7"));
+            for claim in ["%", "MiB", "CPU", "RSS"] {
+                assert!(
+                    !line.contains(claim),
+                    "a line never states a number: {line}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn the_pace_preference_cycles_and_changes_the_budget() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    assert_eq!(
+        ui.cfg.pace,
+        crate::config::Pace::Balanced,
+        "balanced by default"
+    );
+    let rows = ui.care_rows();
+    assert!(!rows.is_empty());
+    ui.open(Tab::Preferences);
+    let pace = ui
+        .preferences()
+        .iter()
+        .position(|row| row.starts_with("Animation pace"))
+        .ok_or("the pace row is listed")?;
+    assert!(ui.preferences()[pace].contains("balanced"));
+    ui.preference(pace);
+    assert_eq!(ui.cfg.pace, crate::config::Pace::Smooth);
+    ui.preference(pace);
+    assert_eq!(ui.cfg.pace, crate::config::Pace::Eco);
+    ui.preference(pace);
+    assert_eq!(ui.cfg.pace, crate::config::Pace::Balanced);
+    Ok(())
+}
+
+#[test]
+fn care_lives_in_a_popover_and_notices_never_cover_the_header() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    let mut b = Canvas::new(640, 360);
+    ui.key('o');
+    assert!(ui.village.popover, "o opens the care popover in place");
+    assert_eq!(ui.tab, Tab::Field, "the village stays on screen");
+    ui.draw(&mut b);
+    let buttons: Vec<_> = ui
+        .hits
+        .iter()
+        .filter(|h| matches!(h.action, Action::Care(_)))
+        .map(|h| (h.action, h.j))
+        .collect();
+    assert_eq!(buttons.len(), 4, "pet, treat, ball and bell");
+    assert!(ui.hits.iter().any(|h| h.action == Action::Care(3)));
+    assert!(
+        buttons.iter().all(|(_, j)| *j > 250),
+        "the popover sits above the navigation bar, not over the header"
+    );
+    let header_before = ui.hits.iter().filter(|h| h.j < 30).count();
+    ui.alert("Placed a treat. Residents may nibble it.");
+    ui.draw(&mut b);
+    let header_after = ui.hits.iter().filter(|h| h.j < 30).count();
+    assert_eq!(
+        header_before, header_after,
+        "a toast adds nothing over the header strip"
+    );
+    Ok(())
+}
+
+#[test]
+fn the_popover_is_keyboard_reachable_and_leaves_with_its_tab() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.village.aim = Some((400, 330));
+    ui.key('o');
+    assert!(ui.village.popover);
+    ui.key('2');
+    assert!(
+        !ui.village.popover,
+        "a number key runs the action and closes it"
+    );
+    assert_eq!(ui.village.treats.len(), 1, "the treat landed");
+    ui.key('o');
+    assert!(ui.village.popover);
+    ui.escape();
+    assert!(!ui.village.popover, "escape closes the popover");
+    ui.key('o');
+    ui.open(Tab::Tree);
+    ui.open(Tab::Field);
+    assert!(
+        !ui.village.popover,
+        "the popover does not follow a tab change"
+    );
     Ok(())
 }
