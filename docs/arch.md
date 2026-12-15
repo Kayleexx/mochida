@@ -46,7 +46,7 @@ Native Wayland and X11 both work through winit; to force one:
 ## 4. Checking the machine
 
     mochida doctor --report | jq '{display, journal, audio, notifications}'
-    mochida capability            # same content, human readable
+    mochida doctor                # the same checks, human readable
     ./scripts/compatibility.py    # hybrid GPU, DRM, battery, PSI, audio probes
 
 What to look at on real hardware:
