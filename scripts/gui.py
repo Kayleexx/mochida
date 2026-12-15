@@ -36,12 +36,17 @@ with tempfile.TemporaryDirectory() as d:
         grab("inspector")
         key("Escape","2","Down","x")
         grab("tree")
+        for _ in range(6):
+            x("key","--delay","80","1","2","3","4","5","6","7","1","r","r")
+        key("1")
         for k,name in [("3","petdex"),("4","journal"),("5","packs"),("6","settings"),("7","events")]:
             key(k)
             grab(name)
         key("1","r","Left","space","v")
         grab("replay")
-        key("r","n","l","m")
+        key("r","0","n")
+        grab("lanterns")
+        key("l","m")
         x("windowsize",win,903,575)
         grab("night")
         x("mousemove","--window",win,100,548)
