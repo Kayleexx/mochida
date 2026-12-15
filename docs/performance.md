@@ -111,6 +111,38 @@ Read honestly:
 * frame time is dominated by the software present (~220–300 µs/frame), which is
   the floor of this renderer; no amount of drawing-side work goes below it.
 
+## Soak
+
+`scripts/soak.py --minutes 60 --target 200` on the same VM: 686 samples, 3,602
+archived frames, **0 recorded gaps**, clean shutdown, median CPU 2.20% with a
+maximum of 8.80% during churn and replay bursts.
+
+Resident memory is the open item. The soak reports first 21,008 KiB, last
+29,668 KiB, maximum 29,856 KiB — a growth of 8,660 KiB after warmup, which its
+own harness flags as a failure. The trace oscillates rather than running away
+(28.7 MB at 8 min, 26.1 MB at 17 min, 27.6 MB at 18 min, 29.9 MB at 42 min), and
+it tracks the archive, which grew from 0.1 MB to 20.8 MB over the same hour.
+
+A fixed-population control isolates the heap from the archive: eight minutes,
+constant population, sampled every 15 s.
+
+| build | RSS at 3 min | RSS at 8 min | PSS at 8 min |
+| --- | ---: | ---: | ---: |
+| history off | 25,028 KiB | 24,796 KiB | 19,277 KiB |
+| history on | 27,088 KiB | 27,280 KiB | 21,079 KiB |
+
+Both are flat, so nothing in the frame path, the sprite cache or the collector
+grows without bound, and the archive costs about 2.5 MiB steadily. The 25 MiB
+budget therefore holds without the archive and sits roughly 1.8 MiB over with
+it at this population; memory scales with the observed population as well
+(20.8–22.0 MiB at 300 processes in the matrix, ~30 MiB once a churn phase pushed
+a long run past 500).
+
+What is *not* explained yet: the slow drift on a long run with churn and a
+growing archive. Candidate areas are the SQLite connection and the sample
+retention path, neither of which the eight-minute control exercises with a
+20 MB database. This is recorded as an open limit rather than claimed as met.
+
 ## Known limits, stated plainly
 
 * No GPU presentation path exists. The evaluation in the render notes concluded
