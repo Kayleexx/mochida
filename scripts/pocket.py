@@ -1,4 +1,4 @@
-"""Detached pocket checks. Only run inside xvfb-run; see docs/pocket.md."""
+"""Detached pocket checks. Only run inside xvfb-run; see docs/performance.md."""
 
 import argparse
 from contextlib import contextmanager

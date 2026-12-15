@@ -419,7 +419,20 @@ impl World {
         let elapsed = self.last.as_ref().map_or(0, |last| ms - last.2);
         let mut occupied = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
-        for (kind, ps) in groups(s) {
+        for (kind, mut ps) in groups(s) {
+            // A group keeps the member that already had a body when that member
+            // is still there, so growing or shrinking a crowd never swaps the
+            // creature standing in the village for a different one. Choosing the
+            // face before the lookup is what lets it carry its routine over.
+            if ps.len() > 1
+                && let Some(at) = ps.iter().position(|&i| {
+                    self.live
+                        .iter()
+                        .any(|r| r.actor.kind == kind && r.actor.id == s.procs[i].id)
+                })
+            {
+                ps.swap(0, at);
+            }
             let home = habitat(&s.procs[ps[0]]);
             let old = self.live.iter().find(|r| {
                 r.actor.kind == kind
@@ -434,24 +447,7 @@ impl World {
         let mut positions = vec![(Id::default(), 0); s.procs.len()];
         let mut live = Vec::with_capacity(batches.len());
         let mut representatives = Vec::with_capacity(batches.len());
-        let previous: Vec<(u8, Id, i32, i32)> = self
-            .live
-            .iter()
-            .map(|r| (r.actor.kind, r.actor.id, r.actor.x, r.actor.y))
-            .collect();
-        for (kind, home, mut ps, old) in batches {
-            // A group keeps the member that already had a body when that member
-            // is still there, so growing or shrinking a crowd never swaps the
-            // creature standing in the village for a different one.
-            if old.is_none()
-                && let Some(at) = ps.iter().position(|&i| {
-                    previous
-                        .iter()
-                        .any(|&(k, id, _, _)| k == kind && id == s.procs[i].id)
-                })
-            {
-                ps.swap(0, at);
-            }
+        for (kind, home, ps, old) in batches {
             let rep = &s.procs[ps[0]];
             let id = rep.id;
             let (x, y) = old
@@ -1255,6 +1251,53 @@ mod tests {
                 assert_eq!((a.x, a.y), (previous.x, previous.y));
             }
         }
+    }
+
+    #[test]
+    fn a_group_keeps_the_body_it_already_had() -> std::result::Result<(), &'static str> {
+        let mut world = World::default();
+        let mut s = chain(35);
+        // Two processes of one family: the older one stands for the family.
+        s.procs[4].app = Some(crate::identity::AppId {
+            key: "editor".into(),
+            label: "Editor".into(),
+            evidence: "executable".into(),
+            service: None,
+            verified: true,
+        });
+        world.update(&s, 0);
+        let first = world.visible(0, true);
+        let editor = first
+            .iter()
+            .find(|a| a.id == s.procs[4].id || a.count > 1)
+            .map(|a| (a.kind, a.x, a.y))
+            .ok_or("the family has a body")?;
+        // A younger member of the same family joins later, so it sorts after the
+        // oldest and the face of the group must not move.
+        s.procs.push(Proc {
+            app: Some(crate::identity::AppId {
+                key: "editor".into(),
+                label: "Editor".into(),
+                evidence: "executable".into(),
+                service: None,
+                verified: true,
+            }),
+            id: Id {
+                pid: 900,
+                start: 900,
+            },
+            kind: s.procs[4].kind,
+            name: "editor".into(),
+            ..Proc::default()
+        });
+        world.update(&s, 1000);
+        let later = world.visible(1000, true);
+        let after = later
+            .iter()
+            .find(|a| (a.kind, a.x, a.y) == editor)
+            .ok_or("the same body stands in the same place")?;
+        assert!(after.count >= 2, "the newcomer joined that body");
+        Ok(())
     }
 
     #[test]
