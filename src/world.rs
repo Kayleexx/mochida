@@ -2464,7 +2464,7 @@ mod navigation_tests {
     fn the_river_is_not_walkable_but_the_bridge_is() {
         let mut blocked = 0;
         for y in 260..430 {
-            let (centre, radius) = crate::art::river(y);
+            let (centre, radius) = crate::terrain::river(y);
             for x in (centre - radius)..=(centre + radius) {
                 if crate::terrain::on_bridge(x, y) {
                     assert!(crate::terrain::standable(x, y), "the bridge is a crossing");
@@ -2489,7 +2489,7 @@ mod navigation_tests {
     fn a_walk_across_the_river_needs_the_bridge() {
         let west = (480, 300);
         let east = (700, 300);
-        let (centre, radius) = crate::art::river(300);
+        let (centre, radius) = crate::terrain::river(300);
         let _ = (centre, radius);
         assert!(
             !crate::terrain::reachable(west, east),

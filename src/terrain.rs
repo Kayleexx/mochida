@@ -6,8 +6,6 @@
 //! rectangles, the bridge is the only dry crossing, and the caves are the band
 //! below the grass. Nothing here allocates and nothing reads the clock.
 
-use crate::art;
-
 pub const W: i32 = 960;
 /// The lowest row of open meadow.
 pub const GRASS_TOP: i32 = 252;
@@ -28,12 +26,42 @@ pub fn on_bridge(x: i32, y: i32) -> bool {
     (x - bx).abs() <= half && (y - by).abs() <= drop
 }
 
+/// The river's centre column and half width at this row. It is drawn from these
+/// numbers and navigated from these numbers, so the water a reader sees is the
+/// water a creature avoids.
+pub fn river(y: i32) -> (i32, i32) {
+    const POINTS: [(i32, i32, i32); 11] = [
+        (250, 494, 4),
+        (267, 505, 7),
+        (280, 538, 12),
+        (295, 571, 17),
+        (312, 553, 20),
+        (329, 554, 23),
+        (356, 591, 26),
+        (372, 615, 29),
+        (392, 616, 33),
+        (416, 671, 42),
+        (441, 785, 53),
+    ];
+    for pair in POINTS.windows(2) {
+        let [(a, x, r), (b, u, s)] = [pair[0], pair[1]];
+        if y <= b {
+            let t = (y - a) as f64 / (b - a) as f64;
+            return (
+                x + ((u - x) as f64 * t).round() as i32,
+                r + (s - r) * (y - a) / (b - a),
+            );
+        }
+    }
+    (785, 53)
+}
+
 /// True where the river runs.
 pub fn water(x: i32, y: i32) -> bool {
     if !(240..540).contains(&y) {
         return false;
     }
-    let (centre, radius) = art::river(y);
+    let (centre, radius) = river(y);
     (x - centre).abs() <= radius + 1
 }
 

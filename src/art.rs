@@ -29,31 +29,8 @@ fn wave(x: i32, scale: i32, amplitude: i32) -> i32 {
     ((x as f64 / scale as f64).sin() * amplitude as f64).round() as i32
 }
 
-pub(crate) fn river(y: i32) -> (i32, i32) {
-    let points = [
-        (250, 494, 4),
-        (267, 505, 7),
-        (280, 538, 12),
-        (295, 571, 17),
-        (312, 553, 20),
-        (329, 554, 23),
-        (356, 591, 26),
-        (372, 615, 29),
-        (392, 616, 33),
-        (416, 671, 42),
-        (441, 785, 53),
-    ];
-    for pair in points.windows(2) {
-        let [(a, x, r), (b, u, s)] = [pair[0], pair[1]];
-        if y <= b {
-            let t = (y - a) as f64 / (b - a) as f64;
-            return (
-                x + ((u - x) as f64 * t).round() as i32,
-                r + (s - r) * (y - a) / (b - a),
-            );
-        }
-    }
-    (785, 53)
+fn river(y: i32) -> (i32, i32) {
+    crate::terrain::river(y)
 }
 
 fn trail(y: i32) -> i32 {
