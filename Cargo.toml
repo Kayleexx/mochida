@@ -1,0 +1,43 @@
+[package]
+name = "mochida"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "A living pixel-art Linux process monitor"
+publish = false
+
+[features]
+default = ["gui", "audio"]
+gui = ["dep:winit", "dep:softbuffer", "dep:font8x8"]
+audio = ["dep:alsa"]
+nvml = ["dep:nvml-wrapper"]
+
+[dependencies]
+nvml-wrapper = { version = "0.13", optional = true }
+rustix = { version = "1", features = ["param", "fs", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = {version="0.44",features=["fallible_uint"]}
+flate2 = "1"
+toml = "0.9"
+alsa = { version = "0.10", optional = true }
+winit = { version = "0.30", default-features = false, features = ["x11", "wayland", "rwh_06", "wayland-dlopen"], optional = true }
+softbuffer = { version = "0.4", default-features = false, features = ["x11", "wayland", "wayland-dlopen", "x11-dlopen"], optional = true }
+font8x8 = { version = "0.3", optional = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+strip = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"

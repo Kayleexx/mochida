@@ -1,0 +1,8 @@
+# Mochida • build record
+
+Target: an offline, read-only Linux process habitat, not a task killer. Ubuntu 24.04, Linux 6.1, EPYC VM, 4 CPUs, Rust 1.100.1. No physical graphics or audio devices.
+
+* One package, pure domain modules, optional GUI. A latest-value mailbox isolates the event loop from collection. Bounded messages to a separate SQLite owner favor fresh samples over blocking. Use kernel start ticks and boot IDs, not PID alone. See [procfs](https://docs.kernel.org/filesystems/proc.html).
+* [winit](https://docs.rs/winit/0.30/winit/application/trait.ApplicationHandler.html) redraw events and [softbuffer](https://docs.rs/softbuffer/0.4/softbuffer/) for X11 and Wayland without a GPU requirement. Integer pixels; deterministic art; use native windows rather than privileged desktop protocols. No pack scripts or archive extraction.
+* Acceptance sequence: test malformed counters and churn; stress 10k identities and deep families; exercise restart, retention and replay; validate data-only packs; integrate art, input and optional sound; inspect actual Xvfb and nested Weston output; measure release builds and optimize; run lint, test, audit and packaging checks. Report gaps rather than inferring hardware support.
+* Reference goals at ~300 processes, 1280×720: ≤10 MiB headless/40 MiB GUI RSS, ≤0.5% idle/2% active of one CPU, ≤10 MiB stripped, ≤300 ms warm start. Compare sampled CPU time against elapsed time, not machine capacity.

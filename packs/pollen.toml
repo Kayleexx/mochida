@@ -1,0 +1,76 @@
+format = 1
+id = "pollen"
+author = "Mochida contributors"
+license = "CC0-1.0"
+species = "Lantern bee"
+alt = "A golden bee with mint wings, a leafy crest and a striped tail."
+processes = ["systemd*", "dbus*", "pipewire*", "pulseaudio", "wireplumber", "sshd"]
+habitat = 0
+
+[palette]
+k = "292541"
+a = "B75A30"
+y = "FFBE41"
+w = "FFF8A7"
+m = "84E8D5"
+g = "44B076"
+p = "FA7D78"
+s = "F1FFF2"
+
+[[frames]]
+ms = 680
+rows = [
+    "........................",
+    "........................",
+    "........................",
+    ".......kkk...kkk........",
+    ".......kggkkkmgk........",
+    "........kkgkgkk.........",
+    "...........k............",
+    "..kkk....kkkkk....kkk...",
+    ".kssmkkkkywwyykkkmmssk..",
+    ".kssmmkywwwwyyykkmmssk..",
+    ".kmsskyyyyyyyyyykmssmk..",
+    "..kmkyykkyyyyykkykmmk...",
+    "...kkyyksyyyyyksyakk....",
+    "....kyyppyyyyyppyak.....",
+    "....kayyyyyyyyyyaak.....",
+    ".....kaakkkkkkkakk......",
+    "......kkkyyyyyaak.......",
+    ".......kkkkkkkkk........",
+    "........kyyyyak.........",
+    ".........kkaak..........",
+    "...........kk...........",
+    "........................",
+    "........................",
+    "........................",
+]
+
+[[frames]]
+ms = 280
+rows = [
+    "........................",
+    "........................",
+    "........................",
+    ".......kkk...kkk........",
+    ".......kmgkkkggk........",
+    "........kkgkgkk.........",
+    "...........k............",
+    ".........kkkkk..........",
+    ".......kkywwyykk........",
+    "...kkkkywwwwyyykkkkk....",
+    "..ksskyyyyyyyyyykmssk...",
+    ".ksmkyykkyyyyykkykmssk..",
+    ".kmmkyyksyyyyyksyakmmk..",
+    "..kkkyyppyyyyyppyakkk...",
+    "....kayyyyyyyyyyaak.....",
+    ".....kaakkkkkkkakk......",
+    "......kkkyyyyyaak.......",
+    ".......kkkkkkkkk........",
+    "........kyyyyak.........",
+    ".........kkaak..........",
+    "...........kk...........",
+    "........................",
+    "........................",
+    "........................",
+]

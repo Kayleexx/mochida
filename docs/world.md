@@ -1,0 +1,77 @@
+# World simulation and process families
+
+`World::update(&sample, ms)` consumes a complete snapshot, not the UI's filtered
+list. Call it once per observation. `World::visible(ms, reduced)` returns
+centered actors in back-to-front order for the 960 × 540 canvas. Both clocks
+are elapsed milliseconds from the same monotonic origin. Neither method reads
+the host, the wall clock or a random source.
+
+## Finding a process in a crowd
+
+1. Partition live processes by species. Unknown kinds fall back to Mochi.
+   The Mochida mascot is a separate species; Moguras live in the tunnels.
+2. Reserve one slot per populated species. Award remaining slots to the
+   species with the largest population divided by its prospective slot count,
+   up to 36 live slots overall and 12 tunnel slots.
+3. Within each species, show the newest processes individually, reserving one
+   slot for the remainder. Sort by kernel start tick, then PID. The oldest
+   process represents that remainder. Grouping does **not** imply kinship.
+
+For a single process, `Actor::count` is one and `members` is empty. Otherwise
+`members` contains **every** ID, including `actor.id`, exactly once. Resolve
+these IDs against the same snapshot to inspect or expand the group. Do not
+apply an action to a representative on behalf of its group.
+`World::position(id)` returns the stable center of the corresponding live
+actor, not its momentary animation offset. Selection can follow an individual
+even when its group changes. Hit testing should use the drawn frame.
+
+Placement reserves existing centers before filling vacancies. A stable hash
+of PID and start tick picks a target near a species-specific habitat; the
+nearest free staggered spot wins. The middle of the meadow is reserved for
+the mascot. Moving and arriving actors can briefly overlap.
+
+## Reading the animation
+
+- The largest member RSS determines logarithmic size (20–31 pixels), changing
+  by at most one pixel per observation after initial placement. Speed follows
+  the highest fresh member CPU, smoothed over elapsed time and capped at
+  400% for visualization. Neither value is a resource total.
+- A running member takes precedence over a waiting (`D`) member, then the
+  representative's state is used. Sleepers breathe; stopped processes hold a
+  pose; `D` uses a two-frame wait. Disk and GPU cues each require at least
+  one fresh positive measurement.
+- The first sample establishes a baseline. A new representative arrives over
+  650 ms, starting beside its observed parent when in the same habitat layer.
+  A zombie (kind 6) is still a process. A departing spirit (kind 8) is not:
+  it lasts 1.5 seconds and is not returned by `position`. Exits are sampled
+  visually at most once per former actor, with 32 spirits retained. This is
+  not an exit log. Degraded observations do not generate farewells.
+- Reduced motion skips travel, breathing, frame cycling and rising. Timed
+  spirits still expire. A boot change, backward snapshot time or backward
+  update clock resets simulation history; reset `World` explicitly for
+  unrelated forward replay seeks.
+
+The limit of 68 actors bounds sprite work, **not** membership storage.
+Placement sorts in O(n log n) worst case. The lookup table, snapshot indices
+and exact memberships need O(n) space; returning owned memberships copies IDs
+but not names or full process records. Camera transforms and culling belong
+to the renderer.
+
+## Family navigation
+
+`tree(&sample, &collapsed)` emits `(sample index, depth)` in preorder. Roots
+and siblings keep snapshot order. A collapsed ID remains visible but hides
+its descendants. `parent(&sample, &proc)` resolves one link in the current
+snapshot, never by consulting historical PIDs. For bulk traversal use `tree`
+once rather than invoking `parent` on every row.
+
+Both paths reject missing, stale, self, zero, ambiguous and newer-than-child
+parents. Equal start ticks are possible; the available fields cannot prove
+ordering within a tick. Iterative cycle detection breaks a loop at the first
+revisited node, making it a root. Iterative traversal uses explicit sibling
+links, so even a 10,000-deep chain needs no recursive calls. Tree construction
+uses expected O(n) time and O(n) space.
+
+`cargo test world::tests` runs synthetic cases including 10,000-process
+membership and depth, input reordering, malformed same-tick forests, collapse,
+PID reuse, state transitions, replay resets and limited farewell lifetimes.

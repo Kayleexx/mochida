@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=mochida
+GenericName=Process monitor
+Comment=Explore your running processes in a living pixel valley
+Exec=mochida
+Icon=mochida
+Terminal=false
+Categories=System;Monitor;
+Keywords=CPU;memory;process;monitor;

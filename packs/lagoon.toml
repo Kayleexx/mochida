@@ -1,0 +1,45 @@
+format = 1
+id = "lagoon"
+author = "Mochida contributors"
+license = "CC0-1.0"
+species = "Lagoon drop"
+alt = "A translucent blue droplet growing a pink coral sprig."
+processes = ["firefox*", "chrom*", "brave*", "epiphany"]
+habitat = 3
+
+[palette]
+k = "28294D"
+p = "ED6687"
+l = "FFA5AC"
+b = "327FAF"
+a = "45CADA"
+w = "E3FFFF"
+
+[[frames]]
+ms = 680
+rows = [
+    "........................",
+    "........................",
+    "........................",
+    "...........kk...........",
+    "..........klpk..kk......",
+    "...........kpk.klpk.....",
+    "........kk.kpk.kpk......",
+    ".......klpkkpkkpk.......",
+    "........kkpppppk........",
+    "..........kkpkk.........",
+    ".........kkkkkkk........",
+    "........kwwaaaaak.......",
+    ".......kwaaaaaaaak......",
+    "......kwaaaaaaaaaak.....",
+    "......kaaakkaaakkaak....",
+    ".....kaaaakwaaakwaak....",
+    ".....kbaappaaaappaak....",
+    ".....kbaaaaaaaaaaabk....",
+    "......kbaaaaaaaaabk.....",
+    ".......kbbbbbbbbbk......",
+    "........kkkkkkkkk.......",
+    "........................",
+    "........................",
+    "........................",
+]

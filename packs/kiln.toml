@@ -1,0 +1,75 @@
+format = 1
+id = "kiln"
+author = "Mochida contributors"
+license = "CC0-1.0"
+species = "Kiln kit"
+alt = "A sleepy terracotta forge with bronze paws and a bobbing flame."
+processes = ["cargo", "rustc", "clang*", "gcc*", "make", "ninja"]
+habitat = 1
+
+[palette]
+k = "372443"
+o = "A04740"
+b = "D66B48"
+t = "FFB95D"
+w = "FFF2A8"
+r = "F3443D"
+g = "6F4661"
+
+[[frames]]
+ms = 680
+rows = [
+    "........................",
+    "...............k........",
+    ".............kkrk.......",
+    "...........k.krtrk......",
+    "...........krkrtwk......",
+    "..........krrttwrk......",
+    "..........krttwwrk......",
+    "...........krrrkk.......",
+    ".........kkkkkkkkk......",
+    "........ktttttttttk.....",
+    ".........kbogggobk......",
+    ".......kkkbbbbbbbk......",
+    "......ktttbbbbbbbokk....",
+    ".....ktbbbbbbbbbbbok....",
+    "....kotbbkkbbbbkkbbok...",
+    "....kobbbkwbbbbkwbbok...",
+    "....kobbttbbbbbbbbtok...",
+    "....kobbbbbbkkbbbbbok...",
+    ".....kogggggggggggok....",
+    "......kkokkkkkkkokk.....",
+    "......kbbok....kbbok....",
+    ".......kkk......kkk.....",
+    "........................",
+    "........................",
+]
+
+[[frames]]
+ms = 280
+rows = [
+    "........................",
+    "........................",
+    "...........k..k.........",
+    "..........krkkrk........",
+    "..........krtrrk.k......",
+    "..........krwttrrk......",
+    "...........krwwtrk......",
+    "............krrrk.......",
+    ".........kkkkkkkkk......",
+    "........ktttttttttk.....",
+    ".........kbogggobk......",
+    ".......kkkbbbbbbbk......",
+    "......ktttbbbbbbbokk....",
+    ".....ktbbbbbbbbbbbok....",
+    "....kotbbbbbbbbbbbbok...",
+    "....kobbbkkbbbbkkbbok...",
+    "....kobbttbbbbbbbbtok...",
+    "....kobbbbbbkkbbbbbok...",
+    ".....kogggggggggggok....",
+    "......kkokkkkkkkokk.....",
+    "......kbbok....kbbok....",
+    ".......kkk......kkk.....",
+    "........................",
+    "........................",
+]
