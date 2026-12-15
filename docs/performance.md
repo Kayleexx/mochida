@@ -177,6 +177,26 @@ behaviour, not attributed per allocation, and the longest churn run behind these
 numbers is 60 minutes with 686 samples. A 24-hour run is still the outstanding
 harness.
 
+## CI cost
+
+`verify` used to compile, run two display walkthroughs and build the package in
+sequence: 4 m 25 s on the last run of that shape. It is now four parallel jobs
+plus a gate, measured on the pull request that introduced them:
+
+| job | what it does | time |
+| --- | --- | ---: |
+| changes | decides whether the push touches code at all | 6 s |
+| format | `cargo fmt --check`, no native dependencies | 16 s |
+| audit | `cargo-audit` against the lockfile | 18 s |
+| check | clippy, both test suites, minimal build, docs, licences | 1 m 43 s |
+| gui | release build, benchmark, `gui.py`, `wayland.py`, package, artifact | 2 m 27 s |
+
+Wall clock is the slowest job, 2 m 27 s, against 4 m 25 s for the sequential
+job — about 1 m 58 s saved — and a documentation-only push runs `changes`,
+`format` and `audit` only (46 s) because every heavy step carries the same
+code-change gate. sccache and the dependency cache are unchanged; nothing in
+the suite was removed or weakened to get there.
+
 ## Known limits, stated plainly
 
 * No GPU presentation path exists. The evaluation in the render notes concluded
