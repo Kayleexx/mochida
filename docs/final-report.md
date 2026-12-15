@@ -23,15 +23,17 @@ row says otherwise. Long-form evidence lives in [performance](performance.md),
 ## Final commits
 
 * `main`: merge of #3 at `2d359b9` (hardening pass, head `d4ef461`).
-* `feature/living-village`: this pass, merged to main as the second PR.
+* `feature/living-village`: this pass, to be merged to main as the second PR.
+  This line is updated with the merge commit once that merge exists.
 * Preceding work: `d21db10` (repairs), `14c40e2` (hardening), `ccc6661` (soak
   guard), `e6a2914`..`6bfd9fc` (living village), `b1fb14f`.. (this pass).
 
 ## Merged pull requests
 
 1. **#3** hardening and capability tooling — merged.
-2. **#4** living village, frame pacing, polish and the Arch guide — merged after
-   this report was written.
+2. **#4** living village, frame pacing, polish and the Arch guide — open at the
+   time of writing, merged immediately after this report once its CI run
+   finishes.
 
 ## Platform support matrix
 
@@ -65,14 +67,21 @@ Qualification matrix (`scripts/matrix.py`, 15 s per scenario, ~300 processes):
 | pocket | 2.20% | 4.0 | 86 µs | 108 µs | 17,244 KiB |
 | reduced motion | 1.66% | — | — | — | 21,680 KiB |
 | low power | 1.33% | 6.0 | 662 µs | 782 µs | 20,484 KiB |
-| rest | 0.67% → 0.40% | — | — | — | ~20,800 KiB |
+| rest | 0.67% (0.40% after the poll change, one 40 s run) | — | — | — | ~20,800 KiB |
 | headless | 1.60% | — | — | — | 9,068 KiB |
 
-Memory in steady state at a fixed population (eight minutes, 200 children,
-history on): RSS settles at 26,028 KiB at 1,280x720 and 27,280 KiB at 1,440x900,
-flat for the last three minutes of each run. Without history it settles at
-24,796 KiB. The 25 MiB budget holds at 300 processes in the matrix runs and is
-0.4-1.6 MiB over in the longer controls.
+Memory in steady state, eight-minute controls at a fixed population of 200
+children with the archive enabled, sampled every 15 s:
+
+| window | screen | history | RSS settled | notes |
+| --- | --- | --- | ---: | --- |
+| 1,280x720 | 1,280x720 | on | 26,028 KiB | flat from 197 s to 365 s |
+| 1,440x900 | 1,440x900 | on | 27,280 KiB | flat from 319 s to 486 s |
+| 1,280x720 | 1,280x720 | off | 24,796 KiB | flat from 197 s to 486 s |
+
+Against 25 MiB (25,600 KiB) that is 428 KiB and 1,680 KiB over with the archive,
+and 804 KiB under without it. The matrix's 15 s scenarios read 20,908–22,000 KiB
+because they have not yet reached their plateau.
 
 60-minute soak: 3,602 archived frames, 0 recorded gaps, clean shutdown, CPU
 median 2.20%, resident memory 21,008 → 29,668 KiB with the archive growing to
