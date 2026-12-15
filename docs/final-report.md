@@ -19,7 +19,7 @@ row says otherwise. Long-form evidence lives in [performance](performance.md),
 | Rest cost 0.55% of a core | Above the 0.5% target | Rest poll every two seconds, immediate wake on return | measured 0.40% |
 | Night glow cost 2.15 ms/frame | Night was twice the frame cost of day | Fixed-point reciprocals | `effects_are_world_anchored_and_clip_at_zoom` |
 | Sprite and landscape work per frame | 820 µs frames | Cached sprites, source-column terrain copy, per-sample index, damage present | 725-752 µs frames at a higher rate |
-| Churn run grew 8,660 KiB of resident memory | The 60-minute soak flagged its own largest number as a failure | Attributed by massif, per-mapping accounting and internal counters to warmup plus a sample trail sized for 24 samples when only the newest is read; trail now 8, sprite cache 96 | `MOCHIDA_MEM=1` churn runs: 25,188 KiB, growth 2,180 KiB, every collection flat |
+| Churn run grew 8,660 KiB of resident memory | The 60-minute soak flagged its own largest number as a failure | Attributed by massif, per-mapping accounting and internal counters to warmup, a larger sprite cache and a procfs read in the paint path; cache capped at 96, probe moved out of paint | `MOCHIDA_MEM=1` churn runs: 23,364–24,156 KiB with the full trail, every collection flat |
 | A family could not be named | Every resident was identified by PID and process name only | `N` names the application family, stored in config, bounded at 64 names | `nicknames_follow_the_application_family_and_survive_a_restart` |
 | No way to see only the village | The header, navigation and inspector always took screen space | Zen mode on `.`, one clickable restore line | `zen_mode_hides_the_chrome_and_offers_a_way_back` |
 
@@ -94,15 +94,15 @@ Churn runs after the memory work, with `MOCHIDA_MEM=1` internal counters:
 
 | workload | trail | sprites | dex | live | RSS | growth over the run |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| churn, 9 min, default window | 8 | 16–80 | 70 | 36 | 25,188–25,716 KiB | 2,180 KiB |
+| churn, 8 min, default window | 24 | 20–80 | 65 | 36 | 23,364–24,156 KiB | 1,132 KiB after warmup |
 
 The two controls above were taken before this pass's memory work. After it, the
 same default workload (1,280x720, archive on, 200 children churning) measures
-25,188–25,716 KiB — at the 25 MiB line within half a megabyte, down from
-27,236 KiB — with anonymous memory flat after warmup and no class of resident
-memory growing over ten minutes. The reduction comes from two bounded changes:
-the sample trail keeps 8 samples instead of 24 (only the newest is ever read)
-and the sprite cache holds 96 looks instead of 192.
+23,364–24,156 KiB with the full 24-sample trail — under the 25 MiB line — with
+no class of resident memory growing after warmup. The saving comes from a
+smaller sprite cache (96 looks, still more than one frame draws) and from the
+diagnostics probe moving out of the paint path; the sample trail keeps its depth
+because the CPU graph, the resource history and the "last seen" walk read it.
 
 The attribution behind that figure is in performance.md: massif on the collector
 and writer peaks at 2.2 MB of heap; a churn run with per-mapping accounting is
@@ -119,7 +119,7 @@ now addressed.
 
 ## Test and CI status
 
-* 218 unit and integration tests, `cargo fmt --check` clean, strict Clippy
+* 220 unit and integration tests, `cargo fmt --check` clean, strict Clippy
   (`-D warnings`) clean, `--all-features` build clean.
 * CI on every pushed head: `verify` and `audit` green.
 * `scripts/frames.py`: 0 stale-pixel reports over 9 verification checkpoints on

@@ -816,3 +816,38 @@ fn zen_mode_hides_the_chrome_and_offers_a_way_back() -> Result<()> {
     assert!(!ui.zen, "Esc restores the interface");
     Ok(())
 }
+
+#[test]
+fn a_nickname_never_outgrows_the_config_limit() {
+    let mut buffer = String::new();
+    Stage::push_name_into(&mut buffer, 'é');
+    assert_eq!(buffer.len(), 2);
+    for _ in 0..15 {
+        Stage::push_name_into(&mut buffer, 'a');
+    }
+    assert_eq!(buffer.len(), 16, "the cap counts bytes, not characters");
+    Stage::push_name_into(&mut buffer, 'b');
+    assert_eq!(buffer.len(), 16);
+    Stage::push_name_into(&mut buffer, '\u{7}');
+    assert!(!buffer.contains('\u{7}'));
+    let mut cfg = Config::default();
+    cfg.nicknames.insert("browser".into(), buffer);
+    assert!(cfg.validate().is_ok(), "a full buffer is always savable");
+}
+
+#[test]
+fn opening_a_destination_leaves_zen() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.key('.');
+    assert!(ui.zen);
+    ui.open(Tab::Dex);
+    assert!(!ui.zen, "a destination needs the chrome that names it");
+    ui.key('.');
+    ui.village.popover = false;
+    ui.open(Tab::Field);
+    ui.key('o');
+    assert!(ui.village.popover);
+    assert!(!ui.zen, "a panel that takes keys must be visible");
+    Ok(())
+}

@@ -8,6 +8,7 @@ anonymous memory is a leak or allocator retention in the app; growth in a file
 mapping is a mapping of the archive or the display.
 """
 import argparse
+import re
 import os
 import subprocess as sp
 import tempfile
@@ -45,14 +46,26 @@ def rollup(pid):
     return fields
 
 
+HEADER = re.compile(r"^[0-9a-f]+-[0-9a-f]+ ")
+
+
 def mappings(pid):
-    """Largest resident mappings, by name, from the per-mapping smaps."""
+    """Largest resident mappings, by name, from the per-mapping smaps.
+
+    A mapping header is an address range, and the low digits of a real range are
+    ordinary hex, so the range is matched as a whole rather than by first digit.
+    """
     rows = []
     name = "[anon]"
     for line in Path(f"/proc/{pid}/smaps").read_text().splitlines():
-        if not line[0].isdigit() and "-" in line.split(" ")[0]:
+        if HEADER.match(line):
             parts = line.split()
-            name = parts[5] if len(parts) >= 6 else ("[anon]" if parts[1] == "rw-p" else "[ro]")
+            if len(parts) >= 6:
+                name = parts[5]
+            elif len(parts) >= 2 and parts[1] == "rw-p":
+                name = "[anon]"
+            else:
+                name = "[ro]"
         elif line.startswith("Rss:"):
             rows.append((int(line.split()[1]), name))
     rows.sort(reverse=True)
@@ -100,10 +113,12 @@ def main():
                 st = status(process.pid)
                 ro = rollup(process.pid)
                 top = mappings(process.pid)[:5]
+                anon = ro.get("Anonymous", 0)
+                heap = sum(r for r, n in top if n == "[heap]")
                 lines.append(
-                    f"{now - started:7.0f}s rss={ro.get('Rss', 0):6d} anon={ro.get('Anonymous', 0):6d} "
-                    f"file={ro.get('Pss_File', 0):6d} shmem={ro.get('Shared_Clean', 0) + ro.get('Shared_Dirty', 0):6d} "
-                    f"heap={sum(r for r, n in top if n == '[heap]'):6d} "
+                    f"{now - started:7.0f}s rss={ro.get('Rss', 0):6d} anon_rss={anon:6d} "
+                    f"file_rss={ro.get('Rss', 0) - anon:6d} anon_pss={ro.get('Pss_Anon', 0):6d} "
+                    f"file_pss={ro.get('Pss_File', 0):6d} heap_rss={heap:6d} "
                     f"db={archive(data):8d} vd={st.get('VmData', '?')} "
                     + " ".join(f"{n}:{r}" for r, n in top)
                 )

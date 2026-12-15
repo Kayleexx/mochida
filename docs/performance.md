@@ -147,9 +147,9 @@ trail at 8 entries, the sprite cache under 96, the dex list at 70, the live
 village at 36 residents, motifs and treats at zero. Resident size follows the
 same curve and then holds:
 
-| t (s) | 0 | 30 | 60 | 90 | 150 | 210 | 270 | 331 |
+| t (s) | 0 | 30 | 60 | 90 | 152 | 213 | 275 | 335 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| RSS (KiB) | 17,644 | 23,392 | 24,184 | 24,712 | 24,924 | 25,188 | 25,188 | 25,716 |
+| RSS (KiB) | 19,024 | 21,952 | 23,008 | 23,332 | 23,760 | 24,024 | 23,364 | 24,156 |
 
 The 60-minute soak's 21,008 → 29,668 KiB was dominated by two costs that a soak
 baseline taken at 20 s cannot separate from a leak: the first minutes of warmup
@@ -158,16 +158,19 @@ sample trail sized for 24 full samples when only the newest one is ever read.
 
 Two bounded reductions landed on top of that:
 
-* the trail is capped at 8 samples instead of 24 — only the newest is read, so
-  nothing visible changes — worth about 2.0 MB at 300 processes;
 * the sprite cache is capped at 96 entries (about 220 KB resident) rather than
-  192, still larger than the number of distinct looks one frame draws.
+  192, still larger than the number of distinct looks one frame draws. The
+  sample trail keeps its full depth: the CPU graph, the resource history and the
+  "last seen" walk all read it, so shortening it would trade visible history for
+  a resident megabyte, which this project does not do.
+* the diagnostics line no longer reads procfs inside the paint callback; the
+  probe now runs where samples arrive and the present only prints what it was
+  handed.
 
 At the documented workload — 1,280x720, history enabled, 200 children churning
-every 20 s — resident memory now measures 25,188–25,716 KiB against the 25,600
-KiB (25 MiB) budget: at the line within half a megabyte, down from 27,236 KiB
-before the two changes, with anonymous memory flat after warmup and no class of
-memory growing over ten minutes.
+every 20 s — resident memory measures 23,364–24,156 KiB across an eight-minute
+run against the 25,600 KiB (25 MiB) budget, with the full 24-sample trail, and
+no class of memory growing after warmup.
 
 What is *not* claimed: the residual ±500 KiB of movement is allocator arena
 behaviour, not attributed per allocation, and the longest churn run behind these
