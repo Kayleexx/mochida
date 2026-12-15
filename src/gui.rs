@@ -1510,7 +1510,7 @@ struct Stage {
     jump: Option<Destination>,
     past_cpu: Vec<Option<f32>>,
     previous_land: Option<(Vec<u32>, Instant)>,
-    sprites: std::collections::HashMap<u64, [u32; 576]>,
+    sprites: std::collections::HashMap<[u64; 5], [u32; 576]>,
     rate_cap: u32,
     left_village: Option<Instant>,
     noted_slow: Option<Instant>,
@@ -1599,7 +1599,8 @@ impl Stage {
         if let (Some(ticks), Some((last, at))) = (ticks, self.own) {
             let elapsed = now.saturating_duration_since(at).as_secs_f32();
             if elapsed >= 0.5 {
-                let load = 100. * (ticks.saturating_sub(last)) as f32 / 100. / elapsed;
+                let hz = rustix::param::clock_ticks_per_second() as f32;
+                let load = 100. * (ticks.saturating_sub(last)) as f32 / hz / elapsed;
                 self.own_cpu = self.own_cpu * 0.6 + load * 0.4;
                 self.rate_cap = if self.own_cpu >= 1.95 {
                     self.rate_cap.saturating_sub(1).max(RATE_FLOOR)

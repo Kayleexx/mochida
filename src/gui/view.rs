@@ -817,18 +817,22 @@ impl Stage {
 /// residents reuses the pixels drawn last time. The cache is bounded: it is
 /// dropped whole once it outgrows a screen's worth of distinct looks.
 pub(super) fn cached_sprite(
-    cache: &mut std::collections::HashMap<u64, [u32; 576]>,
+    cache: &mut std::collections::HashMap<[u64; 5], [u32; 576]>,
     kind: u8,
     seed: u64,
     frame: u8,
     sleep: bool,
     mood: u8,
 ) -> [u32; 576] {
-    let key = world::sprite_style(seed)
-        ^ u64::from(kind) << 1
-        ^ u64::from(frame) << 40
-        ^ u64::from(sleep) << 48
-        ^ u64::from(mood) << 52;
+    // The whole key is compared, so two looks can never be confused for one
+    // another the way a folded hash could.
+    let key = [
+        world::sprite_style(seed),
+        u64::from(kind),
+        u64::from(frame),
+        u64::from(sleep),
+        u64::from(mood),
+    ];
     if let Some(pixels) = cache.get(&key) {
         return *pixels;
     }
