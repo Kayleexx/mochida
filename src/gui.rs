@@ -109,21 +109,31 @@ fn input_bypasses_ambient_guard_without_a_followup_frame() {
 
 #[test]
 fn the_ambient_rate_follows_the_measured_frame_cost() {
-    assert_eq!(ambient_frames(30, 300, true, 30), 20, "6 ms of a second");
-    assert_eq!(ambient_frames(30, 800, true, 30), 7);
+    let balanced = crate::config::Pace::Balanced.share_us();
+    assert_eq!(ambient_frames(30, 300, true, 30, balanced), 20);
+    assert_eq!(ambient_frames(30, 800, true, 30, balanced), 7);
     assert_eq!(
-        ambient_frames(30, 5_000, true, 30),
+        ambient_frames(30, 5_000, true, 30, balanced),
         4,
         "never below the floor"
     );
     assert_eq!(
-        ambient_frames(12, 100, true, 30),
+        ambient_frames(12, 100, true, 30, balanced),
         12,
         "never above the ceiling"
     );
-    assert_eq!(ambient_frames(30, 100, true, 6), 6, "the measured cap wins");
     assert_eq!(
-        ambient_frames(30, 100, false, 4),
+        ambient_frames(30, 100, true, 6, balanced),
+        6,
+        "the cap wins"
+    );
+    assert_eq!(
+        ambient_frames(30, 300, true, 30, crate::config::Pace::Eco.share_us()),
+        10,
+        "eco spends half the second's frames"
+    );
+    assert_eq!(
+        ambient_frames(30, 100, false, 4, crate::config::Pace::Eco.share_us()),
         30,
         "adaptive off means the ceiling, cap and all"
     );
@@ -1135,7 +1145,10 @@ impl ApplicationHandler for App {
             }
             self.next = now
                 + Duration::from_millis(if self.paused() {
-                    500
+                    // Resting is the cheapest state there is: sample cadence is
+                    // already stretched, so the window only needs to check for
+                    // a sample once a second.
+                    2_000
                 } else if !self.hidden() && self.ui.focus.is_some() {
                     30
                 } else {
@@ -1158,20 +1171,14 @@ impl ApplicationHandler for App {
     }
 }
 
-/// The share of one core one second of ambient frames may spend, measured from
-/// the frame time the present path really takes.
-const AMBIENT_SHARE_US: u64 = 6_000;
-/// A burst of frames after the last input, before the ambient rate takes over.
-const BURST: Duration = Duration::from_millis(1_200);
-
 /// Frames per second the measured frame cost can afford, never above the
 /// ceiling the user set and never below a visible floor.
-fn ambient_frames(ceiling: u32, frame_us: u64, adaptive: bool, cap: u32) -> u32 {
+fn ambient_frames(ceiling: u32, frame_us: u64, adaptive: bool, cap: u32, share: u64) -> u32 {
     let ceiling = ceiling.max(RATE_FLOOR);
     if !adaptive {
         return ceiling;
     }
-    let affordable = AMBIENT_SHARE_US / frame_us.clamp(40, AMBIENT_SHARE_US);
+    let affordable = share / frame_us.clamp(40, share);
     let affordable = affordable.min(u64::from(cap));
     u32::try_from(affordable)
         .unwrap_or(RATE_FLOOR)
@@ -1199,13 +1206,20 @@ impl App {
         Some(if self.compact {
             ceiling
         } else {
-            ambient_frames(ceiling, self.frame_us, u.cfg.adaptive, u.rate_cap)
+            ambient_frames(
+                ceiling,
+                self.frame_us,
+                u.cfg.adaptive,
+                u.rate_cap,
+                u.cfg.pace.share_us(),
+            )
         })
     }
     /// Interaction keeps the full rate briefly, then the ambient guard resumes.
     fn bursting(&self, now: Instant) -> bool {
+        let window = Duration::from_millis(self.ui.cfg.pace.burst_ms());
         self.burst
-            .is_some_and(|at| now.saturating_duration_since(at) < BURST)
+            .is_some_and(|at| now.saturating_duration_since(at) < window)
     }
 }
 fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<Stage> {

@@ -234,13 +234,17 @@ impl Stage {
                 c.dense = !c.dense;
                 return;
             }
+            15 => {
+                c.pace = c.pace.next();
+                return;
+            }
             _ => return,
         }
         if i >= 10 {
             self.change_rules(r)
         }
     }
-    fn preferences(&self) -> Vec<String> {
+    pub(super) fn preferences(&self) -> Vec<String> {
         let c = &self.cfg;
         let r = &c.watch;
         vec![
@@ -259,6 +263,12 @@ impl Stage {
             format!("Watch RSS  /  {} MiB", r.rss_mib),
             format!("Watch duration  /  {} scans", r.samples),
             format!("Dense resident rows  /  {}", c.dense),
+            format!(
+                "Animation pace  /  {} ({} ms/s of frames, {} ms of full rate after input)",
+                c.pace.label(),
+                c.pace.share_us() / 1_000,
+                c.pace.burst_ms()
+            ),
         ]
     }
     pub(super) fn care_rows(&self) -> Vec<String> {

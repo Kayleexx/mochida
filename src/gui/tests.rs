@@ -648,3 +648,30 @@ fn the_mascot_greets_a_return_and_wakes_without_claiming_state() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn the_pace_preference_cycles_and_changes_the_budget() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    assert_eq!(
+        ui.cfg.pace,
+        crate::config::Pace::Balanced,
+        "balanced by default"
+    );
+    let rows = ui.care_rows();
+    assert!(!rows.is_empty());
+    ui.open(Tab::Preferences);
+    let pace = ui
+        .preferences()
+        .iter()
+        .position(|row| row.starts_with("Animation pace"))
+        .ok_or("the pace row is listed")?;
+    assert!(ui.preferences()[pace].contains("balanced"));
+    ui.preference(pace);
+    assert_eq!(ui.cfg.pace, crate::config::Pace::Smooth);
+    ui.preference(pace);
+    assert_eq!(ui.cfg.pace, crate::config::Pace::Eco);
+    ui.preference(pace);
+    assert_eq!(ui.cfg.pace, crate::config::Pace::Balanced);
+    Ok(())
+}

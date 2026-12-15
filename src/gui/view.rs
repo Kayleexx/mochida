@@ -824,7 +824,7 @@ impl Stage {
 
 /// Sprites are pure functions of these five values, so a frame that only moves
 /// residents reuses the pixels drawn last time. The cache is bounded: it is
-/// dropped whole once it outgrows a screen's worth of distinct looks.
+/// dropped whole once it outgrows the distinct looks a frame can contain.
 pub(super) fn cached_sprite(
     cache: &mut std::collections::HashMap<[u64; 5], [u32; 576]>,
     kind: u8,
@@ -846,7 +846,7 @@ pub(super) fn cached_sprite(
         return *pixels;
     }
     let pixels = art::sprite(kind, seed, frame, sleep, mood);
-    if cache.len() >= 192 {
+    if cache.len() >= 96 {
         cache.clear()
     }
     cache.insert(key, pixels);
