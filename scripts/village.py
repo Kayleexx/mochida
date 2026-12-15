@@ -117,6 +117,7 @@ with tempfile.TemporaryDirectory() as home:
             ]
         )
         time.sleep(2)
+        key("Escape")
         key("o")
         care(0)
         for spot in [(330, 500), (420, 470), (500, 540), (580, 500), (650, 560)]:

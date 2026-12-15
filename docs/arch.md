@@ -9,7 +9,7 @@ with an X11 or Wayland session.
     sudo pacman -S --needed base-devel rust cargo python xorg-xwayland \
         libxkbcommon wayland mesa libdrm sqlite ffmpeg
 
-`ffmpeg`, `xorg-xwayland` and `libdrm` are optional: ffmpeg only for the capture
+`qualify.py` needs only the standard library. `ffmpeg`, `xorg-xwayland` and `libdrm` are optional: ffmpeg only for the capture
 scripts, the others only for the display and GPU probes. NVIDIA NVML support
 needs the driver and is compiled in by the `nvml` feature.
 
@@ -23,9 +23,11 @@ With NVML readings:
 
     cargo build --release --locked --features nvml
 
-Or through the packaging file:
+Or through the packaging file, which expects a release tarball beside it:
 
-    cd packaging && makepkg -si
+    tar -czf /tmp/mochida-0.1.tar.gz --transform 's,^,mochida-0.1/,' \
+        --exclude target --exclude .git .
+    cp packaging/PKGBUILD /tmp && (cd /tmp && makepkg -si)
 
 That builds from the release archive, installs `/usr/bin/mochida`, the desktop
 entry and the icon, and keeps configuration in `~/.config/mochida` and history
@@ -45,9 +47,8 @@ Native Wayland and X11 both work through winit; to force one:
 
 ## 4. Checking the machine
 
-    mochida doctor --report | jq '{display, journal, audio, notifications}'
-    mochida doctor                # the same checks, human readable
-    ./scripts/compatibility.py    # hybrid GPU, DRM, battery, PSI, audio probes
+    mochida doctor --report     # plain text: capabilities, kernel, display, audio
+    ./scripts/qualify.py --out ~/mochida-qualify   # GPU, power, PSI, audio, display probes
 
 What to look at on real hardware:
 
@@ -65,7 +66,7 @@ What to look at on real hardware:
 ## 5. Hardware qualification and a long run
 
     ./scripts/qualify.py --out ~/mochida-qualify      # non-destructive battery
-    ./scripts/soak.py --minutes 1440 --target 200     # 24-hour soak harness
+    ./scripts/soak.py --minutes 1440 --headless       # 24-hour soak, no window
 
 `qualify.py` only reads files and runs the application in private `XDG`
 directories against its own `sleep` children; it never signals or renames
@@ -75,7 +76,13 @@ frames, recorded gaps and whether shutdown was clean.
 
 A 24-hour run needs a machine that stays awake:
 
-    systemd-inhibit --what=idle:sleep ./scripts/soak.py --minutes 1440
+    systemd-inhibit --what=idle:sleep ./scripts/soak.py --minutes 1440 --headless
+
+Drop `--headless` to soak the rendered village instead, but then run it on a
+private display so the harness never types into your session:
+
+    xvfb-run -a -s '-screen 0 1280x720x24' \
+        ./scripts/soak.py --minutes 1440 --target 200
 
 Expected on this VM, for comparison: CPU median 2.2%, RSS plateauing at
 25,428 KiB after three minutes at 1,280x720 with history enabled, zero gaps.
