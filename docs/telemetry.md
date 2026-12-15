@@ -96,7 +96,8 @@ in JSON and default on read. Older frames therefore keep their raw events
 without acquiring invented identities, metrics or continuity markers.
 
 `activity::Feed` keeps at most 150 stories, newest first. It groups more than
-three arrivals or departures in a scan, suppresses routine running/sleeping
+three arrivals or departures in a scan, groups repeated observations of the
+same short name and direction within a 15-second window, suppresses routine running/sleeping
 changes, and filters duplicate stories. Ordinary CPU and RSS jumps are limited
 to one per metric and identity per ten seconds; this does not suppress sustained
 warnings. Identical diagnostics, unreadable counts and omission notices have a

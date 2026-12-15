@@ -1,5 +1,67 @@
 # Reproducing the mochida build
 
+## Village refinement measurements
+
+The older measurements below are the initial implementation record. For the
+refinement pass, first build `24694b8` in a separate checkout and keep its
+release binary **named `mochida`**. Use the same Ubuntu VM class and the
+same process harness as below. Use its original `scripts/gui.py` for the
+before screenshots (Details was not a separate view). After building the
+new checkout, repeat on an isolated display:
+
+```sh
+cargo build --release --locked
+xvfb-run -a python3 scripts/profile.py --mode gui --seconds 90
+xvfb-run -a python3 scripts/profile.py --mode headless --seconds 25
+xvfb-run -a python3 scripts/profile.py --mode rest --seconds 40
+xvfb-run -a uv run --no-project --with python-xlib==0.33 scripts/latency.py --check
+xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/walkthrough.py /tmp/mochida.mp4
+```
+
+Pass `--bin /path/to/before/mochida` to profile and latency scripts for
+the baseline; omit `--check` when timing the old slower scheduler. Video
+needs FFmpeg with x11grab and libx264. The recording's 20 fps is a capture
+rate, **not** the application's frame rate.
+
+* Input under a configured 4 FPS ambient ceiling, 40 key events after 50 ms
+  waits: median/p95 XDamage response **200.09/200.66 → 2.03/2.38 ms**.
+  This measures the window update on Xvfb, not input-to-photon latency.
+  [Scheduling and separate component tests](render.md). Input can bring a
+  frame forward without permanently raising ambient FPS. The guard remains
+  enabled. No evidence for sustained 30 FPS under 2% CPU.
+* Baseline 90.1 s, n=300: 1.95% CPU, 19,926 KiB median RSS,
+  15,353 KiB PSS, 20,124 KiB HWM, 450,560 bytes disk. Four batches of
+  100 frames had p50s 806–848 µs and p95s 952–1147 µs. All reported
+  4 FPS, zero queue depth and no drops at reporting time.
+* Final release (`a77595e`) 90.1 s, n=297: **1.73% CPU, 20,186 KiB
+  median RSS (19.71 MiB)**, 15,220 KiB PSS, 20,080 KiB VmHWM,
+  466,944 bytes archive. First present 30.25 ms. Four 100-frame
+  groups reported 4 FPS, p50 771–837 µs, p95 880–1168 µs, queue 0 and
+  no drops. Against the matched baseline, CPU decreased 0.22 points,
+  median RSS grew 260 KiB, the archive grew 16 KiB and the highest
+  batch p95 increased by 21 µs. VmHWM uses approximate kernel counters
+  and need not equal the maximum smaps RSS.
+* Integrated run before final text and aggregation repairs, 90.1 s,
+  n=311: 1.69%, 20,730 KiB RSS, 15,289 KiB PSS, 21,020 KiB HWM,
+  545,376 bytes disk. Three 100-frame p50s were 688–782 µs; p95s
+  932–1009 µs. Real process populations vary; these aren't energy claims.
+* Headless 25 s, n=294: 1.28% CPU, 7,968 KiB RSS, 4,995 KiB PSS.
+  This fits 10 MiB but used more CPU than the original 0.95% short run.
+  Rest 40 s, n=296: 0.40%, 19,344 KiB RSS. An earlier uncontrolled
+  attempt recorded 1.88% and continued animation, so it was not evidence
+  of rest. The revised probe separately focuses the window and sends H,
+  then checks the last two stored intervals; both were five seconds.
+* 10k synthetic grouping p50 rose from 482 to 1056 µs, storage from
+  12.1 to 18.0 ms. Following and variant tracking add work. These run at
+  sample cadence, not per animation frame. At 300 synthetic identities
+  grouping was 32→36 µs and storage 2.09→2.09 ms. Frame display now omits
+  expensive group member copies; selection fetches the full list. The
+  10k model isn't a test of 10k real Linux processes.
+* One added direct Rust dependency (`jiff` with system zoneinfo). Release
+  executable 4,441,504 vs 4,106,336 bytes. No runtime network requirement,
+  host tuning, extra telemetry daemon or GPU backend. See [CI caching](ci.md).
+  No 24-hour run or physical-hardware benchmark.
+
 ## Scope and environment
 
 The December 2026 brief started from an empty repository: turn actual Linux processes into an interactive, original pixel-art ecosystem. Deliver a lightweight read-only monitor, persistent offline collection, replay, journal, local packs, desktop and headless modes; measure rather than assume performance. [Report](report.md) tracks all 27 feature areas, including gaps.

@@ -48,7 +48,7 @@ does not accumulate gaps.
 ## Historical reads
 
 `Recent` is an explicit request, not a sampler side effect. It consults the
-retained timeline and returns a chronological suffix of at most 30 complete
+newest 30 keys directly and returns a chronological suffix of at most 30 complete
 observations and 5,000 process rows. It stops before the first frame that
 would exceed the row budget, even if that is the newest frame.
 
