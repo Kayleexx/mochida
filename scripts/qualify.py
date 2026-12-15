@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Non-root physical-hardware qualification for mochida.
 
 The cloud can verify the GUI, the archive and the collector against synthetic

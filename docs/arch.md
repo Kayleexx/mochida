@@ -25,7 +25,7 @@ With NVML readings:
 
 Or through the packaging file, which expects a release tarball beside it:
 
-    tar -czf /tmp/mochida-0.1.tar.gz --transform 's,^,mochida-0.1/,' \
+    tar -czf /tmp/mochida-0.1.0.tar.gz --transform 's,^,mochida-0.1.0/,' \
         --exclude target --exclude .git .
     cp packaging/PKGBUILD /tmp && (cd /tmp && makepkg -si)
 

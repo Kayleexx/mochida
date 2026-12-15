@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Bounded long-running soak and failure-injection harness for mochida.
 
 Every workload is owned by this process (private sleepers, an isolated XDG
