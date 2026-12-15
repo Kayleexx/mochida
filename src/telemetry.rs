@@ -193,10 +193,15 @@ fn observe(
         .filter(|o| o.proc.id.pid == pid)
         .ok_or(io::ErrorKind::InvalidData)?;
     o.at = Some(at);
-    // The owner of a process directory is that process's user, so one stat of
-    // the directory already open replaces a second open, a 1.5 KiB read and a
-    // parse for every process on the machine.
-    o.proc.uid = fstat(&dir).ok().map(|meta| meta.st_uid);
+    // `Uid:` carries the real user, which is the one a reader expects; the
+    // owner of the process directory is only the effective user, and root for a
+    // non-dumpable process such as a setuid helper. The directory is therefore
+    // a fallback for a record whose status cannot be read.
+    o.proc.uid = read_at(&dir, c"status", buf)
+        .ok()
+        .and_then(|b| number(b, b"Uid:", b""))
+        .and_then(|n| n.try_into().ok())
+        .or_else(|| fstat(&dir).ok().map(|meta| meta.st_uid));
     o.disk_at = Some(Instant::now());
     o.disk = read_at(&dir, c"io", buf).ok().and_then(|b| {
         Some((
@@ -1230,13 +1235,7 @@ mod tests {
         for _ in 0..2 {
             let sample = c.sample()?;
             assert_eq!((sample.procs[0].kind, sample.procs[0].pss), (0, None));
-            // The owner of the process directory is the process user, and that
-            // is where the reading comes from now.
-            let row = root.join(sample.procs[0].id.pid.to_string());
-            let owner = fs::metadata(&row)
-                .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
-                .ok();
-            assert_eq!(sample.procs[0].uid, owner);
+            assert_eq!(sample.procs[0].uid, Some(1000));
             assert_eq!(
                 (sample.procs[1].kind, sample.procs[1].pss),
                 (7, Some(17 * 1024))
@@ -1769,11 +1768,8 @@ mod tests {
         let first = c.sample()?;
         // The user comes from the owner of the process directory, so the
         // fixture's own owner is the expected value.
-        let row = root.join(first.procs[0].id.pid.to_string());
-        let owner = fs::metadata(&row)
-            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
-            .ok();
-        assert_eq!(first.procs[0].uid, owner);
+        // `Uid:` carries the real user, which is what a reader expects.
+        assert_eq!(first.procs[0].uid, Some(42));
         assert_eq!(first.procs[0].cpu, None);
         assert_eq!(first.procs[0].io, None);
         assert!(!first.degraded);
