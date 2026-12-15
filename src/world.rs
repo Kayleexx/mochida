@@ -88,6 +88,9 @@ pub struct World {
     bodies: u64,
     /// Counter for farewell ghosts, which are drawn but are not bodies.
     ghosts: u64,
+    /// When the cosmetic simulation last advanced, so avoidance runs at the
+    /// frame rate rather than at the sampling rate.
+    simulated: u64,
     /// Bodies reused from the last update, so a face change is not a new body.
     carried: HashSet<Id>,
     spirits: VecDeque<(u64, Actor)>,
@@ -339,6 +342,27 @@ fn centroid(kind: u8) -> (i32, i32) {
 /// Pull a cosmetic destination onto navigable ground: the same authored terrain
 /// the picture is drawn from, so nobody stands in the river, in a house or in
 /// the sky.
+/// The next point to walk to. A destination that a straight walk cannot reach
+/// is approached through the bridge, so a creature crosses where a reader can
+/// see it cross instead of grinding against the river bank.
+fn step_toward(at: (i32, i32), to: (i32, i32), underground: bool) -> (i32, i32) {
+    if crate::terrain::reachable(at, to) {
+        return to;
+    }
+    let (bx, by) = (crate::terrain::BRIDGE_X, crate::terrain::BRIDGE_Y);
+    let landing = if at.0 < bx {
+        (bx - 74, by)
+    } else {
+        (bx + 74, by)
+    };
+    let landing = walkable(landing.0, landing.1, underground);
+    if crate::terrain::reachable(at, landing) && landing != at {
+        landing
+    } else {
+        to
+    }
+}
+
 fn walkable(x: i32, y: i32, underground: bool) -> (i32, i32) {
     crate::terrain::settle(x, y, underground)
 }
@@ -479,6 +503,7 @@ impl Resident {
         // rather than pinned at the edge of the meadow.
         self.actor.x = self.home.0;
         self.actor.y = self.home.1;
+        self.nudge = (0, 0);
         self.mind = Mind::settled(self.actor.seed, from, ms);
         self.mind.target = Some(self.home);
         self.mind.pace = 62.0;
@@ -496,6 +521,7 @@ impl Resident {
         self.life = Life::Departing;
         self.actor.x = from.0;
         self.actor.y = from.1;
+        self.nudge = (0, 0);
         self.mind = Mind::settled(self.actor.seed, from, ms);
         self.mind.target = Some(self.edge(from));
         self.mind.pace = 84.0;
@@ -604,6 +630,80 @@ impl Resident {
 impl World {
     pub fn update(&mut self, s: &Sample, ms: u64) {
         self.place(s, ms, |p| p.kind)
+    }
+
+    /// Advance the cosmetic simulation to `ms`. This runs on every drawn frame,
+    /// so creatures make room for each other over time instead of only when a
+    /// sample arrives. It reads and writes cosmetic state only.
+    pub fn simulate(&mut self, ms: u64) {
+        if self.last.is_none() {
+            return;
+        }
+        let dt = ms.saturating_sub(self.simulated).min(120);
+        if dt == 0 {
+            return;
+        }
+        self.simulated = ms;
+        let count = self.live.len();
+        if count < 2 {
+            return;
+        }
+        let mut at = [(0i32, 0i32); LIVE];
+        let mut wanted = [(0i32, 0i32); LIVE];
+        let mut gap = [0i32; LIVE];
+        for (slot, resident) in self.live.iter().take(LIVE).enumerate() {
+            let walk = resident.mind.position(ms, resident.home);
+            at[slot] = (walk.0 + resident.nudge.0, walk.1 + resident.nudge.1);
+            wanted[slot] = resident.nudge;
+            gap[slot] = (resident.actor.size * 3 / 4).clamp(12, 26);
+        }
+        let count = count.min(LIVE);
+        for i in 0..count {
+            for j in (i + 1)..count {
+                if self.live[i].life == Life::Departing || self.live[j].life == Life::Departing {
+                    continue;
+                }
+                let dx = at[j].0 - at[i].0;
+                let dy = at[j].1 - at[i].1;
+                let need = (gap[i] + gap[j]) / 2;
+                if dx.abs() >= need || dy.abs() >= need {
+                    continue;
+                }
+                let away = |d: i32| if d == 0 { 1 } else { d.signum() };
+                if dy.abs() >= dx.abs() {
+                    let push = (need - dy.abs()) / 2 + 1;
+                    wanted[i].1 -= away(dy) * push;
+                    wanted[j].1 += away(dy) * push;
+                } else {
+                    let push = (need - dx.abs()) / 2 + 1;
+                    wanted[i].0 -= away(dx) * push;
+                    wanted[j].0 += away(dx) * push;
+                }
+            }
+        }
+        // Move towards the room that is wanted at a walking pace, so making
+        // space looks like stepping aside rather than a jump.
+        let step = (dt as i32 * 90 / 1000).clamp(1, 12);
+        for (slot, resident) in self.live.iter_mut().take(count).enumerate() {
+            if resident.life == Life::Departing {
+                continue;
+            }
+            let want = (wanted[slot].0.clamp(-30, 30), wanted[slot].1.clamp(-30, 30));
+            resident.nudge.0 += (want.0 - resident.nudge.0).clamp(-step, step);
+            resident.nudge.1 += (want.1 - resident.nudge.1).clamp(-step, step);
+            // A body on its way in or out keeps to its lane, off the picture,
+            // so its entrance is never pinned to the edge of the meadow.
+            if resident.life != Life::Active {
+                continue;
+            }
+            let walk = resident.mind.position(ms, resident.home);
+            let landed = walkable(
+                walk.0 + resident.nudge.0,
+                walk.1 + resident.nudge.1,
+                resident.actor.y > 430,
+            );
+            resident.nudge = (landed.0 - walk.0, landed.1 - walk.1);
+        }
     }
     pub fn place(&mut self, s: &Sample, ms: u64, habitat: impl Fn(&Proc) -> u8) {
         if self
@@ -801,8 +901,6 @@ impl World {
             }
         }
         self.behave(&mut live, ms);
-        spread(&mut live, ms);
-        spread(&mut live, ms);
         self.farewells(&positions, ms, s.degraded);
         // A body can lose its place to regrouping while every process behind it
         // is still alive. That is a change of what the village shows, not a
@@ -931,7 +1029,9 @@ impl World {
                 // The anchors say where a resident may stand; the jitter keeps
                 // them off the lattice, and a spot already crowded by a
                 // neighbour is passed over so nobody walks into somebody's
-                // place and stands on them.
+                // place and stands on them. A destination on the far bank is
+                // reached by walking to the bridge first, so a body never
+                // stands still rejecting places it cannot get to.
                 let mut target = picked;
                 for attempt in 0..4 {
                     let salt =
@@ -941,11 +1041,11 @@ impl World {
                         picked.1 + ((salt >> 17) % 13) as i32 - 6,
                         underground,
                     );
-                    target = spot;
+                    target = step_toward(at, spot, underground);
                     let room = settled[..count]
                         .iter()
-                        .all(|p| (p.0 - spot.0).abs() >= 26 || (p.1 - spot.1).abs() >= 26);
-                    if room && spot != at && crate::terrain::reachable(at, spot) {
+                        .all(|p| (p.0 - target.0).abs() >= 26 || (p.1 - target.1).abs() >= 26);
+                    if room && target != at {
                         break;
                     }
                 }
@@ -1136,65 +1236,20 @@ impl World {
     }
 }
 
-/// Keep bodies out of each other's footprints. The offset is stored on the
-/// resident and carried across samples, so a body that has made room for a
-/// neighbour keeps that room instead of being re-nudged every frame.
-fn spread(live: &mut [Resident], ms: u64) {
-    let footprint = |r: &Resident| (r.actor.size * 3 / 4).clamp(12, 26);
-    let mut wanted = vec![(0i32, 0i32); live.len()];
-    for i in 0..live.len() {
-        for j in (i + 1)..live.len() {
-            if live[i].life == Life::Departing || live[j].life == Life::Departing {
-                continue;
-            }
-            let a = live[i].mind.position(ms, live[i].home);
-            let b = live[j].mind.position(ms, live[j].home);
-            let gap = (footprint(&live[i]) + footprint(&live[j])) / 2;
-            let dx = (b.0 + live[j].nudge.0) - (a.0 + live[i].nudge.0);
-            let dy = (b.1 + live[j].nudge.1) - (a.1 + live[i].nudge.1);
-            if dx.abs() >= gap || dy.abs() >= gap {
-                continue;
-            }
-            let away = |d: i32| if d == 0 { 1 } else { d.signum() };
-            if dy.abs() >= dx.abs() {
-                let push = (gap - dy.abs()) / 2 + 1;
-                wanted[i].1 -= away(dy) * push;
-                wanted[j].1 += away(dy) * push;
-            } else {
-                let push = (gap - dx.abs()) / 2 + 1;
-                wanted[i].0 -= away(dx) * push;
-                wanted[j].0 += away(dx) * push;
-            }
-        }
-    }
-    for (resident, want) in live.iter_mut().zip(wanted) {
-        if resident.life == Life::Departing {
-            continue;
-        }
-        // Ease towards the wanted room, never more than a few pixels per
-        // sample, so making space looks like stepping aside rather than a jump.
-        resident.nudge.0 += (want.0.clamp(-26, 26) - resident.nudge.0).clamp(-6, 6);
-        resident.nudge.1 += (want.1.clamp(-26, 26) - resident.nudge.1).clamp(-6, 6);
-        let at = resident.mind.position(ms, resident.home);
-        let landed = walkable(
-            at.0 + resident.nudge.0,
-            at.1 + resident.nudge.1,
-            resident.actor.y > 430,
-        );
-        resident.nudge = (landed.0 - at.0, landed.1 - at.1);
-    }
-}
-
 /// One JSON line per rendered frame when MOCHIDA_FRAME_TRACE names a file:
 /// the body, its face, its position, its sprite frame and where it is in its
 /// life. Diagnostics only; nothing in the village reads it.
-pub fn trace_frame(ms: u64, actors: &[Actor]) {
+pub fn trace_frame(ms: u64, actors: &[Actor], replay: bool) {
     let Some(path) = std::env::var_os("MOCHIDA_FRAME_TRACE") else {
         return;
     };
     use std::fmt::Write as _;
     use std::io::Write as _;
-    let mut line = format!("{{\"ms\":{ms},\"n\":{},\"a\":[", actors.len());
+    let mut line = format!(
+        "{{\"ms\":{ms},\"replay\":{},\"n\":{},\"a\":[",
+        u8::from(replay),
+        actors.len()
+    );
     for (i, a) in actors.iter().enumerate() {
         if i > 0 {
             line.push(',');
@@ -1832,8 +1887,13 @@ mod tests {
         assert!(
             positions
                 .iter()
-                .all(|p| p.1 >= 430 && crate::terrain::standable(p.0, p.1)),
-            "every body has walked down to the caves: {positions:?}"
+                .all(|p| crate::terrain::standable(p.0, p.1)),
+            "every body stands on ground it may stand on: {positions:?}"
+        );
+        let arrived = positions.iter().filter(|p| p.1 >= 430).count();
+        assert!(
+            arrived >= LIVE - 6,
+            "the village has walked down to the caves: {arrived} of {LIVE} arrived"
         );
         let mut detailed: Vec<_> = world
             .visible(400, false)

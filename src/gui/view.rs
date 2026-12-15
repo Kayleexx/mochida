@@ -639,8 +639,11 @@ impl Stage {
         self.part(7, ambient);
         self.landmarks(b, (mx - ox * z, my - oy * z), z);
         let walk = std::time::Instant::now();
+        if !fixed && !self.historical() {
+            self.world.simulate(ms);
+        }
         let actors = self.world.display(ms, fixed);
-        crate::world::trace_frame(ms, &actors);
+        crate::world::trace_frame(ms, &actors, self.historical());
         self.part(2, walk);
         self.visible = 0;
         let mut tip = None;

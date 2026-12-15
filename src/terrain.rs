@@ -112,14 +112,29 @@ pub fn reachable(a: (i32, i32), b: (i32, i32)) -> bool {
     true
 }
 
-/// Pull a point back onto the nearest standable row or column.
+/// Pull a point back onto the nearest standable row or column, out of water and
+/// out of the houses.
 pub fn settle(x: i32, y: i32, underground: bool) -> (i32, i32) {
+    if on_bridge(x, y) {
+        return (x, y);
+    }
     let x = x.clamp(4, W - 5);
     let mut y = if underground {
         y.clamp(CAVE_TOP, CAVE_BOTTOM)
     } else {
         y.clamp(GRASS_TOP, CAVE_TOP - 2)
     };
+    if water(x, y) {
+        // Step along the row to the nearest dry column.
+        for step in 1..=48 {
+            if !water(x + step, y) && (x + step) < W - 4 {
+                return settle(x + step, y, underground);
+            }
+            if !water(x - step, y) && (x - step) > 4 {
+                return settle(x - step, y, underground);
+            }
+        }
+    }
     if building(x, y) {
         // Step out of the house towards the nearest clear ground.
         for step in 1..=48 {

@@ -59,6 +59,9 @@ def main(argv):
 
     for number, frame in frames(path):
         frames_seen += 1
+        if frame.get("replay"):
+            previous = None
+            continue
         ms = frame["ms"]
         actors = frame["a"]
         counts["drawn"] += len(actors)

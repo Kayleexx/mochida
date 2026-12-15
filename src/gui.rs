@@ -2443,6 +2443,11 @@ impl Stage {
             .cosmetic(ms, self.cfg.reduced_motion, id)
             .unwrap_or((0, 0));
         self.world.react(id, 1, ms, 1_800);
+        // It comes to the hand that pets it rather than only smiling from where
+        // it happened to stand.
+        if let Some(aim) = self.pointer_landscape() {
+            self.world.gather(&[id], aim, ms);
+        }
         for n in 0..2u64 {
             crate::behaviour::push_mote(
                 &mut self.village.motes,
@@ -2499,13 +2504,15 @@ impl Stage {
                     .cosmetic(self.ms(), reduced, p.id)
                     .map(|at| (p.id, at))
             })
-            .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 60))
-            .take(2)
+            .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 130))
+            .take(3)
             .map(|(id, _)| id)
             .collect();
-        for id in near {
-            self.world.react(id, 2, ms, 2_400);
+        for id in &near {
+            self.world.react(*id, 2, ms, 3_600);
         }
+        // They walk to the treat and eat it where it lies.
+        self.world.gather(&near, (x, y), ms);
         self.invalidate();
         self.alert("Placed a treat. Residents may nibble it.");
     }
@@ -2547,13 +2554,14 @@ impl Stage {
                     .cosmetic(ms, reduced, p.id)
                     .map(|pos| (p.id, pos))
             })
-            .filter(|(_, pos)| crate::behaviour::near(*pos, at, 90))
+            .filter(|(_, pos)| crate::behaviour::near(*pos, at, 150))
             .take(3)
             .map(|(id, _)| id)
             .collect();
-        for id in playful {
-            self.world.react(id, 1, ms, 2_600);
+        for id in &playful {
+            self.world.react(*id, 1, ms, 3_600);
         }
+        self.world.gather(&playful, at, ms);
         self.invalidate();
         self.alert("Put down the ball.");
     }
