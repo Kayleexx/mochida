@@ -126,24 +126,28 @@ it tracks the archive, which grew from 0.1 MB to 20.8 MB over the same hour.
 A fixed-population control isolates the heap from the archive: eight minutes,
 constant population, sampled every 15 s.
 
-| build | RSS at 3 min | RSS at 8 min | PSS at 8 min |
+| build | RSS at 136 s | RSS at 486 s | PSS at 486 s |
 | --- | ---: | ---: | ---: |
 | history off | 25,028 KiB | 24,796 KiB | 19,277 KiB |
 | history on | 27,088 KiB | 27,280 KiB | 21,079 KiB |
 
-The samples behind that table, every 15 s:
+The control samples every 15 s; every fourth one is shown here, so the columns
+are about 61 s apart and the last pair is 45 s apart:
 
 | run | 15 s | 75 s | 136 s | 197 s | 258 s | 319 s | 380 s | 441 s | 486 s |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | history off | 21,760 | 24,036 | 25,028 | 24,796 | 24,796 | 24,796 | 24,796 | 24,796 | 24,796 |
 | history on | 23,536 | 26,780 | 27,088 | 27,120 | 27,128 | 27,280 | 27,280 | 27,280 | 27,280 |
 
-Each build settles and then repeats the same value for its last five samples
-(three minutes for history off, two and a half for history on); the residual
-movement before that is 192 KiB in one case and 232 KiB in the other. That is
-what an eight-minute control shows and no more: no growth at constant
-population, and nothing here rules out growth that needs a longer run, a larger
-database or churn — the 60-minute soak above is exactly that case.
+Each build then stops changing: history off repeats 24,796 KiB from 197 s to
+486 s, history on repeats 27,280 KiB from 319 s to 486 s. Before that the
+movement is +192 KiB for history on between 136 s and 319 s and −232 KiB for
+history off between 136 s and 197 s.
+
+That is what an eight-minute control shows and no more: settled resident memory
+at a constant population, with no growth across its last three to five minutes.
+Nothing here rules out growth that needs a longer run, a larger database or
+churn — the 60-minute soak above is exactly that case.
 
 Against the 25 MiB (25,600 KiB) budget, the history-on figure is 27,280 KiB at
 eight minutes, so about 1,680 KiB over; without history 24,796 KiB is under it.
