@@ -93,6 +93,13 @@ struct Probe {
 struct Index {
     labels: HashMap<String, String>,
     commands: HashMap<String, Option<String>>,
+    /// Executable basenames whose desktop path is a wrapper — a script or a
+    /// link that starts another file. Brave on Arch runs `/opt/brave-bin/brave`
+    /// from the script `/usr/bin/brave`, so the absolute path alone cannot name
+    /// it. Only wrappers are recorded here, and only when exactly one entry
+    /// claims that basename: a name shared by two entries matches nothing,
+    /// because a guess is worse than an unknown.
+    wrappers: HashMap<String, Option<String>>,
     local: HashSet<String>,
 }
 
@@ -460,6 +467,34 @@ fn known(exe: &str) -> Option<&'static str> {
     })
 }
 
+/// A desktop entry can name a launcher rather than a program: a shell script or
+/// a symlink whose target has a different name. Following it is the only way to
+/// connect `/usr/bin/brave` to the browser that actually runs as
+/// `/opt/brave-bin/brave`, and it is a fact of the filesystem, not a guess.
+fn launches_elsewhere(path: &Path) -> bool {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.file_type().is_symlink()
+    {
+        return fs::read_link(path)
+            .ok()
+            .and_then(|t| {
+                t.file_name()
+                    .map(|n| n != path.file_name().unwrap_or_default())
+            })
+            .unwrap_or(true);
+    }
+    let Ok(file) = File::options()
+        .read(true)
+        .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut head = [0u8; 2];
+    use std::io::Read as _;
+    file.take(2).read_exact(&mut head).is_ok() && &head == b"#!"
+}
+
 fn identifier(s: &str) -> bool {
     (1..=128).contains(&s.len())
         && s.bytes()
@@ -555,6 +590,18 @@ impl Index {
         }
         self.labels.insert(id.into(), name.into());
         if let Some(exe) = exec {
+            if let Some(base) = exe.rsplit('/').next()
+                && launches_elsewhere(Path::new(&exe))
+            {
+                self.wrappers
+                    .entry(base.to_owned())
+                    .and_modify(|v| {
+                        if v.as_deref() != Some(id) {
+                            *v = None
+                        }
+                    })
+                    .or_insert_with(|| Some(id.into()));
+            }
             self.commands
                 .entry(exe)
                 .and_modify(|v| *v = None)
@@ -608,6 +655,18 @@ impl Index {
                     "Desktop entry + executable"
                 },
                 !local,
+            ));
+        }
+        if let Some(id) = exe
+            .and_then(|e| e.rsplit('/').next())
+            .and_then(|base| self.wrappers.get(base))
+            .and_then(Option::as_deref)
+        {
+            return Some(family(
+                ("desktop", id),
+                self.labels.get(id)?,
+                "Desktop entry wrapper",
+                false,
             ));
         }
         if let Some(scope) = scope

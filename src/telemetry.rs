@@ -15,6 +15,11 @@ use std::{
 
 const MIB: u64 = 1024 * 1024;
 const EVENT_LIMIT: usize = 64;
+/// A resident at least this large is one a reader is likely to inspect, so its
+/// proportional memory is worth a `smaps_rollup` read.
+const PSS_MIN: u64 = 128 * 1024 * 1024;
+/// Reads per sample, whatever the machine holds: this is the whole cost bound.
+const PSS_CAP: u32 = 16;
 const GAP: Duration = Duration::from_secs(30);
 const MAX_TASKS: usize = 65_536;
 
@@ -180,6 +185,7 @@ fn observe(
     self_pid: Option<u32>,
     buf: &mut Vec<u8>,
     gpu: Option<&mut Gpu>,
+    pss: bool,
 ) -> io::Result<Observation> {
     let dir = process_dir(path)?;
     let at = Instant::now();
@@ -198,7 +204,10 @@ fn observe(
             number(b, b"write_bytes:", b"")?,
         ))
     });
-    if o.proc.kind == 7 {
+    // Proportional memory costs a separate read of `smaps_rollup`, so it is
+    // read for this program itself and for the large residents a reader
+    // actually inspects, always within a fixed budget per sample.
+    if o.proc.kind == 7 || pss {
         o.proc.pss = read_at(&dir, c"smaps_rollup", buf)
             .ok()
             .and_then(|b| kib(b, b"Pss:"));
@@ -789,6 +798,7 @@ impl Scan {
         };
         let mut scratch = Vec::with_capacity(4096);
         let mut file = PathBuf::with_capacity(128);
+        let mut pss_left = PSS_CAP;
         let mut pidbuf = String::with_capacity(12);
         let self_pid = fs::read_link(root.join("self"))
             .ok()
@@ -816,7 +826,21 @@ impl Scan {
                 scan.live.push(light);
                 continue;
             }
-            match observe(&path, pid, self_pid, &mut scratch, due.then_some(&mut *gpu)) {
+            let large = previous
+                .and_then(|map| map.get(&pid))
+                .is_some_and(|o| o.observed.proc.rss >= PSS_MIN);
+            let pss = large && pss_left > 0;
+            if pss {
+                pss_left -= 1
+            }
+            match observe(
+                &path,
+                pid,
+                self_pid,
+                &mut scratch,
+                due.then_some(&mut *gpu),
+                pss,
+            ) {
                 Ok(o) => scan.live.push(o),
                 Err(error) => match error.kind() {
                     io::ErrorKind::PermissionDenied => {
@@ -1793,7 +1817,14 @@ mod tests {
     fn kernel_records_for_self_and_an_owned_child() -> io::Result<()> {
         let mut buf = Vec::new();
         let own = std::process::id();
-        let myself = observe(Path::new("/proc/self"), own, Some(own), &mut buf, None)?;
+        let myself = observe(
+            Path::new("/proc/self"),
+            own,
+            Some(own),
+            &mut buf,
+            None,
+            false,
+        )?;
         assert_eq!(myself.proc.kind, 7);
         assert_eq!(myself.proc.id.pid, own);
         let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn()?;
@@ -1801,13 +1832,13 @@ mod tests {
         let path = Path::new("/proc").join(pid.to_string());
         let record = (|| -> io::Result<_> {
             let dir = File::open(&path)?;
-            let mut snapshot = observe(&path, pid, Some(own), &mut buf, None)?;
+            let mut snapshot = observe(&path, pid, Some(own), &mut buf, None, true)?;
             for _ in 0..50 {
                 if snapshot.proc.state == 'S' {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
-                snapshot = observe(&path, pid, Some(own), &mut buf, None)?;
+                snapshot = observe(&path, pid, Some(own), &mut buf, None, true)?;
             }
             Ok((snapshot.proc, dir))
         })();
