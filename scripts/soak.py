@@ -109,6 +109,23 @@ def x(*command):
     )
 
 
+def press(win, *keys):
+    """Send keys to the app window itself, never to whatever has focus.
+
+    A soak must not be able to type into the person's desktop, so every key is
+    addressed with --window and the app window is re-verified first.
+    """
+    if not win:
+        raise RuntimeError("mochida window not found; refusing to send keys")
+    focused = x("getwindowfocus")
+    if focused != win:
+        x("windowfocus", "--sync", win)
+        if x("getwindowfocus") != win:
+            raise RuntimeError("mochida window is not focusable; refusing to send keys")
+    for key in keys:
+        x("key", "--window", win, "--delay", "80", key)
+
+
 def window():
     try:
         return sp.check_output(
@@ -202,17 +219,17 @@ def run():
                 next_churn += args.churn_every
                 note = "churn"
             if not args.headless and win and now >= next_replay:
-                x("key", "3", "--delay", "80")
-                x("key", "r", "--delay", "120")
-                x("key", "Right", "Right", "space")
-                x("key", "r")
-                x("key", "1")
+                press(win, "3")
+                press(win, "r")
+                press(win, "Right", "Right", "space")
+                press(win, "r")
+                press(win, "1")
                 next_replay += args.replay_every
                 note = (note + " replay").strip()
             if not args.headless and win and now >= next_pocket:
-                x("key", "k")
+                press(win, "k")
                 time.sleep(3)
-                x("key", "k")
+                press(win, "k")
                 next_pocket += args.pocket_every
                 note = (note + " pocket").strip()
             elapsed = now - started

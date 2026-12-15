@@ -57,6 +57,7 @@ pub struct Resolver {
     desktop: Index,
     #[cfg(test)]
     extra: Vec<PathBuf>,
+    local_dirs: usize,
     pending: Option<Pending>,
     refreshed: Option<Instant>,
 }
@@ -126,6 +127,19 @@ fn desktop_dirs(root: &Path, extra: &[PathBuf]) -> Vec<PathBuf> {
     dirs
 }
 
+/// The directories whose entries are user-controlled metadata rather than
+/// system provenance. Only the session's own data home qualifies; entries from
+/// `$XDG_DATA_DIRS` are installations and stay verified.
+fn user_dir(root: &Path, dir: &Path) -> bool {
+    if root != Path::new("/proc") {
+        return false;
+    }
+    let home = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    home.is_some_and(|home| dir == home.join("applications"))
+}
+
 impl Resolver {
     fn extra(&self) -> &[PathBuf] {
         #[cfg(test)]
@@ -155,6 +169,7 @@ impl Resolver {
             }
             self.refreshed = Some(Instant::now());
             let dirs = desktop_dirs(root, self.extra());
+            self.local_dirs = self.extra().len();
             self.pending = Some((dirs, 0, None, Index::default(), 0));
         }
         let Some((dirs, cursor, entries, index, count)) = self.pending.as_mut() else {
@@ -171,6 +186,11 @@ impl Resolver {
                 *cursor += 1;
                 *entries = fs::read_dir(dir).ok();
                 if entries.is_none() {
+                    // An unreadable directory could shadow a system entry, so
+                    // command matches stop being trustworthy.
+                    if dir.exists() {
+                        index.commands.clear();
+                    }
                     continue;
                 }
             }
@@ -181,7 +201,10 @@ impl Resolver {
             match entry {
                 Ok(entry) if *count < DESKTOP_LIMIT => {
                     *count += 1;
-                    let local = *cursor > 1;
+                    // Fixture-injected directories are user metadata in tests;
+                    // otherwise only the session's own data home qualifies.
+                    let local = *cursor > 1
+                        && (*cursor <= self.local_dirs + 1 || user_dir(root, &dirs[*cursor - 1]));
                     index.add(&entry.path(), local);
                 }
                 _ => index.commands.clear(),

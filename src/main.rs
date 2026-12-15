@@ -124,6 +124,7 @@ fn run() -> Result<()> {
         ["doctor" | "status", "--report"] => {
             let s = Collector::new(c.sensitivity, c.gpu_interval).sample()?;
             let context = mochida::capability::Context {
+                live: true,
                 display: mochida::capability::display_backend(),
                 recording: c.history,
                 journal: 0,

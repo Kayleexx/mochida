@@ -1273,6 +1273,7 @@ impl Stage {
     }
     fn refresh_capabilities(&mut self) {
         let context = crate::capability::Context {
+            live: !self.historical(),
             display: crate::capability::display_backend(),
             recording: self.cfg.history,
             journal: self.journal.len(),
