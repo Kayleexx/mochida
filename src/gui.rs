@@ -240,6 +240,31 @@ fn present(
     )
 }
 
+/// Compare the buffer about to be presented with a full expansion of the same
+/// canvas, so a partial present can be proven to leave no stale pixel behind.
+/// Diagnostics only: it walks the whole frame, so it is gated behind an
+/// environment variable.
+fn verify_present(buf: &[u32], canvas: &Canvas, stride: usize, k: usize) {
+    let mut reference = vec![0; buf.len()];
+    canvas.expand(&mut reference, stride, k);
+    let mut count = 0usize;
+    let mut box4 = (usize::MAX, usize::MAX, 0usize, 0usize);
+    for (at, (want, got)) in reference.iter().zip(buf).enumerate() {
+        if want == got {
+            continue;
+        }
+        count += 1;
+        let (x, y) = (at % stride, at / stride);
+        box4 = (box4.0.min(x), box4.1.min(y), box4.2.max(x), box4.3.max(y));
+    }
+    if count > 0 {
+        eprintln!(
+            "present mismatch {count} px, box {}..{} x {}..{} (canvas {}x{} scale {k})",
+            box4.0, box4.2, box4.1, box4.3, canvas.w, canvas.h
+        );
+    }
+}
+
 /// Push the frame to the window. A frame that touched part of the canvas is
 /// expanded and handed over only there, so a village that merely stepped is
 /// not copied across the whole window every tick.
@@ -295,6 +320,9 @@ fn present_damage(frame: Frame<'_>, bands: &[(i32, i32, i32, i32)], whole: bool)
                 height,
             })
         }
+    }
+    if std::env::var_os("MOCHIDA_VERIFY_PRESENT").is_some() {
+        verify_present(&buf, canvas, stride, k);
     }
     if damage.is_empty() {
         buf.present()?;

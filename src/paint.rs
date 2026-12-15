@@ -247,27 +247,34 @@ impl Canvas {
         (_, y0, _, y1): (i32, i32, i32, i32),
     ) {
         let first = y0.max(0) as usize;
-        let mut last = (y1 as usize).min(self.h as usize);
-        // A canvas is rounded up to the window when it is scaled down, so the
-        // last band can reach past the presented buffer.
-        while last > first && last * k * stride > dest.len() {
-            last -= 1;
-        }
-        if first >= last || first * self.w as usize >= self.data.len() {
+        let last = (y1 as usize).min(self.h as usize);
+        let start = first * self.w as usize;
+        if first >= last || start >= self.data.len() || dest.is_empty() {
             return;
         }
-        let source =
-            &self.data[first * self.w as usize..(last * self.w as usize).min(self.data.len())];
-        let target = &mut dest[first * k * stride..last * k * stride];
+        let source = &self.data[start..(last * self.w as usize).min(self.data.len())];
+        // A canvas is rounded up to the window when it is scaled down, so the
+        // band may reach past the presented buffer: the destination is clipped
+        // here, a row at a time, while every source row still gets its pixels.
+        let offset = (first * k * stride).min(dest.len());
+        let target = &mut dest[offset..];
         for (src, rows) in source
             .chunks_exact(self.w as usize)
             .zip(target.chunks_mut(stride * k))
         {
-            let Some((top, rest)) = rows.split_at_mut_checked(stride) else {
+            let visible = rows.len().min(stride);
+            let Some((top, rest)) = rows.split_at_mut_checked(visible) else {
                 break;
             };
+            let src = &src[..visible.min(src.len())];
+            if visible < stride {
+                for (d, c) in top.chunks_mut(k).zip(src) {
+                    d.fill(*c)
+                }
+                break;
+            }
             match k {
-                1 => top.copy_from_slice(&src[..stride]),
+                1 => top.copy_from_slice(src),
                 2 => stretch::<2>(src, top),
                 3 => stretch::<3>(src, top),
                 4 => stretch::<4>(src, top),
@@ -425,8 +432,8 @@ mod tests {
         c.expand_band(&mut dest, 3, 2, (0, 0, 3, 3));
         assert_eq!(
             dest,
-            [7, 7, 7, 7, 7, 7, 0, 0, 0, 0],
-            "the band stops where the buffer does"
+            [7, 7, 7, 7, 7, 7, 7, 7, 7, 0],
+            "every pixel the buffer holds is written, and not one more"
         );
     }
 
