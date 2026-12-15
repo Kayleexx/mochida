@@ -196,10 +196,7 @@ fn observe(
     // The owner of a process directory is that process's user, so one stat of
     // the directory already open replaces a second open, a 1.5 KiB read and a
     // parse for every process on the machine.
-    o.proc.uid = fstat(&dir)
-        .ok()
-        .map(|meta| meta.st_uid)
-        .and_then(|uid| uid.try_into().ok());
+    o.proc.uid = fstat(&dir).ok().map(|meta| meta.st_uid);
     o.disk_at = Some(Instant::now());
     o.disk = read_at(&dir, c"io", buf).ok().and_then(|b| {
         Some((
@@ -1229,6 +1226,13 @@ mod tests {
         for _ in 0..2 {
             let sample = c.sample()?;
             assert_eq!((sample.procs[0].kind, sample.procs[0].pss), (0, None));
+            // The owner of the process directory is the process user, and that
+            // is where the reading comes from now.
+            let row = root.join(sample.procs[0].id.pid.to_string());
+            let owner = fs::metadata(&row)
+                .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+                .ok();
+            assert_eq!(sample.procs[0].uid, owner);
             assert_eq!(
                 (sample.procs[1].kind, sample.procs[1].pss),
                 (7, Some(17 * 1024))
@@ -1759,7 +1763,13 @@ mod tests {
         let mut c = Collector::new(1.0, 0);
         c.root.clone_from(&root);
         let first = c.sample()?;
-        assert_eq!(first.procs[0].uid, Some(42));
+        // The user comes from the owner of the process directory, so the
+        // fixture's own owner is the expected value.
+        let row = root.join(first.procs[0].id.pid.to_string());
+        let owner = fs::metadata(&row)
+            .map(|m| std::os::unix::fs::MetadataExt::uid(&m))
+            .ok();
+        assert_eq!(first.procs[0].uid, owner);
         assert_eq!(first.procs[0].cpu, None);
         assert_eq!(first.procs[0].io, None);
         assert!(!first.degraded);
