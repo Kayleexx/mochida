@@ -1167,6 +1167,11 @@ impl Tool {
     }
 }
 
+/// The band of the landscape that care actions may be placed in.
+fn meadow(at: (i32, i32)) -> bool {
+    (150..=810).contains(&at.0) && (250..=540).contains(&at.1)
+}
+
 /// Bounded cosmetic state: pets, treats, one or two toys, hearts and one
 /// gathering. Nothing here grows with process count or time.
 pub(super) struct Village {
@@ -1740,10 +1745,8 @@ impl Stage {
         self.alert(tool.hint());
     }
 
-    fn world_cursor(&self) -> Option<(i32, i32)> {
-        if let Some(aim) = self.village.aim {
-            return Some(aim);
-        }
+    /// The pointer in landscape coordinates, with no memory of earlier aims.
+    fn pointer_landscape(&self) -> Option<(i32, i32)> {
         let (cx, cy) = self.cursor;
         if cx <= 0 || cy <= 24 {
             return None;
@@ -1753,6 +1756,14 @@ impl Stage {
             return None;
         }
         Some(((cx - mx) / z + ox, (cy - my) / z + oy))
+    }
+
+    /// Where care lands: the point under the pointer while it is over the
+    /// meadow, otherwise the last meadow point the pointer was over.
+    fn world_cursor(&self) -> Option<(i32, i32)> {
+        self.pointer_landscape()
+            .filter(|at| meadow(*at))
+            .or(self.village.aim)
     }
 
     fn pet(&mut self, id: Id) {
@@ -1779,7 +1790,10 @@ impl Stage {
         }
         self.village.pets.insert(key, now);
         let ms = self.ms();
-        let at = self.world.cosmetic(ms, id).unwrap_or((0, 0));
+        let at = self
+            .world
+            .cosmetic(ms, self.cfg.reduced_motion, id)
+            .unwrap_or((0, 0));
         self.world.react(id, 1, ms, 1_800);
         for n in 0..2u64 {
             crate::behaviour::push_mote(
@@ -1831,7 +1845,12 @@ impl Stage {
             .procs
             .iter()
             .filter(|p| !p.stale)
-            .filter_map(|p| self.world.cosmetic(self.ms(), p.id).map(|at| (p.id, at)))
+            .filter_map(|p| {
+                let reduced = self.cfg.reduced_motion;
+                self.world
+                    .cosmetic(self.ms(), reduced, p.id)
+                    .map(|at| (p.id, at))
+            })
             .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 60))
             .take(2)
             .map(|(id, _)| id)
@@ -1874,7 +1893,12 @@ impl Stage {
             .procs
             .iter()
             .filter(|p| !p.stale)
-            .filter_map(|p| self.world.position(p.id).map(|pos| (p.id, pos)))
+            .filter_map(|p| {
+                let reduced = self.cfg.reduced_motion;
+                self.world
+                    .cosmetic(ms, reduced, p.id)
+                    .map(|pos| (p.id, pos))
+            })
             .filter(|(_, pos)| crate::behaviour::near(*pos, at, 90))
             .take(3)
             .map(|(id, _)| id)
@@ -1906,7 +1930,12 @@ impl Stage {
             .procs
             .iter()
             .filter(|p| !p.stale)
-            .filter_map(|p| self.world.position(p.id).map(|pos| (p.id, pos)))
+            .filter_map(|p| {
+                let reduced = self.cfg.reduced_motion;
+                self.world
+                    .cosmetic(ms, reduced, p.id)
+                    .map(|pos| (p.id, pos))
+            })
             .map(|(id, pos)| (id, (pos.0 - at.0).abs() + (pos.1 - at.1).abs() * 2))
             .filter(|(_, distance)| *distance <= 320)
             .collect();

@@ -76,7 +76,7 @@ fn petting_is_cosmetic_identity_bound_and_replay_safe() -> Result<()> {
 fn treats_toys_motes_and_gathering_stay_bounded() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut ui = scene(tmp.path().into())?;
-    ui.cursor = (140, 160);
+    ui.cursor = (400, 340);
     for _ in 0..20 {
         ui.drop_treat();
     }
@@ -559,6 +559,29 @@ fn stationary_routines_do_not_snap_back_to_the_placement_anchor() -> Result<()> 
         mind.position(9_000, (480, 320)),
         walked,
         "a resting resident keeps its spot instead of jumping home"
+    );
+    Ok(())
+}
+
+#[test]
+fn care_follows_the_live_pointer_instead_of_a_stale_aim() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.village.aim = Some((420, 330));
+    ui.cursor = (600, 400);
+    ui.drop_treat();
+    assert_eq!(ui.village.treats.len(), 1, "notice: {}", ui.notice);
+    assert_eq!(
+        (ui.village.treats[0].x, ui.village.treats[0].y),
+        (600, 400),
+        "the treat lands under the pointer, not on an earlier aim"
+    );
+    ui.cursor = (10, 700);
+    assert_eq!(
+        ui.world_cursor(),
+        Some((420, 330)),
+        "off the meadow the last valid point still stands"
     );
     Ok(())
 }

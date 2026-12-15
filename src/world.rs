@@ -542,7 +542,12 @@ impl World {
             }
             resident.mind = mind;
             resident.mind.next = resident.mind.next.max(ms.saturating_add(400));
-            settled[i] = resident.mind.position(ms, resident.home);
+            // Reserve the destination of the walk that was just decided, so a
+            // resident deciding later in this same pass cannot choose it too.
+            settled[i] = resident
+                .mind
+                .target
+                .unwrap_or_else(|| resident.mind.position(ms, resident.home));
         }
     }
 
@@ -638,9 +643,15 @@ impl World {
     }
 
     /// Where the sprite actually is on screen, which is what a pointer hits.
-    pub fn cosmetic(&self, ms: u64, id: Id) -> Option<(i32, i32)> {
+    /// Reduced motion pins a sprite to its placement, so the cosmetic layer
+    /// reports the same point the paint path draws rather than the hidden
+    /// position the mind keeps advancing.
+    pub fn cosmetic(&self, ms: u64, reduced: bool, id: Id) -> Option<(i32, i32)> {
         let index = index(&self.positions, id)?;
         let resident = self.live.get(index)?;
+        if reduced {
+            return Some((resident.actor.x, resident.actor.y));
+        }
         Some(resident.mind.position(ms, resident.home))
     }
 
@@ -833,6 +844,29 @@ mod tests {
             procs: (1..=n).map(process).collect(),
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn cosmetic_positions_follow_what_is_drawn() {
+        let mut world = World::default();
+        let sample = chain(8);
+        world.update(&sample, 1_000);
+        let id = world.live[0].actor.id;
+        let home = (world.live[0].actor.x, world.live[0].actor.y);
+        let walked = (home.0 + 40, home.1 - 60);
+        let mut mind = crate::behaviour::Mind::settled(1, walked, 0);
+        mind.from = walked;
+        world.live[0].mind = mind;
+        assert_eq!(
+            world.cosmetic(5_000, false, id),
+            Some(walked),
+            "moving residents are cared for where they stand"
+        );
+        assert_eq!(
+            world.cosmetic(5_000, true, id),
+            Some(home),
+            "reduced motion draws the sprite at its placement, so care aims there"
+        );
     }
 
     #[test]

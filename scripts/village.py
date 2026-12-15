@@ -81,6 +81,13 @@ with tempfile.TemporaryDirectory() as home:
         time.sleep(2.5)
         grab("bell-gather")
 
+        # A second treat at a different meadow point has to land under the
+        # pointer, not on the first one's spot.
+        x("mousemove", "--window", win, 700, 430)
+        time.sleep(0.3)
+        care(1)
+        grab("treat-second")
+
         # Nighttime ambience, then a short recording of motion and petting.
         key("n")
         grab("night")
