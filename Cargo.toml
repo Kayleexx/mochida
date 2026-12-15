@@ -15,7 +15,7 @@ audio = ["dep:alsa"]
 rustix = { version = "1", features = ["param", "fs", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-rusqlite = "0.37"
+rusqlite = {version="0.44",features=["fallible_uint"]}
 flate2 = "1"
 toml = "0.9"
 alsa = { version = "0.10", optional = true }

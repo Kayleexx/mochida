@@ -1,0 +1,224 @@
+use crate::model::Id;
+use rustix::fs::{Dir, Mode, OFlags, openat};
+use std::{
+    collections::HashMap,
+    fs::File,
+    io::Read,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+#[derive(Debug, Hash, Eq, PartialEq)]
+struct Client {
+    driver: String,
+    device: String,
+    number: u64,
+}
+
+#[derive(Default)]
+struct Reading {
+    owner: Option<Id>,
+    engines: HashMap<String, u64>,
+}
+
+type Clients = HashMap<Client, Reading>;
+
+fn parse(text: &str) -> Option<(Client, HashMap<String, u64>)> {
+    let mut driver = None;
+    let mut device = "";
+    let mut number = None;
+    let mut engines = HashMap::new();
+    for (key, value) in text.lines().filter_map(|s| s.split_once(':')) {
+        let value = value.trim();
+        match key {
+            "drm-driver" => driver = Some(value),
+            "drm-pdev" => device = value,
+            "drm-client-id" => number = value.parse().ok(),
+            _ => {
+                if let Some(engine) = key.strip_prefix("drm-engine-")
+                    && !engine.starts_with("capacity-")
+                    && !engine.is_empty()
+                    && let Some(ns) = value.strip_suffix(" ns")
+                    && let Ok(time) = ns.trim().parse()
+                {
+                    engines.insert(engine.to_owned(), time);
+                }
+            }
+        }
+    }
+    if engines.is_empty() {
+        return None;
+    }
+    Some((
+        Client {
+            driver: driver.filter(|s| !s.is_empty())?.to_owned(),
+            device: device.to_owned(),
+            number: number?,
+        },
+        engines,
+    ))
+}
+
+pub(crate) struct Gpu {
+    interval: Duration,
+    last: Option<Instant>,
+    previous: Clients,
+    current: Clients,
+    deltas: HashMap<Id, u64>,
+    budget: usize,
+}
+
+impl Gpu {
+    pub(crate) fn new(seconds: u64) -> Self {
+        Self {
+            interval: Duration::from_secs(seconds),
+            last: None,
+            previous: Clients::new(),
+            current: Clients::new(),
+            deltas: HashMap::new(),
+            budget: 0,
+        }
+    }
+
+    pub(crate) fn begin(&mut self, now: Instant, reset: bool) -> bool {
+        if reset {
+            self.previous.clear();
+            self.deltas.clear();
+            self.last = None;
+        }
+        if self.interval.is_zero()
+            || self
+                .last
+                .is_some_and(|last| now.duration_since(last) < self.interval)
+        {
+            return false;
+        }
+        self.last = Some(now);
+        self.current.clear();
+        self.budget = if Path::new("/dev/dri").exists() {
+            8192
+        } else {
+            0
+        };
+        true
+    }
+
+    pub(crate) fn observe(&mut self, dir: &File, id: Id) {
+        if self.budget == 0 {
+            return;
+        }
+        let Ok(fd) = openat(
+            dir,
+            c"fdinfo",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return;
+        };
+        let Ok(entries) = Dir::read_from(&fd) else {
+            return;
+        };
+        let mut text = String::with_capacity(512);
+        for entry in entries.take(258).flatten() {
+            if self.budget == 0 {
+                break;
+            }
+            if entry.file_name().to_bytes().starts_with(b".") {
+                continue;
+            }
+            self.budget -= 1;
+            let Ok(file) = openat(
+                &fd,
+                entry.file_name(),
+                OFlags::RDONLY | OFlags::CLOEXEC,
+                Mode::empty(),
+            ) else {
+                continue;
+            };
+            text.clear();
+            if File::from(file)
+                .take(16385)
+                .read_to_string(&mut text)
+                .is_ok()
+                && text.len() <= 16384
+            {
+                self.record(&text, id);
+            }
+        }
+    }
+
+    fn record(&mut self, text: &str, id: Id) {
+        if let Some((client, engines)) = parse(text) {
+            let reading = self.current.entry(client).or_insert_with(|| Reading {
+                owner: Some(id),
+                ..Reading::default()
+            });
+            if reading.owner != Some(id) {
+                reading.owner = None;
+            }
+            reading.engines = engines;
+        }
+    }
+
+    pub(crate) fn finish(&mut self) {
+        self.deltas.clear();
+        for (key, reading) in &self.current {
+            let Some(id) = reading.owner else { continue };
+            let Some(old) = self.previous.get(key).filter(|r| r.owner == Some(id)) else {
+                continue;
+            };
+            for (engine, time) in &reading.engines {
+                if let Some(delta) = old.engines.get(engine).and_then(|v| time.checked_sub(*v)) {
+                    let sum = self.deltas.entry(id).or_default();
+                    *sum = sum.saturating_add(delta);
+                }
+            }
+        }
+        std::mem::swap(&mut self.previous, &mut self.current);
+        self.current.clear();
+    }
+
+    pub(crate) fn delta(&self, id: Id) -> Option<u64> {
+        self.deltas.get(&id).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(card: u32, n: u64) -> String {
+        format!(
+            "drm-driver:\ti915\ndrm-client-id:\t9\ndrm-pdev: 0000:0{card}:00.0\ndrm-engine-render:\t{n} ns\ndrm-engine-capacity-render: 2\ndrm-engine-copy: 1 ms\n"
+        )
+    }
+
+    #[test]
+    fn deduplicates_clients_per_device_and_rejects_resets() {
+        let mut gpu = Gpu::new(1);
+        let a = Id { pid: 12, start: 10 };
+        for (n, delta) in [(10, None), (20, Some(20)), (8, None), (8, Some(0))] {
+            for card in [1, 1, 2] {
+                gpu.record(&info(card, n), a);
+            }
+            gpu.finish();
+            assert_eq!(gpu.delta(a), delta);
+        }
+        let b = Id { start: 99, ..a };
+        gpu.record(&info(1, 20), b);
+        gpu.finish();
+        assert_eq!(gpu.delta(b), None);
+        gpu.record(&info(1, 30), b);
+        gpu.record(&info(1, 31), a);
+        gpu.finish();
+        assert_eq!(gpu.delta(b), None);
+        assert_eq!(gpu.delta(a), None);
+    }
+
+    #[test]
+    fn unsupported_and_disabled() {
+        assert!(parse("drm-engine-copy: 1 ns").is_none());
+        assert!(parse("drm-driver: xe\ndrm-client-id: 5\ndrm-memory-vram: 2048 KiB").is_none());
+        assert!(!Gpu::new(0).begin(Instant::now(), false));
+    }
+}
