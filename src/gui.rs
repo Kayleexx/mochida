@@ -815,7 +815,10 @@ impl App {
             Key::Named(NamedKey::ArrowLeft) => self.navigate(-1, 0),
             Key::Named(NamedKey::ArrowRight) => self.navigate(1, 0),
             Key::Named(NamedKey::Space) => {
-                if self.ui.typing {
+                if self.ui.naming.is_some() {
+                    Stage::push_name_into(&mut self.ui.name_buffer, ' ');
+                    self.ui.name_prompt()
+                } else if self.ui.typing {
                     self.ui.invalidate();
                     if self.ui.query.len() < 48 {
                         self.ui.query.push(' ')

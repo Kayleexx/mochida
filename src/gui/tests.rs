@@ -851,3 +851,16 @@ fn opening_a_destination_leaves_zen() -> Result<()> {
     assert!(!ui.zen, "a panel that takes keys must be visible");
     Ok(())
 }
+
+#[test]
+fn a_nickname_takes_spaces() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.selected = Some(ui.sample.procs[2].id);
+    ui.naming = ui.selected;
+    Stage::push_name_into(&mut ui.name_buffer, 'a');
+    Stage::push_name_into(&mut ui.name_buffer, ' ');
+    Stage::push_name_into(&mut ui.name_buffer, 'b');
+    assert_eq!(ui.name_buffer, "a b");
+    Ok(())
+}

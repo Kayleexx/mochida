@@ -61,6 +61,8 @@ impl Stage {
             .clone();
         self.invalidate();
         self.typing = false;
+        // A menu needs the chrome that frames it, so it brings zen back.
+        self.zen = false;
         self.browser.menu = Some(Menu {
             target,
             at: if pointer { self.cursor } else { (110, 96) },
