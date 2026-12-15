@@ -11,6 +11,7 @@ import time
 parser=argparse.ArgumentParser()
 parser.add_argument("--seconds",type=int,default=30)
 parser.add_argument("--target",type=int,default=300)
+parser.add_argument("--watches",action="store_true")
 parser.add_argument("--bin",default="target/release/mochida")
 parser.add_argument("--mode",choices=["headless","gui","eco","pocket","burst","rest","all"],default="all")
 args=parser.parse_args()
@@ -22,11 +23,26 @@ def read(root):
     times=(root/"stat").read_text().rsplit(")",1)[1].split()
     return time.monotonic(),sum(map(int,times[11:13]))/hz
 
+def threads(root):
+    return {(task/"comm").read_text().strip():read(task)[1] for task in (root/"task").iterdir()}
+
 def run(mode):
     with TemporaryDirectory() as d:
         flags={"headless":["--headless"],"gui":[],"eco":["--low-power"],"pocket":["--companion"],"burst":[],"rest":[]}
         env=dict(os.environ,XDG_CONFIG_HOME=d+"/conf",XDG_DATA_HOME=d,MOCHIDA_TIMING="1")
         env.pop("WAYLAND_DISPLAY",None)
+        if args.watches:
+            config=Path(d)/"conf/mochida/config.toml"
+            config.parent.mkdir(parents=True)
+            boot=Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            rules=[]
+            for child in children[:16]:
+                start=Path(f"/proc/{child.pid}/stat").read_text().rsplit(")",1)[1].split()[19]
+                rules.append(f'["{boot}", {{pid={child.pid},start={start}}}]')
+            if not rules:
+                raise RuntimeError("raise --target to include private sleepers")
+            config.write_text("[watch]\npressure=true\nlifetimes=["+",".join(rules)+"]\n")
+            sp.run([args.bin,"config","validate"],env=env,check=True)
         p=sp.Popen([args.bin,*flags[mode]],env=env,stdout=sp.DEVNULL)
         root=Path("/proc")/str(p.pid)
         try:
@@ -36,6 +52,7 @@ def run(mode):
                 sp.run(["xdotool","key","h"],check=True)
                 time.sleep(2)
             t,c=read(root)
+            workers=threads(root)
             mem=[]
             pss=[]
             for _ in range(args.seconds):
@@ -48,6 +65,8 @@ def run(mode):
                 mem.append(int(data.split("Rss:")[1].split()[0]))
                 pss.append(int(data.split("Pss:")[1].split()[0]))
             end,cpu=read(root)
+            print("Thread %:",{name:round(100*(value-workers[name])/(end-t),3)
+                               for name,value in threads(root).items() if name in workers})
             peak=(root/"status").read_text().split("VmHWM:")[1].split()[0]
             disk=sum(f.stat().st_size for f in Path(d).rglob("*") if f.is_file())
             if mode=="rest" and args.seconds>=15:
@@ -57,6 +76,7 @@ def run(mode):
                     raise RuntimeError("rest sampling cadence not confirmed")
                 print("rest intervals:",stamps[0]-stamps[1],stamps[1]-stamps[2])
             print(f"{mode} n={count()} {end-t:.1f}s cpu={100*(cpu-c)/(end-t):.2f}% rss={median(mem)} pss={median(pss)} HWM={peak} KiB db={disk}B",flush=True)
+            print(f"RSS first/last ten: {median(mem[:10])}/{median(mem[-10:])} KiB")
         finally:
             if p.poll() is None:p.terminate()
             p.wait(timeout=4)

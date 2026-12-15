@@ -122,7 +122,15 @@ fn classify(name: &str, state: char, is_self: bool, flags: u64) -> u8 {
     }
 }
 
-fn stat_record(mut file: File, buf: &mut Vec<u8>) -> io::Result<&[u8]> {
+pub(crate) fn process_dir(path: &Path) -> io::Result<File> {
+    Ok(File::from(rustix::fs::open(
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
+}
+
+fn proc_record(mut file: File, buf: &mut Vec<u8>) -> io::Result<&[u8]> {
     buf.resize(1024, 0);
     let n = file.read(buf)?;
     buf.truncate(n);
@@ -137,8 +145,8 @@ fn stat_record(mut file: File, buf: &mut Vec<u8>) -> io::Result<&[u8]> {
 
 fn read_at<'a>(dir: &File, name: &CStr, buf: &'a mut Vec<u8>) -> io::Result<&'a [u8]> {
     let fd = openat(dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
-    if name == c"stat" {
-        return stat_record(File::from(fd), buf);
+    if name == c"stat" || name == c"io" {
+        return proc_record(File::from(fd), buf);
     }
     buf.clear();
     File::from(fd).take(65537).read_to_end(buf)?;
@@ -173,7 +181,7 @@ fn observe(
     buf: &mut Vec<u8>,
     gpu: Option<&mut Gpu>,
 ) -> io::Result<Observation> {
-    let dir = File::open(path)?;
+    let dir = process_dir(path)?;
     let at = Instant::now();
     let mut o = decode_as(read_at(&dir, c"stat", buf)?, self_pid)
         .filter(|o| o.proc.id.pid == pid)
@@ -826,7 +834,7 @@ fn idle_stat(path: &Path, old: &Observation, buf: &mut Vec<u8>) -> Option<Observ
         return None;
     }
     let now = Instant::now();
-    let mut o = decode(stat_record(File::open(path.join("stat")).ok()?, buf).ok()?)?;
+    let mut o = decode(proc_record(File::open(path.join("stat")).ok()?, buf).ok()?)?;
     if o.proc.id != old.proc.id
         || o.ticks != old.ticks
         || o.proc.name != old.proc.name

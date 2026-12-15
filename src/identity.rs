@@ -1,6 +1,6 @@
 use crate::{
     model::{Id, Proc, Sample},
-    telemetry::parse_stat,
+    telemetry::{parse_stat, process_dir},
 };
 use rustix::fs::{Mode, OFlags, openat, readlinkat_raw};
 use serde::{Deserialize, Serialize};
@@ -144,9 +144,18 @@ impl Resolver {
             }
             let stamp = fingerprint((&p.name, p.uid, p.parent));
             let cached = self.cache.remove(&p.id).filter(|entry| {
+                let sleeping_unknown = entry.app.is_none()
+                    && entry.helper.is_none()
+                    && matches!(p.state, 'S' | 'I')
+                    && p.cpu == Some(0.);
                 entry.stamp == stamp
-                    && p.id.pid % 4 != self.phase
-                    && now.duration_since(entry.at) < Duration::from_secs(12)
+                    && (sleeping_unknown || p.id.pid % 4 != self.phase)
+                    && now.duration_since(entry.at)
+                        < Duration::from_secs(if sleeping_unknown {
+                            8 + u64::from(p.id.pid % 5)
+                        } else {
+                            12
+                        })
             });
             let Some(entry) = cached.or_else(|| self.probe(root, p, stamp, now, &mut buf)) else {
                 s.identity_incomplete = true;
@@ -193,7 +202,7 @@ impl Resolver {
         at: Instant,
         buf: &mut Vec<u8>,
     ) -> Option<Cached> {
-        let dir = File::open(root.join(p.id.pid.to_string())).ok()?;
+        let dir = process_dir(&root.join(p.id.pid.to_string())).ok()?;
         let mut link = [0; 1024];
         let exe = readlinkat_raw(&dir, c"exe", &mut link[..])
             .ok()
@@ -746,6 +755,35 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn quiet_unknown_rechecks_on_activity_or_deadline() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = &tmp.path().join("proc");
+        let mut s = Sample {
+            procs: vec![process(root, 9, 1, "/usr/bin/sleep", "/")?],
+            ..Default::default()
+        };
+        let mut resolver = Resolver::default();
+        resolver.resolve(root, &mut s);
+        s.procs[0].state = 'S';
+        s.procs[0].cpu = Some(0.);
+        fs::write(root.join("9/cgroup"), "0::/system.slice/moved.service\n")?;
+        for _ in 0..4 {
+            resolver.resolve(root, &mut s);
+        }
+        assert!(s.procs[0].app.is_none());
+        let entry = resolver
+            .cache
+            .get_mut(&s.procs[0].id)
+            .ok_or(io::ErrorKind::NotFound)?;
+        entry.at = entry
+            .at
+            .checked_sub(Duration::from_secs(12))
+            .ok_or(io::ErrorKind::InvalidData)?;
+        resolver.resolve(root, &mut s);
+        assert_eq!(app(&s.procs[0])?.service.as_deref(), Some("System service"));
+        Ok(())
+    }
     #[test]
     fn rotating_budget_does_not_retain_skipped_rows() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;

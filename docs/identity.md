@@ -73,7 +73,10 @@ tick and checked against the current short name, UID and parent. Each
 scan refreshes one PID bucket out of four and any entry at least 12
 seconds old. The collector still checks `stat` every scan. A same-name
 exec, permission change or move between cgroups may leave an out-of-date
-association (or no association) for up to three scans. Inherited matches
+association (or no association) for up to three scans in this tier.
+For a previously **unidentified**, sleeping or idle non-helper with zero
+measured CPU and unchanged stamp, the negative result instead expires
+after 8–12 seconds (staggered by PID), on the next scan. Inherited matches
 are recomputed from the current tree. Gaps, boot changes and a changed
 desktop index clear both kinds of cache entry.
 

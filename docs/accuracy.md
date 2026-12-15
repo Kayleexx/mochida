@@ -33,6 +33,20 @@ the same counter files. A few milliseconds of skew can move an entire
 write burst to a neighboring sample. This is not a calibration of every
 driver or proof that unseen processes do not exist.
 
+### Recheck after the procfs optimization
+
+After introducing path-only directory handles, fast bounded single-record
+reads and longer negative caching for unchanged sleeping processes, the
+eight-scan run saw all 97 identities readable at both endpoints on every
+scan. Latency median/max was 3.645/5.031 ms. One and two busy threads
+measured 98.97/99.08 and 199.18/199.72% respectively (monitor/reference).
+Maximum process CPU discrepancy was 1.162 points, I/O 0.110%; RSS was
+identical to stat/ps and differed from smaps by 152 KiB. System CPU
+maximum error was 0.113 points; available memory 0.246 MiB. Maximum
+absolute read/write differences were 3.530/1.077 KiB/s, receive/transmit
+0.131/0.853 KiB/s. Disk, network and memory activity on the rest of the VM
+is not controlled. The comparison below was made before optimization.
+
 ### Integrated comparison on the development VM
 
 Eight scans per release, `CLK_TCK=100`, 4 KiB pages. Both binaries found
