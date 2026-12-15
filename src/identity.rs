@@ -100,9 +100,10 @@ struct Index {
     /// claims that basename: a name shared by two entries matches nothing,
     /// because a guess is worse than an unknown.
     wrappers: HashMap<String, Option<String>>,
-    /// How many desktop entries claim each executable basename. A name is only
-    /// matchable when exactly one does.
-    claims: HashMap<String, u8>,
+    /// The desktop entry that owns each executable basename. A name is only
+    /// matchable when exactly one entry claims it, so a second, different entry
+    /// with the same basename takes the name away.
+    claims: HashMap<String, String>,
     local: HashSet<String>,
 }
 
@@ -613,14 +614,19 @@ impl Index {
                 // only a lone entry whose path merely launches another file
                 // can speak for that basename. Counting every claim means the
                 // order the entries are read in cannot change the answer.
-                let claims = self.claims.entry(base.to_owned()).or_insert(0);
-                *claims = claims.saturating_add(1);
-                if *claims == 1 && launches_elsewhere(root, &exe) {
-                    self.wrappers
-                        .entry(base.to_owned())
-                        .or_insert_with(|| Some(id.into()));
-                } else {
-                    self.wrappers.insert(base.to_owned(), None);
+                // The same entry can be read twice — a user copy overrides the
+                // system one — so only a different entry takes the name away.
+                match self.claims.get(base) {
+                    None => {
+                        self.claims.insert(base.to_owned(), id.to_owned());
+                        if launches_elsewhere(root, &exe) {
+                            self.wrappers.insert(base.to_owned(), Some(id.into()));
+                        }
+                    }
+                    Some(owner) if owner == id => (),
+                    Some(_) => {
+                        self.wrappers.insert(base.to_owned(), None);
+                    }
                 }
             }
             self.commands
@@ -680,7 +686,11 @@ impl Index {
         }
         if let Some(id) = exe
             .and_then(|e| e.rsplit('/').next())
-            .filter(|base| self.claims.get(*base) == Some(&1))
+            .filter(|base| {
+                self.claims.get(*base).is_some_and(|owner| {
+                    self.wrappers.get(*base).and_then(Option::as_deref) == Some(owner)
+                })
+            })
             .and_then(|base| self.wrappers.get(base))
             .and_then(Option::as_deref)
         {

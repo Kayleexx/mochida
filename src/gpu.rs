@@ -19,6 +19,10 @@ struct Client {
 struct Reading {
     owner: Option<Id>,
     engines: HashMap<String, Engine>,
+    /// When this reading was taken. A process is only read once per slice, so
+    /// its reading has to survive the intervals that skip it; this is what
+    /// keeps that bounded.
+    at: Option<Instant>,
 }
 
 struct Engine {
@@ -200,6 +204,7 @@ impl Gpu {
                 owner: Some(id),
                 ..Reading::default()
             });
+            reading.at = Some(Instant::now());
             if reading.owner != Some(id) {
                 reading.owner = None;
             }
@@ -226,8 +231,15 @@ impl Gpu {
                 }
             }
         }
-        std::mem::swap(&mut self.previous, &mut self.current);
-        self.current.clear();
+        // Keep every reading seen recently, not just the last window: a slice
+        // reads a process once every few intervals, so swapping would leave
+        // most processes without a previous value and therefore without a
+        // delta. Readings older than a minute are dropped to stay bounded.
+        for (key, reading) in self.current.drain() {
+            self.previous.insert(key, reading);
+        }
+        self.previous
+            .retain(|_, r| r.at.is_none_or(|at| at.elapsed() < Duration::from_secs(60)));
     }
 
     pub(crate) fn delta(&self, id: Id) -> Option<u64> {
