@@ -11,7 +11,7 @@ parser=argparse.ArgumentParser()
 parser.add_argument("--seconds",type=int,default=30)
 parser.add_argument("--target",type=int,default=300)
 parser.add_argument("--bin",default="target/release/mochida")
-parser.add_argument("--mode",choices=["headless","gui","eco","pocket","burst","all"],default="all")
+parser.add_argument("--mode",choices=["headless","gui","eco","pocket","burst","rest","all"],default="all")
 args=parser.parse_args()
 hz=os.sysconf("SC_CLK_TCK")
 def count():
@@ -23,13 +23,16 @@ def read(root):
 
 def run(mode):
     with TemporaryDirectory() as d:
-        flags={"headless":["--headless"],"gui":[],"eco":["--low-power"],"pocket":["--companion"],"burst":[]}
+        flags={"headless":["--headless"],"gui":[],"eco":["--low-power"],"pocket":["--companion"],"burst":[],"rest":[]}
         env=dict(os.environ,XDG_CONFIG_HOME=d+"/conf",XDG_DATA_HOME=d,MOCHIDA_TIMING="1")
         env.pop("WAYLAND_DISPLAY",None)
         p=sp.Popen([args.bin,*flags[mode]],env=env,stdout=sp.DEVNULL)
         root=Path("/proc")/str(p.pid)
         try:
             time.sleep(3)
+            if mode=="rest":
+                sp.run(["xdotool","search","--name","^mochida$","windowfocus","key","h"],check=True)
+                time.sleep(2)
             t,c=read(root)
             mem=[]
             pss=[]

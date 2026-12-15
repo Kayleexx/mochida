@@ -103,6 +103,10 @@ impl Gpu {
         true
     }
 
+    pub(crate) fn probing(&self) -> bool {
+        self.budget > 0
+    }
+
     pub(crate) fn observe(&mut self, dir: &File, id: Id) {
         if self.budget == 0 {
             return;
@@ -181,6 +185,11 @@ impl Gpu {
     pub(crate) fn delta(&self, id: Id) -> Option<u64> {
         self.deltas.get(&id).copied()
     }
+
+    pub(crate) fn retain_visible(&mut self, visible: impl Fn(Id) -> bool) {
+        self.deltas.retain(|id, _| visible(*id));
+        self.previous.retain(|_, r| r.owner.is_some_and(&visible));
+    }
 }
 
 #[cfg(test)]
@@ -220,5 +229,32 @@ mod tests {
         assert!(parse("drm-engine-copy: 1 ns").is_none());
         assert!(parse("drm-driver: xe\ndrm-client-id: 5\ndrm-memory-vram: 2048 KiB").is_none());
         assert!(!Gpu::new(0).begin(Instant::now(), false));
+    }
+
+    #[test]
+    fn multi_engine_samples_obey_the_independent_interval() {
+        let sample = |n: u64| {
+            format!(
+                "drm-driver: amdgpu\ndrm-client-id: 1\ndrm-engine-gfx: {n} ns\ndrm-engine-compute: {n} ns\ndrm-engine-dma: 5 ns\n"
+            )
+        };
+        let mut gpu = Gpu::new(5);
+        let id = Id { pid: 12, start: 10 };
+        let start = Instant::now();
+        assert!(gpu.begin(start, false));
+        gpu.record(&sample(5), id);
+        gpu.finish();
+        assert!(!gpu.begin(start + Duration::from_secs(4), false));
+        assert!(gpu.begin(start + Duration::from_secs(5), false));
+        gpu.record(&sample(11), id);
+        gpu.finish();
+        assert_eq!(gpu.delta(id), Some(12));
+        gpu.retain_visible(|_| false);
+        assert_eq!(gpu.delta(id), None);
+        assert!(gpu.begin(start + Duration::from_secs(10), false));
+        gpu.record(&sample(20), id);
+        gpu.finish();
+        assert_eq!(gpu.delta(id), None);
+        assert!(gpu.begin(start + Duration::from_secs(11), true));
     }
 }

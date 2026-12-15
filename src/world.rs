@@ -98,7 +98,7 @@ fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
         cx + (seed % 301) as i32 - 150,
         cy + ((seed >> 16) % 171) as i32 - 85,
     );
-    let rows: i32 = if kind == MOLE { 2 } else { 5 };
+    let rows: i32 = if kind == MOLE { 2 } else { 4 };
     (0..rows)
         .flat_map(|row| {
             (0..13).map(move |col| {
@@ -106,7 +106,7 @@ fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
                 let y = if kind == MOLE {
                     462 + row * 42
                 } else {
-                    236 + row * 41
+                    278 + row * 39
                 };
                 (
                     x + (row * 3 + col * 5) % 9 - 4,
@@ -115,6 +115,8 @@ fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
             })
         })
         .filter(|&(x, y)| (x - 480).abs() >= 38 || (y - 320).abs() >= 38)
+        .filter(|&(x, y)| y >= 310 || (375..635).contains(&x) || x < 235)
+        .filter(|&(x, y)| y > 430 || !(547..622).contains(&x) || (339..370).contains(&y))
         .filter(|p| !taken.contains(p))
         .min_by_key(|&(x, y)| (x - target.0).pow(2) + (y - target.1).pow(2))
         .unwrap_or((cx, cy))
@@ -221,6 +223,9 @@ impl Resident {
 
 impl World {
     pub fn update(&mut self, s: &Sample, ms: u64) {
+        self.place(s, ms, |p| p.kind)
+    }
+    pub fn place(&mut self, s: &Sample, ms: u64, habitat: impl Fn(&Proc) -> u8) {
         if self
             .last
             .as_ref()
@@ -247,7 +252,7 @@ impl World {
         for (kind, ps, old) in batches {
             let id = s.procs[ps[0]].id;
             let (x, y) = old.map_or_else(
-                || pick_spot(kind, seed(id), &occupied),
+                || pick_spot(habitat(&s.procs[ps[0]]), seed(id), &occupied),
                 |r| (r.actor.x, r.actor.y),
             );
             occupied.insert((x, y));

@@ -72,7 +72,7 @@ impl Config {
             || !(16..=512).contains(&c.mib)
             || !(1..=30).contains(&c.fps)
             || !(1..=15).contains(&c.companion_fps)
-            || !(1..=60).contains(&c.interval)
+            || !(1..=20).contains(&c.interval)
             || !(c.gpu_interval == 0 || (3..=300).contains(&c.gpu_interval))
             || !(0.0..=2.0).contains(&c.sensitivity)
             || c.ambient > 100

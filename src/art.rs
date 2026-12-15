@@ -24,9 +24,11 @@ fn mix(a: u32, b: u32, t: i32) -> u32 {
     let channel = |s: u32| (((a >> s & 255) * (256 - t) + (b >> s & 255) * t) >> 8) << s;
     channel(0) | channel(8) | channel(16)
 }
+
 fn wave(x: i32, scale: i32, amplitude: i32) -> i32 {
     ((x as f64 / scale as f64).sin() * amplitude as f64).round() as i32
 }
+
 fn river(y: i32) -> (i32, i32) {
     let points = [
         (250, 494, 4),
@@ -53,6 +55,7 @@ fn river(y: i32) -> (i32, i32) {
     }
     (785, 53)
 }
+
 fn trail(y: i32) -> i32 {
     398 + wave(y - 328, 25, 79) + wave(y, 13, 16)
 }
@@ -62,6 +65,7 @@ struct Canvas<'a> {
     width: i32,
     rng: Dice,
 }
+
 impl Canvas<'_> {
     fn put(&mut self, x: i32, y: i32, c: u32) {
         if (0..self.width).contains(&x)
@@ -70,6 +74,7 @@ impl Canvas<'_> {
             *p = c;
         }
     }
+
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         let left = x.max(0);
         let right = (x + w).min(self.width);
@@ -80,6 +85,7 @@ impl Canvas<'_> {
             self.p[(j * self.width + left) as usize..(j * self.width + right) as usize].fill(c);
         }
     }
+
     fn oval(&mut self, x: i32, y: i32, w: i32, h: i32, c: u32) {
         for j in -h..=h {
             let r =
@@ -87,12 +93,14 @@ impl Canvas<'_> {
             self.rect(x - r, y + j, 2 * r + 1, 1, c);
         }
     }
+
     fn line(&mut self, x: i32, y: i32, u: i32, v: i32, c: u32) {
         let n = (x - u).abs().max((y - v).abs()).max(1);
         for i in 0..=n {
             self.put(x + (u - x) * i / n, y + (v - y) * i / n, c);
         }
     }
+
     fn sky(&mut self) {
         for y in 0..270 {
             self.rect(0, y, W, 1, mix(0x4598df, 0xfff6cf, (y - 64) / 3 * 4));
@@ -169,11 +177,16 @@ impl Canvas<'_> {
                 self.rect(x, y + h, 1, 270 - y - h, c);
             }
         }
+        for x in 420..559 {
+            let y = 245 + wave(x, 18, 6) + wave(x, 5, 1) + self.rng.n(3);
+            self.rect(x, y, 1, 265 - y, 0x528f82);
+        }
         for (x, y) in [(410, 159), (399, 153), (390, 160), (541, 143), (550, 138)] {
             self.line(x - 3, y - 1, x, y + 1, 0x536884);
             self.line(x, y + 1, x + 3, y - 2, 0x536884);
         }
     }
+
     fn crown(&mut self, x: i32, y: i32, r: i32, p: [u32; 5]) {
         self.oval(x, y, r, r * 2 / 3, p[0]);
         for i in 0..4 {
@@ -193,9 +206,16 @@ impl Canvas<'_> {
             }
         }
     }
+
     fn tree(&mut self, x: i32, y: i32, r: i32, p: [u32; 5]) {
         self.oval(x, y, 3 * r / 2, r / 4, 0x458a50);
         self.oval(x, y, r, r / 6, 0x356b4e);
+        for s in [-1, 1] {
+            for k in 0..r / 3 {
+                self.line(x, y - k, x + s * r / 2, y + 2 - k / 4, BARK);
+            }
+            self.line(x + s * r / 7, y - r / 4, x + s * r / 2, y + 1, 0x97554d);
+        }
         for (u, v, a, b) in [
             (0, 0, -3, -11),
             (-3, -11, 4, -24),
@@ -240,6 +260,30 @@ impl Canvas<'_> {
         ] {
             self.crown(x + u * r / 10, y + v * r / 10, r * s / 10, p);
         }
+        if r >= 30 {
+            let mut texture = Dice(x as u32 + 721);
+            for _ in 0..r * 14 {
+                let u = x + texture.n(6 * r) - 3 * r;
+                let v = y - texture.n(3 * r) - r;
+                if !(0..W).contains(&u) || !(0..H).contains(&v) {
+                    continue;
+                }
+                let c = self.p[(v * W + u) as usize];
+                if let Some(index) = p.iter().position(|color| *color == c) {
+                    let shade = if texture.n(3) == 0 {
+                        index.saturating_sub(1)
+                    } else {
+                        (index + 1).min(4)
+                    };
+                    self.rect(u, v, texture.n(3) + 1, 1, p[shade]);
+                    self.put(u + 2, v - 1, p[shade]);
+                    if shade == 4 && p == PETALS {
+                        self.put(u - 1, v - 1, 0xffefe1);
+                        self.put(u, v - 2, 0xffefe1);
+                    }
+                }
+            }
+        }
         for _ in 0..r * 2 {
             let u = x + self.rng.n(r * 6) - r * 3;
             let v = y - self.rng.n(r * 3);
@@ -248,6 +292,7 @@ impl Canvas<'_> {
             }
         }
     }
+
     fn pine(&mut self, x: i32, y: i32, h: i32) {
         self.rect(x - 1, y - h, 3, h, BARK);
         for i in 0..h * 9 / 10 {
@@ -257,6 +302,7 @@ impl Canvas<'_> {
             self.rect(x - r, y - h + i, r / 2, 1, 0x549662);
         }
     }
+
     fn pagoda(&mut self, x: i32, y: i32) {
         self.rect(x - 1, y - 99, 2, 32, WOOD);
         for i in 0..6 {
@@ -280,6 +326,7 @@ impl Canvas<'_> {
             }
         }
     }
+
     fn ground(&mut self) {
         for y in 256..436 {
             self.rect(0, y, W, 1, mix(0xb6dc70, 0x86c456, (y - 270) * 2));
@@ -370,11 +417,13 @@ impl Canvas<'_> {
             self.rect(u - 6, y + 4, 12, 1, 0xe3f9d8);
         }
     }
+
     fn rock(&mut self, x: i32, y: i32, r: i32) {
         self.oval(x, y, r, r / 2, 0x485862);
         self.oval(x - 1, y - 2, r - 1, r / 2, 0x7d8990);
         self.oval(x - 2, y - r / 2 - 1, r - 2, 1, 0xb9b5a1);
     }
+
     fn bridge(&mut self, x: i32, y: i32) {
         for j in -49i32..=49 {
             let v = y + j * j / 240;
@@ -408,6 +457,121 @@ impl Canvas<'_> {
             }
         }
     }
+
+    fn lantern(&mut self, x: i32, y: i32) {
+        self.oval(x, y, 7, 2, 0x58824f);
+        self.rect(x - 4, y - 3, 9, 4, 0x49505c);
+        self.rect(x - 3, y - 4, 7, 3, 0x818d83);
+        self.rect(x - 2, y - 13, 5, 10, 0x48555d);
+        self.rect(x - 2, y - 13, 2, 9, 0x84938b);
+        self.rect(x - 4, y - 18, 9, 9, 0x424755);
+        self.rect(x - 3, y - 16, 7, 5, LAMP);
+        self.rect(x, y - 16, 1, 5, 0xb35f39);
+        self.rect(x - 6, y - 18, 13, 2, 0x424757);
+        self.oval(x, y - 19, 5, 2, 0x64736d);
+        self.oval(x - 1, y - 20, 3, 1, 0x98b575);
+        self.rect(x - 1, y - 23, 3, 3, 0x475255);
+        self.rect(x - 1, y - 23, 2, 1, 0xb0bd8f);
+    }
+
+    fn torii(&mut self, x: i32, y: i32) {
+        self.oval(x, y, 39, 6, 0x528f4b);
+        for s in [-1, 1] {
+            let u = x + 23 * s;
+            self.rect(u - 4, y - 52, 9, 52, 0x712e3c);
+            self.rect(u - 3, y - 50, 6, 49, 0xba3b30);
+            self.rect(u - 3, y - 50, 2, 49, 0xf46b3d);
+            self.rect(u - 6, y - 10, 13, 11, 0x3a3345);
+            self.rect(u - 5, y - 9, 3, 10, 0x575164);
+            self.rect(u - 6, y - 10, 13, 1, 0xd7a255);
+        }
+        self.rect(x - 33, y - 43, 67, 6, 0x782d37);
+        self.rect(x - 33, y - 43, 67, 3, 0xe04f2e);
+        for j in -40i32..=40 {
+            let v = y - 55 - (j.abs() - 24).max(0).pow(2) / 42;
+            self.rect(x + j, v, 1, 7, 0x422f40);
+            self.rect(x + j, v, 1, 2, 0x6f6270);
+            if j.abs() < 36 {
+                self.rect(x + j, v + 6, 1, 4, 0xc2432b);
+            }
+            if j.abs() < 23 {
+                self.rect(x + j, y - 31 - j * j / 85, 1, 2, 0xb9774b);
+                if j % 7 == 0 {
+                    self.rect(x + j, y - 30 - j * j / 85, 2, 5, CREAM);
+                }
+            }
+        }
+        self.rect(x - 5, y - 48, 11, 14, 0xd99549);
+        self.rect(x - 4, y - 47, 9, 12, 0x393544);
+        self.rect(x - 2, y - 44, 5, 1, CREAM);
+        self.rect(x, y - 45, 1, 8, CREAM);
+        self.rect(x - 2, y - 40, 5, 1, CREAM);
+        self.lantern(x - 37, y + 3);
+        self.lantern(x + 37, y + 3);
+    }
+
+    fn bank(&mut self) {
+        for y in [291, 310, 317, 329, 371, 376, 391, 404, 411, 423] {
+            let (x, r) = river(y);
+            let u = if y % 2 != 0 { x - r - 5 } else { x + r + 4 };
+            for _ in 0..6 {
+                let a = u + self.rng.n(9) - 4;
+                let h = 5 + self.rng.n(10);
+                self.line(a, y, a - 2, y - h, 0x357551);
+                self.line(a + 1, y, a + 3, y - h * 2 / 3, 0x598f44);
+                self.line(a + 1, y, a + 4, y - h * 2 / 3, 0xd6dd68);
+                if h > 12 {
+                    self.rect(a - 3, y - h - 1, 2, 5, 0xb16139);
+                }
+            }
+        }
+        for (x, y) in [(563, 299), (549, 326), (617, 378), (612, 389), (657, 412)] {
+            self.oval(x, y, 4, 2, 0x359f9f);
+            self.oval(x, y - 1, 3, 1, 0xf97744);
+            self.rect(x - 2, y - 2, 2, 1, 0xfff0c4);
+            self.rect(x + 2, y - 1, 2, 1, 0xffd892);
+            self.rect(x + 4, y - 2, 1, 3, 0xff9454);
+        }
+    }
+
+    fn village_details(&mut self) {
+        for (x, y) in [(230, 310), (524, 367), (650, 361), (774, 326)] {
+            self.lantern(x, y);
+        }
+        for (x, y) in [(376, 333), (734, 338)] {
+            self.oval(x, y, 9, 2, 0x649249);
+            self.rect(x - 2, y - 20, 5, 21, WOOD);
+            self.rect(x - 2, y - 19, 2, 18, 0xc47a43);
+            self.rect(x - 10, y - 19, 21, 11, WOOD);
+            self.rect(x - 9, y - 18, 19, 9, 0xde9052);
+            self.rect(x - 9, y - 18, 19, 1, 0xffce78);
+            self.rect(x - 6, y - 14, 12, 2, WOOD);
+            self.line(x + 3, y - 16, x + 6, y - 13, WOOD);
+            self.line(x + 3, y - 11, x + 6, y - 14, WOOD);
+            self.crown(x + 5, y + 1, 4, GRASS);
+        }
+        for (x, y) in [(628, 304), (641, 304), (634, 296)] {
+            self.rect(x - 6, y - 5, 13, 12, WOOD);
+            self.rect(x - 5, y - 4, 11, 10, 0xaa603c);
+            for i in -2..=2 {
+                self.rect(x - 5, y + 2 * i, 11, 1, 0xe49b55);
+            }
+            self.line(x - 4, y + 4, x + 4, y - 4, WOOD);
+            self.line(x - 5, y + 4, x + 3, y - 4, 0xf2ac61);
+        }
+        self.flowers(629, 313, 5);
+        self.torii(886, 360);
+        for _ in 0..300 {
+            let x = self.rng.n(W);
+            let y = self.rng.n(210) + 195;
+            if (281..738).contains(&x) {
+                continue;
+            }
+            self.rect(x, y, 2, 1, 0xffc3cb);
+            self.put(x + 1, y - 1, 0xffedf0);
+        }
+    }
+
     fn fence(&mut self, x: i32, y: i32, n: i32) {
         for v in [y - 9, y - 4] {
             self.rect(x, v, n * 13, 3, WOOD);
@@ -420,6 +584,7 @@ impl Canvas<'_> {
             self.rect(u - 2, y - 12, 5, 2, 0xffce80);
         }
     }
+
     fn flowers(&mut self, x: i32, y: i32, n: i32) {
         let petal = [0xfffdeb, 0xffcb3d, 0xff7997, 0xfffdeb, 0xcda5ed][self.rng.n(5) as usize];
         for _ in 0..n {
@@ -438,6 +603,7 @@ impl Canvas<'_> {
             }
         }
     }
+
     fn garden(&mut self) {
         for i in 0..130 {
             let x = self.rng.n(W);
@@ -475,6 +641,7 @@ impl Canvas<'_> {
             }
         }
     }
+
     fn house(&mut self, x: i32, y: i32, shop: bool) {
         let roof = if shop {
             [0x303347, 0x41465d, 0x526880, 0x7795a3, 0xadd1be]
@@ -515,15 +682,15 @@ impl Canvas<'_> {
         self.rect(x - 17, y + 3, 35, 3, 0x996546);
         self.rect(x - 17, y + 3, 35, 1, 0xffcc80);
         if shop {
-            self.rect(x + 21, y - 68, 13, 35, 0x803f36);
+            self.rect(x - 33, y - 68, 13, 35, 0x803f36);
             for i in 0..8 {
-                self.rect(x + 22, y - 67 + i * 4, 11, 3, 0xb76344);
-                self.rect(x + 24 + i % 2 * 4, y - 67 + i * 4, 2, 3, 0x803f36);
+                self.rect(x - 32, y - 67 + i * 4, 11, 3, 0xb76344);
+                self.rect(x - 30 + i % 2 * 4, y - 67 + i * 4, 2, 3, 0x803f36);
             }
-            self.rect(x + 19, y - 71, 17, 5, WOOD);
-            self.rect(x + 19, y - 71, 17, 2, 0xd99363);
+            self.rect(x - 35, y - 71, 17, 5, WOOD);
+            self.rect(x - 35, y - 71, 17, 2, 0xd99363);
             for i in 0..6 {
-                self.oval(x + 26 + i * 3, y - 76 - i * 6, i + 2, i + 2, 0xf9eace);
+                self.oval(x - 27 - i * 3, y - 74 - i * 6, i + 2, i + 2, 0xf9eace);
             }
         }
         for j in -60i32..=60 {
@@ -562,10 +729,17 @@ impl Canvas<'_> {
             self.rect(x + j, top - 4, 1, 3, roof[3]);
             self.put(x + j, top - 4, roof[4]);
         }
-        self.oval(x, y - 34, 5, 5, WOOD);
-        self.oval(x, y - 34, 3, 3, LAMP);
-        self.rect(x - 4, y - 34, 9, 1, WOOD);
-        self.rect(x, y - 38, 1, 9, WOOD);
+        if shop {
+            self.rect(x - 6, y - 36, 12, 3, roof[0]);
+            self.rect(x - 4, y - 33, 7, 1, roof[0]);
+            self.rect(x - 2, y - 32, 4, 2, roof[0]);
+            self.rect(x - 4, y - 30, 8, 1, roof[0]);
+        } else {
+            self.oval(x, y - 34, 5, 5, WOOD);
+            self.oval(x, y - 34, 3, 3, LAMP);
+            self.rect(x - 4, y - 34, 9, 1, WOOD);
+            self.rect(x, y - 38, 1, 9, WOOD);
+        }
         self.rect(x - 22, y - 28, 45, 3, WOOD);
         for i in -1..=1 {
             let u = x + i * 9;
@@ -604,6 +778,7 @@ impl Canvas<'_> {
             self.oval(u, v, 3, 3, 0xe7a04e);
         }
     }
+
     fn valley(&mut self) {
         self.sky();
         self.ground();
@@ -637,6 +812,7 @@ impl Canvas<'_> {
         self.garden();
         self.house(303, 306, false);
         self.house(719, 318, true);
+        self.bank();
         self.bridge(589, 348);
         for (x, y, r) in [
             (28, 311, 38),
@@ -667,7 +843,9 @@ impl Canvas<'_> {
                 self.crown(x, y, r, LEAVES);
             }
         }
+        self.village_details();
     }
+
     fn caves(&mut self) {
         for y in 435..H {
             self.rect(0, y, W, 1, mix(0x68404a, 0x352c42, (y - 435) * 3));
@@ -690,10 +868,19 @@ impl Canvas<'_> {
             self.rect(x, 435, 1, 4 + d, 0x467640);
             self.rect(x, 433, 1, 3 + d, 0x92c34d);
         }
+        for x in (7..W).step_by(13) {
+            let y = 448 + self.rng.n(6);
+            let d = 3 + self.rng.n(10);
+            self.line(x, y - 7, x - 4, y + d - 2, 0x492a35);
+            self.line(x - 1, y, x + 4, y + d, 0x402535);
+            self.line(x + 2, y, x + 4, y + d - 1, 0x9a5442);
+            self.line(x - 3, y + 2, x - 7, y + 5, 0x492a35);
+        }
         for i in 0..8 {
             let x = 49 + i * 121;
             let y = 505 + wave(x, 63, 15);
             let c = if i % 2 == 0 { 0x6be4d1 } else { 0xeb8ae5 };
+            self.glow(x, y - 10, 32, c, 66);
             for j in -2i32..=2 {
                 let u = x + j * 6;
                 let h = 7 + self.rng.n(10);
@@ -707,7 +894,30 @@ impl Canvas<'_> {
             self.rock(x + 10, y, 7);
             self.rock(x - 8, y + 2, 5);
         }
+        for x in (102..W).step_by(121) {
+            let y = 505 + wave(x, 63, 15);
+            let top = y - 38;
+            self.rect(x - 4, top, 9, 41, 0x241c30);
+            self.rect(x - 3, top, 6, 39, 0x713e39);
+            self.rect(x - 3, top, 2, 39, 0xad6341);
+            for s in [-1, 1] {
+                for dx in -2..=2 {
+                    self.line(x + dx, top + 16, x + s * 15 + dx, top + 2, 0x754139);
+                }
+            }
+            self.rect(x - 19, top, 39, 7, 0x2f1f32);
+            self.rect(x - 18, top + 1, 37, 4, 0x904e3b);
+            self.rect(x - 18, top + 1, 37, 1, 0xc17e52);
+            self.rect(x - 4, y - 5, 9, 3, 0x303043);
+            self.rect(x - 4, y - 5, 9, 1, 0x655672);
+            self.rect(x + 15, top + 6, 1, 8, 0xaa784b);
+            self.rect(x + 12, top + 13, 7, 11, 0x19182b);
+            self.rect(x + 13, top + 15, 5, 7, LAMP);
+            self.rect(x + 14, top + 16, 2, 4, WHITE);
+            self.glow(x + 15, top + 18, 24, 0xff9139, 105);
+        }
     }
+
     fn glow(&mut self, x: i32, y: i32, r: i32, c: u32, alpha: i32) {
         for v in (y - r).max(0)..=(y + r).min(H - 1) {
             for u in (x - r).max(0)..=(x + r).min(W - 1) {
@@ -718,9 +928,13 @@ impl Canvas<'_> {
             }
         }
     }
+
     fn twilight(&mut self) {
-        for (i, p) in self.p.iter_mut().enumerate() {
+        for (i, p) in self.p[..(450 * W) as usize].iter_mut().enumerate() {
             let y = i as i32 / W;
+            if y >= 435 && !matches!(*p, 0x92c34d | 0x467640) {
+                continue;
+            }
             *p = match *p {
                 LAMP | 0xfff1ab => 0xffc35d,
                 0xfffee5 => 0xfff8cc,
@@ -741,6 +955,16 @@ impl Canvas<'_> {
             self.glow(x, y + 18, 33, 0xffb469, 48);
         }
         self.glow(626, 212, 39, 0xffbb68, 37);
+        for (x, y) in [
+            (230, 310),
+            (524, 367),
+            (650, 361),
+            (774, 326),
+            (849, 363),
+            (923, 363),
+        ] {
+            self.glow(x, y - 14, 16, 0xffc45d, 99);
+        }
         for _ in 0..385 {
             let x = self.rng.n(W);
             let y = self.rng.n(175);
@@ -780,6 +1004,15 @@ const CREAM: u32 = 0xfff1ce;
 const WHITE: u32 = 0xfffdf5;
 const ROSE: u32 = 0xf38d92;
 const GOLD: u32 = 0xffca52;
+const MOCHI: u8 = 0;
+const CRABBIE: u8 = 1;
+const SHROOMIE: u8 = 2;
+const NEKOMATA: u8 = 3;
+const DORAMI: u8 = 4;
+const MOGURA: u8 = 5;
+const GHOST: u8 = 6;
+const MOCHIDA: u8 = 7;
+const SPIRIT: u8 = 8;
 const COATS: [[u32; 4]; 9] = [
     [0xffdce3, 0xc7f3db, 0xffe4af, 0xddd6ff],
     [0xff7759, 0xff916b, 0xf67789, 0xf59751],
@@ -800,7 +1033,7 @@ impl Canvas<'_> {
             if sleep {
                 self.rect(u - 1, y + 1, 3, 1, INK);
                 self.put(u + s * 2, y, INK);
-            } else if kind == 6 {
+            } else if kind == GHOST {
                 self.line(u - 1, y - 1, u + 1, y + 1, INK);
                 self.line(u - 1, y + 1, u + 1, y - 1, INK);
             } else {
@@ -814,12 +1047,12 @@ impl Canvas<'_> {
                 }
             }
         }
-        if sleep || kind == 6 {
+        if sleep || kind == GHOST {
             self.rect(11, y + 2, 3, 1, INK);
-        } else if kind == 5 {
+        } else if kind == MOGURA {
             self.oval(12, y + 1, 2, 1, 0xc65565);
             self.put(11, y, 0xffcaca);
-        } else if matches!(kind, 3 | 4 | 7) {
+        } else if matches!(kind, NEKOMATA | DORAMI | MOCHIDA) {
             self.put(12, y + 1, INK);
             self.put(10, y + 1, INK);
             self.put(14, y + 1, INK);
@@ -831,6 +1064,7 @@ impl Canvas<'_> {
             self.put(12, y + 3, INK);
         }
     }
+
     fn buddy(&mut self, kind: u8, style: u64, frame: u8, sleep: bool) {
         let phase = frame as usize & 3;
         let stride: i32 = if sleep { 0 } else { [0, 1, 0, -1][phase] };
@@ -846,26 +1080,26 @@ impl Canvas<'_> {
         let shape = (style >> 4 & 1) as i32;
         let h = if sleep { 5 } else { 6 + shape };
         let width = if sleep { 9 } else { 8 };
-        let cap = if kind == 2 { CREAM } else { coat };
-        if kind < 6 || kind == 7 {
+        let cap = if kind == SHROOMIE { CREAM } else { coat };
+        if kind < GHOST || kind == MOCHIDA {
             for s in [-1, 1] {
                 self.oval(
                     12 + s * 4,
                     20 + s * stride,
                     2,
                     1,
-                    if kind == 1 { shade } else { cap },
+                    if kind == CRABBIE { shade } else { cap },
                 );
             }
         }
         for s in [-1, 1] {
             match kind {
-                0 | 7 => {
+                MOCHI | MOCHIDA => {
                     let x = 12 + s * (5 + ear);
                     self.oval(x, y - h + 1, 2, 2 + ear, shade);
                     self.oval(x, y - h, 1, 1 + ear, ROSE);
                 }
-                1 => {
+                CRABBIE => {
                     let x = if s < 0 { 3 } else { 20 };
                     let v = y - 5 + s * stride * 2;
                     self.rect(x - 1, v, 3, y - v + 3, shade);
@@ -875,7 +1109,7 @@ impl Canvas<'_> {
                     self.line(x, y + 5, 12, y - 1, shade);
                     self.line(x - 2 * s, y + 6, 12, y, shade);
                 }
-                3 | 4 => {
+                NEKOMATA | DORAMI => {
                     let x = 12 + 5 * s;
                     for k in 0..8 {
                         let w = k / 2;
@@ -887,20 +1121,20 @@ impl Canvas<'_> {
                                 y - 11 + ear + k,
                                 2 * w - 1,
                                 1,
-                                if kind == 3 { ROSE } else { GOLD },
+                                if kind == NEKOMATA { ROSE } else { GOLD },
                             );
                         }
                     }
-                    if kind == 3 {
+                    if kind == NEKOMATA {
                         for j in 0..2 {
                             self.line(12 + s * 6, y + 5 + j, 12 + s * 10, y + 1 + j, shade);
-                            self.rect(11 + s * 10, y - 1, 2, 4, coat);
-                            self.rect(11 + s * 10, y - 1, 2, 1, CREAM);
                         }
+                        self.rect(11 + s * 10, y - 1, 2, 4, coat);
+                        self.rect(11 + s * 10, y - 1, 2, 1, CREAM);
                     } else {
                         for j in 0..6 {
                             self.rect(
-                                12 + s * (10 - j / 2) - 1,
+                                11 + s * (10 - j / 2) - i32::from(s > 0),
                                 y - 4 + stride * s + j,
                                 3,
                                 3,
@@ -909,54 +1143,61 @@ impl Canvas<'_> {
                         }
                     }
                 }
-                5 => {
+                MOGURA => {
                     self.oval(12 + s * 8, y + 4 + s * stride, 2, 2, ROSE);
                     self.rect(11 + s * 8, y + 5 + s * stride, 1, 2, CREAM);
                     self.rect(13 + s * 8, y + 5 + s * stride, 1, 2, CREAM);
                 }
-                6 | 8 => {
+                GHOST | SPIRIT => {
                     self.oval(12 + s * 8, y + stride * s, 2, 1, shade);
-                    self.oval(12 + s * 5 + stride, y + 4, 3, 3, shade);
+                    self.oval(
+                        12 + s * 5 + stride,
+                        y + 4,
+                        3,
+                        if sleep { 2 } else { 3 },
+                        shade,
+                    );
                 }
                 _ => {}
             }
         }
-        let w = if kind == 2 { 6 } else { width };
-        let h = if kind == 1 { 5 } else { h };
-        self.oval(12, y, w, h, if kind == 2 { 0xe3ac8f } else { shade });
+        let w = if kind == SHROOMIE { 6 } else { width };
+        let h = if kind == CRABBIE { 5 } else { h };
+        self.oval(12, y, w, h, if kind == SHROOMIE { 0xe3ac8f } else { shade });
         self.oval(12, y - 1, w - 1, h - 1, cap);
-        if matches!(kind, 0 | 7 | 8) {
+        if matches!(kind, MOCHI | MOCHIDA | SPIRIT) {
             self.oval(11, y - 2, w - 2, h - 2, light);
             self.rect(8, y - h + 2, 3, 1, WHITE);
             self.put(7, y - h + 3, WHITE);
         }
-        if matches!(kind, 3..=5) {
+        if matches!(kind, NEKOMATA..=MOGURA) {
             self.oval(12, y + 2, 6, 3, CREAM);
             self.oval(12, y + 4, 4, 2, CREAM);
         }
         match kind {
-            0 | 7 => {
-                if kind == 7 {
-                    self.rect(6, y + 5, 13, 2, 0xdf4359);
-                    self.rect(6, y + 5, 4, 4, 0xdf4359);
-                    self.put(8, y + 6, 0xff9f72);
-                    self.oval(12, y + 6, 1, 1, GOLD);
+            MOCHI | MOCHIDA => {
+                if kind == MOCHIDA {
+                    let scarf = (y + 5).min(19);
+                    self.rect(6, scarf, 13, 2, 0xdf4359);
+                    self.rect(6, scarf, 4, 4, 0xdf4359);
+                    self.put(8, scarf + 1, 0xff9f72);
+                    self.oval(12, scarf + 1, 1, 1, GOLD);
                 }
-                if kind == 7 || style & 32 != 0 {
+                if kind == MOCHIDA || style & 32 != 0 {
                     self.line(12, y - h, 12, y - h - 3, 0x4d8f50);
                     self.oval(10, y - h - 3, 2, 1, 0x75b952);
                     self.oval(14, y - h - 4, 2, 1, 0x8ccc52);
                     self.rect(13, y - h - 5, 2, 1, 0xcdf881);
                 }
             }
-            1 => {
+            CRABBIE => {
                 self.rect(8, y - 4, 3, 1, light);
                 self.rect(13, y - 4, 2, 1, light);
                 for s in [-1, 1] {
                     self.oval(12 + s * 4, y, 2, 3, CREAM);
                 }
             }
-            2 => {
+            SHROOMIE => {
                 self.oval(12, y - 5, 10, 3, 0x844356);
                 self.oval(12, y - 7, 8 + ear, 5, shade);
                 self.oval(11, y - 7, 7 + ear, 5, coat);
@@ -967,16 +1208,16 @@ impl Canvas<'_> {
                 self.oval(19, y - 6, 1, 1, CREAM);
                 self.rect(8, y - 4, 8, 1, shade);
             }
-            3 => {
+            NEKOMATA => {
                 for x in [9, 12, 15] {
                     self.rect(x, y - h + 1, 1, if x == 12 { 4 } else { 2 }, shade);
                 }
                 self.rect(3, y + 1, 3, 1, INK);
                 self.rect(19, y + 1, 3, 1, INK);
                 self.rect(8, y + 5, 9, 2, 0xbd4958);
-                self.oval(12, y + 6, 1, 1, GOLD);
+                self.oval(12, (y + 6).min(21), 1, 1, GOLD);
             }
-            4 => {
+            DORAMI => {
                 for x in [10, 14] {
                     self.oval(x, y - h, 1, 2, shade);
                 }
@@ -985,28 +1226,39 @@ impl Canvas<'_> {
                 self.rect(9, y + 4, 1, 2, WHITE);
                 self.rect(15, y + 4, 1, 2, WHITE);
             }
-            5 => {
+            MOGURA => {
                 self.oval(12, y - h + 1, 7, 3, 0xe79034);
                 self.rect(4, y - h + 2, 17, 2, GOLD);
                 self.oval(12, y - h + 1, 2, 2, INK);
                 self.oval(12, y - h + 1, 1, 1, WHITE);
             }
-            6 => {
+            GHOST => {
                 self.line(9, y - h + 1, 14, y - h + 4, INK);
                 self.rect(11, y - h + 1, 1, 3, INK);
                 self.rect(13, y - h + 2, 1, 3, INK);
             }
-            8 => {
+            SPIRIT => {
                 self.oval(12, y - h - 3, 5, 1, GOLD);
                 self.rect(9, y - h - 3, 7, 1, 0);
                 self.rect(9, y - h - 4, 4, 1, CREAM);
             }
             _ => {}
         }
-        if (style >> 6) & 3 == 1 && kind < 6 {
+        if (style >> 6) & 3 == 1 && kind < GHOST {
             self.oval(17, y - 5, 2, 1, 0xff507b);
             self.oval(17, y - 5, 1, 2, 0xfa7992);
             self.put(17, y - 5, GOLD);
+        }
+        if phase == 2 && !sleep {
+            for s in [-1, 1] {
+                let x = if kind == SHROOMIE {
+                    12 + 5 * s
+                } else {
+                    12 + s * 7
+                };
+                self.oval(x, y + 4, 2, 1, shade);
+                self.rect(x - 1, y + 3, 3, 1, cap);
+            }
         }
         self.face(y, style >> 8, sleep, kind);
     }
@@ -1014,8 +1266,9 @@ impl Canvas<'_> {
 
 pub fn sprite(kind: u8, seed: u64, frame: u8, sleep: bool) -> [u32; 24 * 24] {
     let mut pixels = [0; 24 * 24];
-    let kind = if kind < 9 { kind } else { 0 };
-    let style = (seed ^ (seed >> 32)).wrapping_mul(0x9e3779b97f4a7c15);
+    let kind = if kind <= SPIRIT { kind } else { MOCHI };
+    let hash = seed.wrapping_mul(0x9e3779b97f4a7c15);
+    let style = hash ^ (hash >> 47) ^ (hash >> 23);
     let mut c = Canvas {
         p: &mut pixels,
         width: 24,
@@ -1036,4 +1289,96 @@ pub fn sprite(kind: u8, seed: u64, frame: u8, sleep: bool) -> [u32; 24 * 24] {
         }
     }
     pixels
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn landscape_is_repeatable_and_completely_painted() {
+        let day = landscape(false);
+        assert_eq!(day.len(), 960 * 540);
+        assert!(day.iter().all(|p| (1..=0xffffff).contains(p)));
+        assert!(day == landscape(false));
+        let night = landscape(true);
+        assert_eq!(night.len(), day.len());
+        assert!(night.iter().all(|p| (1..=0xffffff).contains(p)));
+        assert_ne!(day[162 * 960 + 363], night[162 * 960 + 363]);
+        assert_eq!(day[450 * 960..], night[450 * 960..]);
+        assert!(day.iter().zip(&night).filter(|(a, b)| a != b).count() > 960 * 400);
+    }
+
+    #[test]
+    fn species_and_farewell_spirit_are_distinguishable() {
+        for kind in 0..=8 {
+            let image = sprite(kind, 15, 0, false);
+            for other in 0..kind {
+                assert_ne!(image, sprite(other, 15, 0, false));
+            }
+            assert!(image.contains(&0));
+            assert!(image.contains(&INK));
+            assert!(image.iter().filter(|&&p| p != 0).count() > 120);
+            assert_ne!(image, sprite(kind, 16, 0, false));
+        }
+    }
+
+    #[test]
+    fn animation_loops_and_sleep_breathes() {
+        for kind in 0..=8 {
+            for seed in [0, 42, u64::MAX] {
+                let awake = sprite(kind, seed, 0, false);
+                assert_eq!(awake, sprite(kind, seed, 4, false));
+                for frame in 1..=3 {
+                    assert_ne!(awake, sprite(kind, seed, frame, false));
+                }
+                let resting = sprite(kind, seed, 0, true);
+                assert_ne!(awake, resting);
+                assert_ne!(resting, sprite(kind, seed, 2, true));
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_species_use_the_generic_mochi() {
+        for kind in 9..=u8::MAX {
+            assert_eq!(sprite(kind, 777, 255, false), sprite(0, 777, 3, false));
+        }
+    }
+
+    #[test]
+    fn poses_fit_their_tile_including_the_outline() {
+        for kind in MOCHI..=SPIRIT {
+            for seed in 0..16 {
+                for phase in 0..8 {
+                    let image = sprite(kind, seed, phase, phase >= 4);
+                    for (i, &color) in image.iter().enumerate() {
+                        if i % 24 == 0 || i % 24 == 23 || i / 24 == 0 || i / 24 == 23 {
+                            assert!(
+                                matches!(color, 0 | INK),
+                                "kind={kind} seed={seed} phase={phase} index={i}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn drawing_outside_the_canvas_does_not_wrap_rows() {
+        let mut pixels = [0; 16];
+        let mut c = Canvas {
+            p: &mut pixels,
+            width: 4,
+            rng: Dice(1),
+        };
+        c.rect(-1, -1, 3, 3, 1);
+        c.rect(3, 3, 3, 3, 2);
+        c.put(-1, 2, 3);
+        c.put(4, 2, 3);
+        c.put(2, -1, 3);
+        c.put(2, 4, 3);
+        assert_eq!(pixels, [1, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2]);
+    }
 }

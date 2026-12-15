@@ -468,7 +468,7 @@ impl Store {
             } else {
                 " (expired)"
             };
-            Ok((r.get(0)?, format!("{date} UTC · {topic}{count}{suffix}")))
+            Ok((r.get(0)?, format!("{date} UTC / {topic}{count}{suffix}")))
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }

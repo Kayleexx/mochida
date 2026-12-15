@@ -36,6 +36,7 @@ struct App {
     last: Instant,
     stamp: Instant,
     frames: u32,
+    timings: Option<Vec<u64>>,
     hidden: bool,
     dirty: bool,
     compact: bool,
@@ -73,7 +74,12 @@ impl App {
         if self.canvas.w != cw || self.canvas.h != ch {
             self.canvas = Canvas::new(cw, ch)
         }
-        self.ui.draw(&mut self.canvas);
+        if self.ui.resting {
+            self.canvas.data.fill(MOSS);
+            self.canvas.text(8, 9, "Resting / H to wake", MILK);
+        } else {
+            self.ui.draw(&mut self.canvas);
+        }
         surface.resize(w, h)?;
         let mut buf = surface.buffer_mut()?;
         self.canvas
@@ -87,6 +93,21 @@ impl App {
             eprintln!("first present {} us", self.ui.boot.elapsed().as_micros())
         }
         self.ui.draw_us = start.elapsed().as_micros() as u64;
+        if let Some(times) = &mut self.timings {
+            times.push(self.ui.draw_us);
+            if times.len() >= 100 {
+                times.sort_unstable();
+                eprintln!(
+                    "100 frames: p50 {} us p95 {} us, {:.1} fps, queue {} dropped {}",
+                    times[50],
+                    times[95],
+                    self.ui.fps,
+                    self.ui.workers.stats.queued.load(Relaxed),
+                    self.ui.workers.stats.lost.load(Relaxed)
+                );
+                times.clear();
+            }
+        }
         self.frames += 1;
         if self.stamp.elapsed() >= Duration::from_secs(1) {
             self.ui.fps = self.frames as f32 / self.stamp.elapsed().as_secs_f32();
@@ -103,7 +124,7 @@ impl App {
         self.compact = self.ui.companion;
         if let Some(w) = &self.window {
             w.set_min_inner_size(Some(if self.compact {
-                PhysicalSize::new(180, 100)
+                PhysicalSize::new(260, 144)
             } else {
                 PhysicalSize::new(450, 285)
             }));
@@ -201,7 +222,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Occluded(b) => {
                 self.hidden = b;
-                self.ui.audio_update(b)
+                self.ui.audio_update(b || self.ui.resting)
             }
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => (),
             WindowEvent::RedrawRequested => {
@@ -212,6 +233,17 @@ impl ApplicationHandler for App {
                 }
                 return;
             }
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state.is_pressed()
+                    && !event.repeat
+                    && !self.ui.typing
+                    && event.logical_key == Key::Character("h".into()) =>
+            {
+                self.ui.resting = !self.ui.resting;
+                self.ui.playing = false;
+                self.ui.audio_update(self.hidden || self.ui.resting);
+            }
+            _ if self.ui.resting => return,
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 self.keyboard(el, event.logical_key)
             }
@@ -280,9 +312,10 @@ impl ApplicationHandler for App {
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         if now >= self.next {
-            self.dirty |= self.ui.poll(self.hidden);
+            let changed = self.ui.poll(self.hidden || self.ui.resting);
+            self.dirty |= changed && !self.ui.resting;
             self.next = now
-                + Duration::from_millis(if self.hidden {
+                + Duration::from_millis(if self.hidden || self.ui.resting {
                     500
                 } else if self.ui.focus.is_some() {
                     30
@@ -291,13 +324,16 @@ impl ApplicationHandler for App {
                 });
         }
         let u = &self.ui;
-        let active = u.tab == Tab::Field && !u.cfg.reduced_motion && !u.replay;
+        let active = !u.resting
+            && (self.compact || u.tab == Tab::Field)
+            && !u.cfg.reduced_motion
+            && !u.replay;
         let rate = if self.compact {
             u.cfg.companion_fps
         } else if u.cfg.low_power {
             u.cfg.fps.min(6)
         } else if u.cfg.adaptive && u.slow {
-            u.cfg.fps.min(5)
+            u.cfg.fps.min(4)
         } else if u
             .sample
             .procs
@@ -306,17 +342,18 @@ impl ApplicationHandler for App {
         {
             u.cfg.fps
         } else {
-            u.cfg.fps.min(12)
+            u.cfg.fps.min(7)
         };
         let deadline = self.last + Duration::from_micros(1_000_000 / rate as u64);
         let mut wake = self.next;
         if !self.hidden {
-            if (self.dirty || active && now >= deadline)
+            if (self.dirty || active)
+                && now >= deadline
                 && let Some(w) = &self.window
             {
                 w.request_redraw();
                 self.dirty = false;
-            } else if active {
+            } else if active || self.dirty {
                 wake = wake.min(deadline)
             }
         }
@@ -355,6 +392,7 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         active: None,
         trail: VecDeque::new(),
         companion,
+        resting: false,
         pinned: None,
         boot,
         visible: 0,
@@ -386,6 +424,7 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         last: boot,
         stamp: boot,
         frames: 0,
+        timings: std::env::var_os("MOCHIDA_TIMING").map(|_| Vec::with_capacity(100)),
         hidden: false,
         dirty: true,
         compact: false,
@@ -413,7 +452,7 @@ enum Tab {
 enum Action {
     Key(char),
     Select(Id),
-    Group(usize),
+    Group(Id),
     Row(usize),
     Seek(usize),
     Close,
@@ -460,6 +499,7 @@ struct Stage {
     active: Option<String>,
     trail: VecDeque<Arc<Sample>>,
     companion: bool,
+    resting: bool,
     pinned: Option<Id>,
     boot: Instant,
     visible: usize,
@@ -488,6 +528,8 @@ impl Stage {
     }
     fn request(&mut self, j: Job) {
         if !self.workers.ask(j) {
+            self.pending = None;
+            self.playing = false;
             self.alert("Archive busy - try again")
         }
     }
@@ -526,7 +568,24 @@ impl Stage {
             self.closed.clear();
             self.members.clear()
         }
-        self.world.update(&s, self.ms());
+        if !self.closed.is_empty() {
+            let ids: HashSet<_> = s.procs.iter().map(|p| p.id).collect();
+            self.closed.retain(|id| ids.contains(id));
+        }
+        let pack = self
+            .packs
+            .iter()
+            .find(|p| Some(&p.id) == self.active.as_ref());
+        self.world.place(&s, self.ms(), |p| {
+            if p.kind < 5
+                && let Some(a) = pack
+                && a.matches(&p.name)
+            {
+                [2, 1, 0, 3, 6, 4, 5][a.habitat() as usize]
+            } else {
+                p.kind
+            }
+        });
         self.sample = s;
         if self.companion && self.pinned.is_none() {
             self.pinned = self.sample.procs.iter().find(|p| p.kind == 7).map(|p| p.id)
@@ -587,12 +646,16 @@ impl Stage {
                     if self.trail.back().is_some_and(|last| last.boot != s.boot) {
                         self.trail.clear()
                     }
-                    if self.trail.len() >= (24000 / s.procs.len().max(1)).clamp(2, 24) {
+                    while self.trail.len() >= (24000 / s.procs.len().max(1)).clamp(2, 24) {
                         self.trail.pop_front();
                     }
                     self.trail.push_back(s.clone());
                     if !self.replay {
-                        self.apply(s, false)
+                        let weather_changed = self.sample.weather != s.weather;
+                        self.apply(s, false);
+                        if weather_changed && self.sound {
+                            self.audio_update(hidden)
+                        }
                     }
                 }
                 Err(e) => {
@@ -608,7 +671,11 @@ impl Stage {
                 Reply::Journal(v) => self.journal = v,
                 Reply::Packs(p, a) => {
                     self.packs = p;
-                    self.active = a
+                    if a != self.active {
+                        self.active = a;
+                        self.world = World::default();
+                        self.apply(self.sample.clone(), false);
+                    }
                 }
                 Reply::Frame(k, s) => {
                     if self.pending == Some(k) {
@@ -644,8 +711,13 @@ impl Stage {
             self.next = Instant::now() + Duration::from_millis(1000 / self.speed as u64);
             dirty = true
         }
-        self.stale |= self.workers.failed()
-            || self.received.elapsed().as_secs() > self.cfg.period(hidden) * 2 + 2;
+        if !self.stale
+            && (self.workers.failed()
+                || self.received.elapsed().as_secs() > self.cfg.period(hidden) * 2 + 2)
+        {
+            self.stale = true;
+            dirty = true
+        }
         if !self.notice.is_empty() && Instant::now() > self.until {
             self.notice.clear();
             dirty = true
@@ -698,6 +770,7 @@ impl Stage {
         rows
     }
     fn select(&mut self, id: Id) {
+        self.playing = false;
         self.selected = Some(id);
         self.typing = false;
         self.tab = Tab::Field;
@@ -729,6 +802,7 @@ impl Stage {
                     self.open(Tab::Field);
                     self.pending = Some(key);
                     self.history.clear();
+                    self.at = 0;
                     self.request(Job::Frame(key))
                 }
             }
@@ -760,9 +834,9 @@ impl Stage {
             Action::Key(k) => self.key(k),
             Action::Open(t) => self.open(t),
             Action::Select(id) => self.select(id),
-            Action::Group(n) => {
+            Action::Group(id) => {
                 let actors = self.world.visible(self.ms(), self.cfg.reduced_motion);
-                if let Some(actor) = actors.get(n) {
+                if let Some(actor) = actors.iter().find(|a| a.id == id && a.count > 1) {
                     self.open(Tab::Tree);
                     self.members = actor.members.clone();
                     self.filter = 0;
@@ -820,9 +894,9 @@ impl Stage {
                     self.request(Job::Timeline)
                 }
             }
-            ' ' if self.replay => self.playing = !self.playing,
+            ' ' if self.replay && !self.history.is_empty() => self.playing = !self.playing,
             'v' => self.speed = if self.speed == 4 { 1 } else { self.speed * 2 },
-            '[' | ']' if self.replay => {
+            '[' | ']' if self.replay && self.at < self.history.len() => {
                 let n = if k == '[' {
                     (0..self.at).rev().find(|&i| self.history[i].2)
                 } else {
@@ -854,7 +928,10 @@ impl Stage {
                 }
             }
             'c' if !self.historical() => {
-                self.pinned = self.selected.or(self.pinned);
+                self.pinned = self
+                    .selected
+                    .or(self.pinned)
+                    .or_else(|| self.sample.procs.iter().find(|p| p.kind == 7).map(|p| p.id));
                 self.companion = !self.companion
             }
             'b' | 'j' => {

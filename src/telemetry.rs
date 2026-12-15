@@ -23,6 +23,8 @@ struct Observation {
     proc: Proc,
     ticks: u64,
     disk: Option<(u64, u64)>,
+    disk_at: Option<Instant>,
+    at: Option<Instant>,
 }
 
 /// Decode a Linux stat record. Start is in clock ticks; RSS is in bytes.
@@ -82,6 +84,8 @@ fn decode(bytes: &[u8]) -> Option<Observation> {
         },
         ticks,
         disk: None,
+        disk_at: None,
+        at: None,
     })
 }
 
@@ -149,9 +153,11 @@ fn observe(
     gpu: Option<&mut Gpu>,
 ) -> io::Result<Observation> {
     let dir = File::open(path)?;
+    let at = Instant::now();
     let mut o = decode(read_at(&dir, c"stat", buf)?)
         .filter(|o| o.proc.id.pid == pid)
         .ok_or(io::ErrorKind::InvalidData)?;
+    o.at = Some(at);
     o.proc.uid = read_at(&dir, c"status", buf)
         .ok()
         .and_then(|b| number(b, b"Uid:", b""))
@@ -162,11 +168,12 @@ fn observe(
             number(b, b"write_bytes:", b"")?,
         ))
     });
-    if pid == std::process::id() {
+    if o.proc.kind == 7 {
         o.proc.pss = read_at(&dir, c"smaps_rollup", buf)
             .ok()
             .and_then(|b| kib(b, b"Pss:"));
     }
+    o.disk_at = Some(at);
     if let Some(gpu) = gpu {
         gpu.observe(&dir, o.proc.id);
     }
@@ -174,6 +181,9 @@ fn observe(
 }
 
 fn rates(o: &mut Observation, prev: &Observation, elapsed: Duration, hz: u64) {
+    let elapsed =
+        o.at.zip(prev.at)
+            .map_or(elapsed, |(now, last)| now.saturating_duration_since(last));
     if elapsed.is_zero() || elapsed > GAP || hz == 0 || o.proc.id != prev.proc.id || prev.proc.stale
     {
         return;
@@ -183,9 +193,16 @@ fn rates(o: &mut Observation, prev: &Observation, elapsed: Duration, hz: u64) {
         .ticks
         .checked_sub(prev.ticks)
         .map(|ticks| (100.0 * ticks as f64 / hz as f64 / seconds) as f32);
+    let disk_time = o
+        .disk_at
+        .zip(prev.disk_at)
+        .map_or(elapsed, |(now, last)| now.saturating_duration_since(last));
+    if disk_time.is_zero() || disk_time > GAP {
+        return;
+    }
     o.proc.io = o.disk.zip(prev.disk).and_then(|((r, w), (pr, pw))| {
         let bytes = r.checked_sub(pr)?.checked_add(w.checked_sub(pw)?)?;
-        Some((bytes as f64 / seconds) as u64)
+        Some((bytes as f64 / disk_time.as_secs_f64()) as u64)
     });
 }
 
@@ -624,7 +641,13 @@ struct Scan {
 }
 
 impl Scan {
-    fn read(root: &Path, ids: Vec<u32>, gpu: &mut Gpu, due: bool) -> io::Result<Self> {
+    fn read(
+        root: &Path,
+        ids: Vec<u32>,
+        gpu: &mut Gpu,
+        due: bool,
+        previous: Option<&HashMap<u32, Track>>,
+    ) -> io::Result<Self> {
         let mut scan = Self {
             live: Vec::with_capacity(ids.len()),
             ..Self::default()
@@ -632,6 +655,13 @@ impl Scan {
         let mut scratch = Vec::with_capacity(4096);
         for pid in ids {
             let path = root.join(pid.to_string());
+            if (!due || !gpu.probing())
+                && let Some(old) = previous.and_then(|map| map.get(&pid))
+                && let Some(light) = idle_stat(&path, &old.observed, &mut scratch)
+            {
+                scan.live.push(light);
+                continue;
+            }
             match observe(&path, pid, &mut scratch, due.then_some(&mut *gpu)) {
                 Ok(o) => scan.live.push(o),
                 Err(error) => {
@@ -654,6 +684,40 @@ impl Scan {
         }
         Ok(scan)
     }
+}
+
+fn idle_stat(path: &Path, old: &Observation, buf: &mut Vec<u8>) -> Option<Observation> {
+    if old.proc.stale
+        || old.proc.kind == 7
+        || !matches!(old.proc.state, 'S' | 'I')
+        || old.proc.io > Some(0)
+        || old.disk_at?.elapsed() >= Duration::from_secs(4)
+    {
+        return None;
+    }
+    let now = Instant::now();
+    buf.clear();
+    File::open(path.join("stat"))
+        .ok()?
+        .take(65537)
+        .read_to_end(buf)
+        .ok()?;
+    if buf.len() > 65536 {
+        return None;
+    }
+    let mut o = decode(buf)?;
+    if o.proc.id != old.proc.id
+        || o.ticks != old.ticks
+        || o.proc.name != old.proc.name
+        || o.proc.state != old.proc.state
+    {
+        return None;
+    }
+    o.proc.uid = old.proc.uid;
+    o.at = Some(now);
+    o.disk = old.disk;
+    o.disk_at = old.disk_at;
+    Some(o)
 }
 
 pub struct Collector {
@@ -719,7 +783,13 @@ impl Collector {
             .and_then(|last| clock.interval(last))
             .filter(|_| !self.failed && !changed_boot);
         let due = self.gpu.begin(clock.now, elapsed.is_none());
-        let scan = Scan::read(&self.root, ids, &mut self.gpu, due)?;
+        let scan = Scan::read(
+            &self.root,
+            ids,
+            &mut self.gpu,
+            due,
+            elapsed.map(|_| &self.previous),
+        )?;
         let mut events = Events::default();
         if changed_boot {
             self.previous.clear();
@@ -860,6 +930,10 @@ impl Collector {
         if !scan.missing.is_empty() {
             rows.sort_unstable_by_key(|p| p.id);
         }
+        self.gpu.retain_visible(|id| {
+            next.get(&id.pid)
+                .is_some_and(|track| track.misses == 0 && track.observed.proc.id == id)
+        });
         self.previous = next;
         self.churn.push(short, self.sensitivity, events);
         rows
@@ -964,6 +1038,15 @@ mod tests {
         reused.proc.id.start += 1;
         rates(&mut reused, &baseline, Duration::from_secs(1), 100);
         assert_eq!((reused.proc.cpu, reused.proc.io), (None, None));
+        let now = Instant::now();
+        let mut late = next();
+        late.at = Some(now + Duration::from_secs(2));
+        let timed = Observation {
+            at: Some(now),
+            ..baseline
+        };
+        rates(&mut late, &timed, Duration::from_secs(1), 100);
+        assert_eq!(late.proc.cpu, Some(250.0));
         let clock = Clock {
             now: Instant::now(),
             since_boot: Duration::from_secs(100),
@@ -1128,6 +1211,84 @@ mod tests {
             "12345678-0000-1111-2222-0123456789ac",
         )?;
         assert_eq!(c.sample()?.procs[0].cpu, None);
+        fs::remove_file(root.join("pressure/cpu"))?;
+        fs::write(root.join("loadavg"), "3.0 0.1 0.2 1/1 1")?;
+        fs::write(root.join("stat"), "cpu 1\ncpu0 1\ncpu1 1\n")?;
+        fs::write(
+            root.join("meminfo"),
+            "MemTotal: 100 kB\nMemAvailable: 4 kB\n",
+        )?;
+        let fallback = health(&root);
+        assert_eq!(fallback[0].map(|signal| signal.value), Some(1.5));
+        assert_eq!(fallback[1].map(|signal| signal.value), Some(4.0));
+        assert!(fallback[2].is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn kernel_records_for_self_and_an_owned_child() -> io::Result<()> {
+        let mut buf = Vec::new();
+        let own = std::process::id();
+        let myself = observe(Path::new("/proc/self"), own, &mut buf, None)?;
+        assert_eq!(myself.proc.kind, 7);
+        assert_eq!(myself.proc.id.pid, own);
+        let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn()?;
+        let pid = child.id();
+        let path = Path::new("/proc").join(pid.to_string());
+        let record = (|| -> io::Result<_> {
+            let dir = File::open(&path)?;
+            let mut snapshot = observe(&path, pid, &mut buf, None)?;
+            for _ in 0..50 {
+                if snapshot.proc.state == 'S' {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                snapshot = observe(&path, pid, &mut buf, None)?;
+            }
+            Ok((snapshot.proc, dir))
+        })();
+        child.kill()?;
+        child.wait()?;
+        let (p, pinned) = record?;
+        assert_eq!(p.parent, own);
+        assert_eq!(p.state, 'S');
+        assert_eq!(p.id.pid, pid);
+        assert!(read_at(&pinned, c"stat", &mut buf).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn stale_retention_and_restricted_visibility_are_bounded() -> io::Result<()> {
+        let mut c = Collector::new(0.0, 0);
+        let clock = Clock::read()?;
+        let dt = Some(Duration::from_secs(1));
+        let mut events = Events::default();
+        let live =
+            vec![decode(stat(44, 2, 'S', "sleep").as_bytes()).ok_or(io::ErrorKind::InvalidData)?];
+        c.reconcile(
+            Scan {
+                live,
+                ..Scan::default()
+            },
+            clock,
+            None,
+            &mut events,
+        );
+        for _ in 0..4 {
+            let missing = HashMap::from([(44, io::ErrorKind::PermissionDenied)]);
+            c.reconcile(
+                Scan {
+                    missing,
+                    ..Scan::default()
+                },
+                clock,
+                dt,
+                &mut events,
+            );
+        }
+        assert!(c.previous.is_empty());
+        assert!(events.items.iter().any(|s| s == "restricted 44:2"));
+        assert!(events.items.iter().any(|s| s == "no longer observed 44:2"));
         Ok(())
     }
 

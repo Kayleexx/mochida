@@ -12,8 +12,21 @@ fn mb(n: u64) -> f64 {
 fn num(n: Option<u64>) -> String {
     n.map_or_else(|| "--".into(), |n| n.to_string())
 }
-fn clock(t: u64) -> String {
-    format!("{:02}:{:02}:{:02}", t / 3600 % 24, t / 60 % 60, t % 60)
+fn date(t: u64) -> String {
+    let z = t / 86400 + 719468;
+    let day = z % 146097;
+    let year = (day - day / 1460 + day / 36524 - day / 146096) / 365;
+    let ordinal = day - (365 * year + year / 4 - year / 100);
+    let march_month = (5 * ordinal + 2) / 153;
+    let d = ordinal - (153 * march_month + 2) / 5 + 1;
+    let m = (march_month + 2) % 12 + 1;
+    let y = z / 146097 * 400 + year + u64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}",
+        t / 3600 % 24,
+        t / 60 % 60,
+        t % 60
+    )
 }
 fn short(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
@@ -107,6 +120,17 @@ impl Stage {
                     depth.extend(world::tree(&self.sample, &HashSet::new()))
                 }
                 info = format!("{} found   X fold   Enter inspect", order.len());
+                if !self.members.is_empty() {
+                    let total = order
+                        .iter()
+                        .map(|i| self.sample.procs[*i].rss)
+                        .fold(0u64, u64::saturating_add);
+                    info = format!(
+                        "{} listed / sum RSS {:.1} MiB (shared repeats)",
+                        order.len(),
+                        mb(total)
+                    );
+                }
                 order.len()
             }
             Tab::Packs => {
@@ -116,7 +140,27 @@ impl Stage {
             }
             Tab::Dex => {
                 step = 34;
-                info = "Enter toggles favorite   * favorite   UTC epoch".into();
+                let known: HashSet<_> = self.dex.iter().map(|e| e.kind).collect();
+                for k in 0..8 {
+                    let px = left + k as i32 * 27;
+                    if known.contains(&k) {
+                        b.stamp(px, y + 27, 25, &art::sprite(k, 0, 0, false))
+                    } else {
+                        b.text(px + 8, y + 36, "?", SHADE)
+                    }
+                }
+                let title = if self.dex.iter().any(|e| e.max_age >= 604800) {
+                    "The Immortal"
+                } else if known.contains(&6) {
+                    "Ghost Hunter"
+                } else if known.contains(&1) {
+                    "The Architect"
+                } else {
+                    ""
+                };
+                b.text(left + 230, y + 36, title, MOSS);
+                top = y + 56;
+                info = "Enter: favorite   * saved   times in UTC".into();
                 self.dex.len()
             }
             Tab::Diary => {
@@ -225,7 +269,7 @@ impl Stage {
                     b.label(
                         left + 38,
                         j + 17,
-                        &format!("First {}  Last {}", e.first, e.last),
+                        &format!("First {}  Last {}", date(e.first), date(e.last)),
                         SHADE,
                         1,
                         width - 60,
@@ -408,7 +452,7 @@ impl Stage {
         let actors = self.world.visible(ms, fixed);
         self.visible = 0;
         let mut tip = None;
-        for (i, a) in actors.iter().enumerate() {
+        for a in &actors {
             let x = (a.x - ox) * z + mx;
             let y = (a.y - oy) * z + my;
             let size = a.size * z;
@@ -426,7 +470,7 @@ impl Stage {
                     w: size,
                     h: size,
                     action: if a.count > 1 {
-                        Action::Group(i)
+                        Action::Group(a.id)
                     } else {
                         Action::Select(a.id)
                     },
@@ -567,15 +611,11 @@ impl Stage {
             }
         }
         if self.replay && self.tab == Tab::Field && self.selected.is_none() {
-            self.hits.retain(|h| h.j >= b.h - 27 || h.j < 26);
+            self.hits
+                .retain(|h| h.j >= b.h - 27 || h.j + h.h < b.h - 62);
             b.fill(0, h - 62, w, 35, SHADE);
             let n = self.history.len();
-            b.text(
-                8,
-                h - 55,
-                &format!("PAST {} UTC", clock(self.sample.time)),
-                MILK,
-            );
+            b.text(8, h - 55, &format!("{}Z", date(self.sample.time)), MILK);
             if n > 0 {
                 let x = self.button(
                     b,
@@ -640,7 +680,7 @@ impl Stage {
             format!("CPU {} / one core", cpu(p)),
             format!("RSS {:.2} MiB (shared too)", mb(p.rss)),
             format!("I/O {} B/s", num(p.io)),
-            format!("GPU {} engine ns", num(p.gpu)),
+            format!("GPU {} ns/last poll", num(p.gpu)),
             format!(
                 "UID {} / {}",
                 num(p.uid.map(u64::from)),
