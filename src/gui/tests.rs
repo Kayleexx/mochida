@@ -525,12 +525,16 @@ fn care_panel_opens_from_the_village_and_lists_actions() -> Result<()> {
     let mut ui = scene(tmp.path().into())?;
     ui.open(Tab::Field);
     ui.key('o');
-    assert_eq!(ui.tab, Tab::Care);
+    assert!(
+        ui.village.popover,
+        "o opens the care popover in the village"
+    );
+    assert_eq!(ui.tab, Tab::Field, "the village stays on screen");
     let rows = ui.care_rows();
     assert_eq!(rows.len(), 4);
     assert!(rows[0].starts_with("Pet tool"));
-    ui.escape();
-    assert_eq!(ui.tab, Tab::Field);
+    ui.key('o');
+    assert!(!ui.village.popover, "o closes it again");
     Ok(())
 }
 
@@ -673,5 +677,38 @@ fn the_pace_preference_cycles_and_changes_the_budget() -> Result<()> {
     assert_eq!(ui.cfg.pace, crate::config::Pace::Eco);
     ui.preference(pace);
     assert_eq!(ui.cfg.pace, crate::config::Pace::Balanced);
+    Ok(())
+}
+
+#[test]
+fn care_lives_in_a_popover_and_notices_never_cover_the_header() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    let mut b = Canvas::new(640, 360);
+    ui.key('o');
+    assert!(ui.village.popover, "o opens the care popover in place");
+    assert_eq!(ui.tab, Tab::Field, "the village stays on screen");
+    ui.draw(&mut b);
+    let buttons: Vec<_> = ui
+        .hits
+        .iter()
+        .filter(|h| matches!(h.action, Action::Care(_)))
+        .map(|h| (h.action, h.j))
+        .collect();
+    assert_eq!(buttons.len(), 4, "pet, treat, ball and bell");
+    assert!(ui.hits.iter().any(|h| h.action == Action::Care(3)));
+    assert!(
+        buttons.iter().all(|(_, j)| *j > 250),
+        "the popover sits above the navigation bar, not over the header"
+    );
+    let header_before = ui.hits.iter().filter(|h| h.j < 30).count();
+    ui.alert("Placed a treat. Residents may nibble it.");
+    ui.draw(&mut b);
+    let header_after = ui.hits.iter().filter(|h| h.j < 30).count();
+    assert_eq!(
+        header_before, header_after,
+        "a toast adds nothing over the header strip"
+    );
     Ok(())
 }

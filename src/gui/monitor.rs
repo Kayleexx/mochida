@@ -271,6 +271,7 @@ impl Stage {
             ),
         ]
     }
+    #[cfg(test)]
     pub(super) fn care_rows(&self) -> Vec<String> {
         vec![
             format!(
@@ -437,18 +438,6 @@ impl Stage {
                 top += 40;
                 self.watches()
             }
-            Tab::Care => {
-                b.label(
-                    l,
-                    top,
-                    "Cosmetic care. Nothing here touches a process.",
-                    MOSS,
-                    1,
-                    w,
-                );
-                top += 15;
-                self.care_rows()
-            }
             Tab::Preferences => {
                 let a = self.button(
                     b,
@@ -531,7 +520,6 @@ impl Stage {
             let j = top + (i - start) as i32 * step;
             let action = match self.tab {
                 Tab::Preferences => Action::Preference(i),
-                Tab::Care => Action::Care(i as u8),
                 Tab::Watches => Action::Row(i),
                 _ => Action::Row(i),
             };

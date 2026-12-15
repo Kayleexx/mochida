@@ -50,7 +50,6 @@ impl Stage {
             Tab::Options => "Settings",
             Tab::Events => "Diagnostics",
             Tab::Help => "Field guide",
-            Tab::Care => "Village care",
             _ => return,
         };
         b.panel(x, y, width, b.h - 69, MILK);
@@ -63,8 +62,7 @@ impl Stage {
             | Tab::Preferences
             | Tab::Summary
             | Tab::Guide
-            | Tab::Watches
-            | Tab::Care => return self.monitor(b, x, y, width),
+            | Tab::Watches => return self.monitor(b, x, y, width),
             Tab::Dex | Tab::Packs | Tab::Awards => {
                 let a = self.button(
                     b,
@@ -805,15 +803,38 @@ impl Stage {
         if self.browser.menu.is_some() {
             self.draw_menu(b)
         }
+        // Notices are a small toast above the navigation bar: they say what just
+        // happened without covering the header or taking a click.
         if !self.notice.is_empty() || self.pending.is_some() {
             let msg = if self.notice.is_empty() {
                 "Reading archive..."
             } else {
                 &self.notice
             };
-            self.hits.retain(|h| h.j >= 30 || h.i >= b.w - 146);
-            b.panel(6, 3, b.w - 158, 25, PINK);
-            b.wrap(12, 6, msg, INK, b.w - 170, 2);
+            let need = msg.chars().count() as i32 * 6 + 14;
+            let width = need.clamp(120, (b.w * 3 / 5).max(120));
+            let lines = ((need + width - 1) / width).clamp(1, 3);
+            let height = 6 + lines * 9;
+            let x = b.w - width - 8;
+            let lift = if self.village.popover { 32 } else { 0 };
+            let y = b.h - 34 - height - lift;
+            b.panel(x, y, width, height, PINK);
+            b.wrap(x + 6, y + 4, msg, INK, width - 12, lines as usize);
+            b.touch(x, y, width, height);
+        }
+        if self.village.popover && self.tab == Tab::Field {
+            let labels = ["Pet", "Treat", "Ball", "Bell"];
+            let width = 4 * 44 + 8;
+            let x = (b.w - width) / 2;
+            let y = b.h - 34 - 30;
+            b.panel(x, y, width, 26, MILK);
+            for (i, label) in labels.iter().enumerate() {
+                let at = x + 4 + i as i32 * 44;
+                let on = i == 0 && self.village.tool == Tool::Pet;
+                b.panel(at, y + 4, 40, 18, if on { MINT } else { PAPER });
+                b.text(at + (40 - label.len() as i32 * 6) / 2, y + 9, label, INK);
+                self.hit(at, y + 4, 40, 18, Action::Care(i as u8));
+            }
         }
         self.part(4, started);
         let started = std::time::Instant::now();
@@ -846,7 +867,7 @@ pub(super) fn cached_sprite(
         return *pixels;
     }
     let pixels = art::sprite(kind, seed, frame, sleep, mood);
-    if cache.len() >= 96 {
+    if cache.len() >= 192 {
         cache.clear()
     }
     cache.insert(key, pixels);

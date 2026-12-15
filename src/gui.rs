@@ -344,7 +344,7 @@ fn present_damage(frame: Frame<'_>, bands: &[(i32, i32, i32, i32)], whole: bool)
     }
     if verifying() {
         let seen = VERIFIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if seen.is_multiple_of(60) {
+        if seen == 1 || seen.is_multiple_of(60) {
             eprintln!("verified {seen} partial presents");
         }
         verify_present(&buf, canvas, stride, k);
@@ -839,6 +839,8 @@ impl App {
 
     fn toggle_rest(&mut self) {
         self.ui.resting = !self.ui.resting;
+        // Wake straight away rather than waiting out the rest poll interval.
+        self.next = Instant::now();
         if !self.ui.resting && !self.ui.historical() && self.ui.tab == Tab::Field {
             self.ui.note(Note::Wake);
         }
@@ -1160,9 +1162,9 @@ impl ApplicationHandler for App {
             }
             self.next = now
                 + Duration::from_millis(if self.paused() {
-                    // Resting is the cheapest state there is: sample cadence is
-                    // already stretched, so the window only needs to check for
-                    // a sample once a second.
+                    // Resting is the cheapest state there is: the sample cadence
+                    // is already stretched to at least five seconds, so checking
+                    // every two seconds loses nothing.
                     2_000
                 } else if !self.hidden() && self.ui.focus.is_some() {
                     30
@@ -1401,7 +1403,6 @@ enum Tab {
     Help,
     Feed,
     Awards,
-    Care,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
@@ -1552,6 +1553,7 @@ pub(super) struct Village {
     motes: Vec<crate::behaviour::Mote>,
     gather: Option<(Instant, (i32, i32), Vec<Id>)>,
     aim: Option<(i32, i32)>,
+    popover: bool,
     next: u64,
 }
 
@@ -1565,6 +1567,7 @@ impl Default for Village {
             motes: Vec::new(),
             gather: None,
             aim: None,
+            popover: false,
             next: 1,
         }
     }
@@ -2476,14 +2479,17 @@ impl Stage {
                 self.open(Tab::Field);
             }
             Action::Care(1) => {
+                self.village.popover = false;
                 self.open(Tab::Field);
                 self.drop_treat()
             }
             Action::Care(2) => {
+                self.village.popover = false;
                 self.open(Tab::Field);
                 self.place_toy()
             }
             Action::Care(3) => {
+                self.village.popover = false;
                 self.open(Tab::Field);
                 self.ring_bell()
             }
@@ -2556,7 +2562,10 @@ impl Stage {
         match k {
             ' ' if self.tab == Tab::Tree && !self.historical() => self.freeze(),
             'o' if self.tab == Tab::Tree => self.context(false),
-            'o' if self.tab == Tab::Field => self.open(Tab::Care),
+            'o' if self.tab == Tab::Field => {
+                self.village.popover = !self.village.popover;
+                self.invalidate()
+            }
             'j' if self.tab == Tab::Tree && !self.historical() => self.open(Tab::Departed),
             'i' if self.tab == Tab::Diagnosis => {
                 self.health_details = !self.health_details;
