@@ -18,6 +18,7 @@ use std::{
 };
 
 pub enum Job {
+    Resume,
     Save(Box<Config>),
     Welcome,
     Dismiss,
@@ -179,7 +180,7 @@ fn handle(
         Job::Journal => Reply::Journal(db.local_journal()?),
         Job::Summary => Reply::Summary(db.summary()?),
         Job::Awards => Reply::Awards(db.achievements()?),
-        Job::Timeline => Reply::Timeline(db.timeline()?),
+        Job::Timeline => Reply::Timeline(db.replay_timeline()?),
         Job::Frame(key) => Reply::Frame(key, Arc::new(db.load(key)?)),
         Job::Recent => Reply::Recent(recent(db)?),
         Job::Trail(id, boot, key) => Reply::Trail(id, key, trail(db, id, &boot, key)?),
@@ -206,6 +207,11 @@ impl Archive {
     ) -> Option<Reply> {
         let guide = dir.join("guide-seen");
         match job {
+            Job::Resume => {
+                self.store = None;
+                m.paused.store(false, Relaxed);
+                return None;
+            }
             Job::Welcome => {
                 return (!guide.exists() && !dir.join("history.sqlite3").exists())
                     .then_some(Reply::Welcome);
@@ -537,6 +543,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn resume_between_scans_starts_a_new_run() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cfg = Config::default();
+        let m = Metrics::default();
+        let mut archive = Archive::default();
+        let record = |time| Job::Record(Arc::new(observation(time)), 0);
+        assert!(archive.process(dir.path(), &cfg, record(1), &m).is_none());
+        m.paused.store(true, Relaxed);
+        archive.process(dir.path(), &cfg, Job::Resume, &m);
+        assert!(!m.paused.load(Relaxed));
+        assert!(archive.process(dir.path(), &cfg, record(2), &m).is_none());
+        let db = archive.store.as_mut().ok_or("missing store")?;
+        assert!(db.load(2)?.has_gap());
+        assert!(db.summary()?[0].1.contains("0s covered, gaps: 1"));
+        Ok(())
+    }
     #[test]
     fn archive_reopens_after_unwind_without_replaying_interrupted_job() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -8,7 +8,7 @@ use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -18,6 +18,10 @@ const FRAME_LIMIT: u64 = 16 * MIB;
 const TIMELINE_LIMIT: i64 = 1_000_000;
 const FAMILY_LIMIT: u64 = 65_536;
 const APPLICATION_ID: u32 = 0x4d4f4348;
+const SIGNIFICANT: i64 = 1;
+const CONTINUOUS: i64 = 2;
+const BOUNDARY: i64 = 4;
+const INITIAL: i64 = 6;
 
 #[derive(Clone, Debug)]
 pub struct Entry {
@@ -38,6 +42,48 @@ pub struct Store {
     soft_pages: u64,
     zone: Option<TimeZone>,
     recent: Recent,
+    previous: Option<(i64, u64, Option<Instant>)>,
+}
+
+fn clocks_agree(previous: Option<Instant>, current: Option<Instant>, delta: u64) -> bool {
+    match (previous, current) {
+        (None, None) => true,
+        (Some(start), Some(end)) => end.checked_duration_since(start).is_some_and(|span| {
+            !span.is_zero()
+                && span <= Duration::from_secs(30)
+                && (1..=30).contains(&delta)
+                && span.abs_diff(Duration::from_secs(delta)) < Duration::from_secs(1)
+        }),
+        _ => false,
+    }
+}
+
+fn recording_gap(frame: &Sample) -> bool {
+    frame.has_gap()
+        || frame
+            .events
+            .iter()
+            .any(|e| e == "observation gap" || e.starts_with("Recording gap:"))
+}
+
+fn replay_break(flags: i64, adjacent: bool) -> bool {
+    match flags & !SIGNIFICANT {
+        INITIAL => false,
+        CONTINUOUS => !adjacent,
+        _ => true,
+    }
+}
+
+fn replay(payload: &[u8], flags: i64, adjacent: bool) -> Result<Sample> {
+    let mut frame = decode(payload)?;
+    if replay_break(flags, adjacent) && !frame.has_gap() {
+        frame.activity.push(crate::model::Activity::new(
+            frame.time,
+            None,
+            Evidence::Discontinuity,
+        ));
+    }
+    Ok(frame)
 }
 
 #[derive(Default)]
@@ -222,7 +268,17 @@ fn clean_label(text: &mut String) {
     }
 }
 
+fn valid_key(key: &str) -> bool {
+    !key.trim().is_empty()
+        && key.len() <= 256
+        && !key.contains(['/', '\\'])
+        && key.chars().all(displayable)
+}
+
 fn sanitize(sample: &mut Sample) -> Result<()> {
+    sample.uncertain_families.retain(|key| valid_key(key));
+    sample.uncertain_families.sort_unstable();
+    sample.uncertain_families.dedup();
     for alert in &mut sample.watches {
         alert.sanitize();
     }
@@ -249,11 +305,7 @@ fn sanitize(sample: &mut Sample) -> Result<()> {
             if let Some(service) = &mut app.service {
                 clean_label(service);
             }
-            if app.key.trim().is_empty()
-                || app.key.len() > 256
-                || app.key.contains(['/', '\\'])
-                || !app.key.chars().all(displayable)
-            {
+            if !valid_key(&app.key) {
                 p.app = None;
             }
         }
@@ -595,6 +647,7 @@ struct Point {
 
 #[derive(Default)]
 struct AppTotals {
+    members: Vec<Id>,
     cpu: f64,
     rss: f64,
     unknown: bool,
@@ -602,10 +655,17 @@ struct AppTotals {
 }
 
 #[derive(Default)]
+struct AppTrend {
+    label: String,
+    members: Vec<Id>,
+    trends: [Trend; 2],
+}
+
+#[derive(Default)]
 struct Overview {
     omitted: bool,
     individual: [Option<(f64, i64, String)>; 3],
-    apps: HashMap<String, (String, [Trend; 2])>,
+    apps: HashMap<String, AppTrend>,
     system: [Trend; 5],
     changes: [(usize, Option<(i64, String)>); 2],
     watches: Vec<(i64, String)>,
@@ -663,30 +723,34 @@ impl Overview {
                     }
                 }
             }
-            if frame.identity_incomplete {
-                continue;
-            }
             let Some(app) = &p.app else { continue };
             let (_, total) = totals
                 .entry(&app.key)
                 .or_insert((p.display_name(), AppTotals::default()));
             total.stale |= p.stale;
+            total.members.push(p.id);
             total.rss += p.rss as f64 / MIB as f64;
             total.unknown |= p.cpu.is_none();
             total.cpu += f64::from(p.cpu.unwrap_or_default());
         }
-        for (key, (label, total)) in totals {
-            if total.stale {
+        for (key, (label, mut total)) in totals {
+            if total.stale || frame.family_uncertain(key) {
                 continue;
             }
-            let (_, trends) = self
-                .apps
-                .entry(key.into())
-                .or_insert_with(|| (label.into(), Default::default()));
-            if !total.unknown {
-                trends[0].add(point, total.cpu, None);
+            let app = self.apps.entry(key.into()).or_insert_with(|| AppTrend {
+                label: label.into(),
+                ..Default::default()
+            });
+            total.members.sort_unstable();
+            let mut point = point;
+            if total.members != app.members {
+                point.span = 0;
+                app.members = total.members;
             }
-            trends[1].add(point, total.rss, None);
+            if !total.unknown {
+                app.trends[0].add(point, total.cpu, None);
+            }
+            app.trends[1].add(point, total.rss, None);
         }
     }
 
@@ -731,9 +795,9 @@ impl Overview {
             let mut top: Vec<_> = self
                 .apps
                 .iter()
-                .filter_map(|(key, (label, trends))| {
-                    let trend = &trends[index];
-                    Some((trend.peak?.1, key, label, trend))
+                .filter_map(|(key, app)| {
+                    let trend = &app.trends[index];
+                    Some((trend.peak?.1, key, &app.label, trend))
                 })
                 .collect();
             top.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(b.1)));
@@ -802,10 +866,12 @@ impl Store {
             soft_pages,
             zone,
             recent: Recent::default(),
+            previous: None,
         })
     }
 
     pub fn record(&mut self, sample: &Sample, dropped: u64) -> Result<()> {
+        let committed = self.previous.take();
         let mut frame = sample.clone();
         frame.gap = frame.gap.saturating_add(dropped);
         if dropped > 0 {
@@ -818,14 +884,27 @@ impl Store {
         let tx = self
             .db
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous: Option<String> = tx
+        let previous: Option<(i64, String)> = tx
             .query_row(
-                "SELECT weather FROM frames ORDER BY id DESC LIMIT 1",
+                "SELECT id,weather FROM frames ORDER BY id DESC LIMIT 1",
                 [],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let changed = previous.is_some_and(|w| w != frame.weather);
+        let edge = match (&previous, committed) {
+            _ if recording_gap(&frame) => BOUNDARY,
+            (None, _) => INITIAL,
+            (Some((id, _)), Some((key, time, at)))
+                if *id == key
+                    && !frame.boot.is_empty()
+                    && frame.boot == self.recent.boot
+                    && clocks_agree(at, frame.observed_at, frame.time.saturating_sub(time)) =>
+            {
+                CONTINUOUS
+            }
+            _ => BOUNDARY,
+        };
+        let changed = previous.is_some_and(|(_, w)| w != frame.weather);
         let version = tx.query_row("PRAGMA data_version", [], |r| r.get(0))?;
         let discoveries = observe(&tx, &frame, &self.recent, version)?;
         let significant = changed
@@ -845,7 +924,12 @@ impl Store {
             || (frame.activity.is_empty() && !frame.events.is_empty());
         tx.execute(
             "INSERT INTO frames(stamp,weather,significant,payload) VALUES(?1,?2,?3,?4)",
-            params![frame.time, frame.weather, significant, payload],
+            params![
+                frame.time,
+                frame.weather,
+                edge | i64::from(significant),
+                payload
+            ],
         )?;
         let key = tx.last_insert_rowid();
         summarize(
@@ -859,16 +943,36 @@ impl Store {
         )?;
         prune(&tx, self.horizon, self.soft_pages, self.zone.as_ref())?;
         tx.commit()?;
+        self.previous = Some((key, frame.time, frame.observed_at));
         self.recent.remember(version, frame);
         Ok(())
     }
 
     pub fn timeline(&mut self) -> Result<Vec<(i64, u64, bool)>> {
+        self.timeline_with_breaks(false)
+    }
+
+    pub fn replay_timeline(&mut self) -> Result<Vec<(i64, u64, bool)>> {
+        self.timeline_with_breaks(true)
+    }
+
+    fn timeline_with_breaks(&self, breaks: bool) -> Result<Vec<(i64, u64, bool)>> {
         let mut query = self
             .db
             .prepare("SELECT id,stamp,significant FROM frames ORDER BY id")?;
+        let mut previous = None;
         Ok(query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .query_map([], |r| {
+                let key: i64 = r.get(0)?;
+                let flags: i64 = r.get(2)?;
+                let adjacent = previous == key.checked_sub(1);
+                previous = Some(key);
+                Ok((
+                    key,
+                    r.get(1)?,
+                    flags & SIGNIFICANT != 0 || (breaks && replay_break(flags, adjacent)),
+                ))
+            })?
             .collect::<rusqlite::Result<_>>()?)
     }
 
@@ -882,12 +986,13 @@ impl Store {
     }
 
     pub fn load(&mut self, key: i64) -> Result<Sample> {
-        let payload: Vec<u8> = self.db.query_row(
-            "SELECT payload FROM frames WHERE id=?1 AND length(payload)<=?2",
+        let (payload, flags, adjacent): (Vec<u8>, i64, bool) = self.db.query_row(
+            "SELECT payload,significant,EXISTS(SELECT 1 FROM frames WHERE id=?1-1)
+             FROM frames WHERE id=?1 AND length(payload)<=?2",
             params![key, 2 * FRAME_LIMIT],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        decode(&payload)
+        replay(&payload, flags, adjacent)
     }
 
     pub fn dex(&mut self) -> Result<Vec<Entry>> {
@@ -940,7 +1045,7 @@ impl Store {
 
     pub fn summary(&mut self) -> Result<Vec<(i64, String)>> {
         let mut query = self.db.prepare(
-            "SELECT id,CASE WHEN length(payload)<=?1 THEN payload END FROM frames ORDER BY id DESC LIMIT 300"
+            "SELECT id,CASE WHEN length(payload)<=?1 THEN payload END,significant FROM frames ORDER BY id DESC LIMIT 300"
         )?;
         let mut rows = query.query([2 * FRAME_LIMIT])?;
         let mut report = Overview::default();
@@ -952,7 +1057,7 @@ impl Store {
         while let Some(row) = rows.next()? {
             let key: i64 = row.get(0)?;
             let (frame, size) = decode_sized(row.get_ref(1)?.as_blob()?)?;
-            if frame.degraded {
+            if frame.degraded || frame.identity_incomplete || frame.enumeration_incomplete {
                 incomplete.get_or_insert(key);
             }
             let span = if let Some((id, time, boot, gap)) = &newer {
@@ -984,11 +1089,8 @@ impl Store {
             count += 1;
             decoded += size;
             seconds += span;
-            let gap = frame.has_gap()
-                || frame
-                    .events
-                    .iter()
-                    .any(|e| e == "observation gap" || e.starts_with("Recording gap:"));
+            let flags: i64 = row.get(2)?;
+            let gap = flags & !SIGNIFICANT != CONTINUOUS || recording_gap(&frame);
             newer = Some((key, frame.time, frame.boot, gap));
             if decoded >= 16 * MIB as usize {
                 break;
@@ -1058,17 +1160,34 @@ impl Store {
     }
 
     pub fn export(&mut self, path: &Path) -> Result<()> {
+        #[derive(serde::Serialize)]
+        struct Export {
+            #[serde(flatten)]
+            sample: Sample,
+            recording_boundary: bool,
+        }
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .mode(0o600)
             .open(path)?;
         let mut output = BufWriter::new(file);
-        let mut query = self.db.prepare("SELECT payload FROM frames ORDER BY id")?;
+        let mut query = self
+            .db
+            .prepare("SELECT payload,id,significant FROM frames ORDER BY id")?;
         let mut rows = query.query([])?;
+        let mut previous = None;
         while let Some(row) = rows.next()? {
             let payload = row.get_ref(0)?.as_blob()?;
-            serde_json::to_writer(&mut output, &decode(payload)?)?;
+            let key: i64 = row.get(1)?;
+            let sample = decode(payload)?;
+            let frame = Export {
+                recording_boundary: recording_gap(&sample)
+                    || replay_break(row.get(2)?, previous == key.checked_sub(1)),
+                sample,
+            };
+            previous = Some(key);
+            serde_json::to_writer(&mut output, &frame)?;
             output.write_all(b"\n")?;
         }
         output.flush()?;
@@ -1137,6 +1256,203 @@ mod tests {
             }],
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn coverage_break_reopen_is_not_three_seconds_of_monitoring() -> Result<()> {
+        let dir = tempdir()?;
+        Store::open(dir.path(), 7, 16)?.record(&sample(10), 0)?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        db.record(&sample(13), 0)?;
+        let rows = db.summary()?;
+        assert!(rows[0].1.contains("0s covered, gaps: 1"), "{rows:?}");
+        assert!(db.load(2)?.has_gap());
+        assert!(db.replay_timeline()?[1].2);
+        assert_eq!(db.load(2)?.gap, 0);
+        db.record(&sample(14), 0)?;
+        drop(db);
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        assert!(db.summary()?[0].1.contains("1s covered, gaps: 1"));
+        assert!(!db.load(3)?.has_gap());
+        assert!(!db.replay_timeline()?[2].2);
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_break_legacy_rows_are_not_proof_of_continuity() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        for time in 10..=11 {
+            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&serde_json::to_vec(&sample(time))?)?;
+            db.db.execute(
+                "INSERT INTO frames(stamp,weather,significant,payload) VALUES(?1,'Clear',0,?2)",
+                params![time, encoder.finish()?],
+            )?;
+        }
+        let rows = db.summary()?;
+        assert!(rows[0].1.contains("0s covered, gaps: 1"), "{rows:?}");
+        assert!(db.load(2)?.has_gap());
+        assert!(db.replay_timeline()?[1].2);
+        db.record(&sample(12), 0)?;
+        assert!(db.load(3)?.has_gap());
+        assert!(db.summary()?[0].1.contains("0s covered, gaps: 2"));
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_break_live_timing_and_collector_resets() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        let now = Instant::now();
+        for (time, offset) in [
+            (10, 1),
+            (13, 4),
+            (14, 4),
+            (15, 2),
+            (16, 6),
+            (17, 7),
+            (18, 8),
+            (18, 9),
+            (21, 10),
+            (52, 41),
+        ] {
+            let mut frame = sample(time);
+            frame.observed_at = Some(now + Duration::from_secs(offset));
+            if time == 17 {
+                frame.activity.push(crate::model::Activity::new(
+                    time,
+                    None,
+                    Evidence::Discontinuity,
+                ));
+            }
+            db.record(&frame, 0)?;
+        }
+        let rows = db.summary()?;
+        assert!(rows[0].1.contains("4s covered, gaps: 7"), "{rows:?}");
+        for (key, _, marked) in db.replay_timeline()?.into_iter().skip(1) {
+            let frame = db.load(key)?;
+            assert_eq!(marked, (3..=6).contains(&key) || key >= 8);
+            assert_eq!(frame.has_gap(), marked);
+            assert_eq!(frame.activity.len(), usize::from(marked));
+            assert_eq!(frame.procs[0].cpu, Some(2.75));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_break_interleaved_writers_and_pruned_predecessors() -> Result<()> {
+        let dir = tempdir()?;
+        let mut a = Store::open(dir.path(), 7, 16)?;
+        let mut b = Store::open(dir.path(), 7, 16)?;
+        a.record(&sample(10), 0)?;
+        b.record(&sample(11), 0)?;
+        a.record(&sample(12), 0)?;
+        a.record(&sample(13), 0)?;
+        assert!(a.summary()?[0].1.contains("1s covered, gaps: 2"));
+        assert!(a.load(2)?.has_gap() && a.load(3)?.has_gap());
+        b.db.execute("DELETE FROM frames WHERE id=3", [])?;
+        assert!(a.summary()?[0].1.contains("0s covered, gaps: 2"));
+        assert!(a.load(4)?.has_gap());
+        assert!(a.replay_timeline()?[2].2);
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_break_failed_write_cannot_bridge_samples() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        db.record(&sample(10), 0)?;
+        let mut bad = sample(11);
+        bad.procs[0].kind = u8::MAX;
+        assert!(db.record(&bad, 0).is_err());
+        db.record(&sample(12), 0)?;
+        let rows = db.summary()?;
+        assert!(rows[0].1.contains("0s covered, gaps: 1"), "{rows:?}");
+        assert!(db.load(2)?.has_gap());
+        db.db.execute_batch(
+            "CREATE TEMP TRIGGER fail AFTER INSERT ON frames
+             BEGIN SELECT RAISE(ABORT,'interrupted write'); END;",
+        )?;
+        assert!(db.record(&sample(13), 0).is_err());
+        db.db.execute_batch("DROP TRIGGER fail")?;
+        db.record(&sample(14), 0)?;
+        assert_eq!(db.load(3)?.time, 14);
+        assert!(db.load(3)?.has_gap());
+        assert!(db.summary()?[0].1.contains("0s covered, gaps: 2"));
+        Ok(())
+    }
+
+    #[test]
+    fn coverage_break_family_membership_and_unrelated_identity_loss() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        for time in 1..=3 {
+            let mut frame = sample(time);
+            frame.identity_incomplete = time == 2;
+            frame.procs[0].id.start += u64::from(time == 1);
+            frame.procs[0].app = Some(crate::identity::AppId {
+                key: "a".into(),
+                label: "Build".into(),
+                ..Default::default()
+            });
+            frame.procs[0].cpu = Some(time as f32);
+            db.record(&frame, 0)?;
+        }
+        let rows = db.summary()?;
+        assert!(
+            rows.iter()
+                .any(|(_, s)| s.contains("Build CPU: 2.0 -> 3.0% over 1s")),
+            "{rows:?}"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn family_uncertainty_filters_only_affected_peaks_and_intervals() -> Result<()> {
+        let dir = tempdir()?;
+        let mut db = Store::open(dir.path(), 7, 16)?;
+        for time in 1..=4 {
+            let mut frame = sample(time);
+            frame.identity_incomplete = true;
+            frame.enumeration_incomplete = time == 4;
+            if time == 2 {
+                frame.uncertain_families =
+                    vec!["z".into(), "a".into(), "/private".into(), "a".into()];
+            }
+            let mut other = frame.procs[0].clone();
+            other.id.pid += 1;
+            frame.procs.push(other);
+            for (p, (key, label)) in frame
+                .procs
+                .iter_mut()
+                .zip([("a", "Build"), ("b", "Editor")])
+            {
+                p.app = Some(crate::identity::AppId {
+                    key: key.into(),
+                    label: label.into(),
+                    ..Default::default()
+                });
+                p.cpu = Some(if time % 2 == 0 { 99. } else { time as f32 });
+            }
+            if time == 4 {
+                frame.procs[1].cpu = Some(200.);
+            }
+            db.record(&frame, 0)?;
+        }
+        assert_eq!(db.load(2)?.uncertain_families, ["a", "z"]);
+        let rows = db.summary()?;
+        assert!(
+            rows.iter()
+                .any(|(_, s)| s.contains("Build CPU: peak 3.0%, mean unavailable")),
+            "{rows:?}"
+        );
+        assert!(
+            rows.iter()
+                .any(|(_, s)| s.contains("Editor CPU: peak 99.0%, mean 51.0% over 2s")),
+            "{rows:?}"
+        );
+        Ok(())
     }
 
     fn v1(dir: &Path) -> Result<Connection> {
@@ -1330,8 +1646,8 @@ mod tests {
                 ..Default::default()
             });
             tx.execute(
-                "INSERT INTO frames(stamp,weather,significant,payload) VALUES(?1,'Clear',0,?2)",
-                params![time, encode(&frame)?],
+                "INSERT INTO frames(stamp,weather,significant,payload) VALUES(?1,'Clear',?3,?2)",
+                params![time, encode(&frame)?, CONTINUOUS],
             )?;
         }
         tx.commit()?;

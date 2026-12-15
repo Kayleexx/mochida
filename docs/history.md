@@ -15,6 +15,36 @@ that observation's journal day. A gap cannot reveal what happened between observ
 If there is no subsequent write, for example after a full disk, no durable
 checkpoint can describe that final gap.
 
+## Recording continuity
+
+Consecutive frame numbers and nearby wall times do not prove the monitor
+was running. Each writer remembers its last committed frame key. Before a
+write attempt it takes that key out of circulation; only a successful commit
+installs a new one. Inside the write transaction it checks that the latest
+row is still that writer's predecessor on the same boot. A reopen, failed
+write, intervening writer, dropped observation or collector discontinuity
+therefore breaks the chain. The first good reading after a break can start
+another interval.
+
+Live samples carry an in-memory monotonic observation time, independent of
+archive queue delays. Elapsed time must be positive, no more than 30 seconds,
+and agree with advancing whole-second UTC timestamps to within one second
+(timestamp rounding). The collector also checks for suspend and records a
+discontinuity. For an explicitly supplied sequence without live clock readings,
+the writer can establish recording order but the overview still requires
+advancing wall times. Switching clock sources breaks continuity.
+
+The indexed `frames.significant` integer retains the jump marker in bit 0.
+The remaining bits encode the incoming edge: 0 unknown (legacy), 2 verified
+predecessor, 4 break, 6 initial frame. No schema upgrade or rewrite is needed.
+An older reader may treat all new frames as jump targets. Replay navigation
+also marks unknown edges and holes left by pruning, without decoding the
+whole timeline. Export preserves original observations and adds a separate
+`recording_boundary` boolean. Loading a break for replay adds `Discontinuity` evidence
+if the sample has no existing gap; this stops replay trails without changing
+measured values, inventing a dropped count or rewriting the stored payload.
+Legacy observations still provide individual readings but no covered time.
+
 ## Recent overview
 
 Open **Journal → Away** or run `mochida history summary`. Positive numbers
@@ -43,17 +73,18 @@ Older observations may still be available in Replay.
 - Top three applications by peak CPU and by peak RSS are ranked separately
   using recorded application keys, **not** the Petdex's name groups.
   CPU is summed percent of one core; RSS sums resident bytes, potentially
-  counting shared pages repeatedly. A partial identity scan excludes all
-  family comparisons for that frame. A stale member excludes that group's
-  sample; missing CPU excludes its CPU total only. Missing application
-  identities in older recordings aren't reconstructed. Changes in membership
-  can move both totals.
+  counting shared pages repeatedly. Incomplete process enumeration excludes
+  all families. A stale or unresolved previous member excludes its own
+  group, not unrelated known groups. Missing CPU excludes that group's CPU
+  total only. Missing application identities in older recordings aren't
+  reconstructed. A changed set of PID/start-tick pairs starts a new run
+  for both metrics; the separate totals can still set peaks.
 - Peaks link to their most recent occurrence. A time-weighted mean uses each
   later reading times the seconds since its preceding reading, divided by
   the included seconds. Both endpoints must be known in adjacent records.
-  No interval crosses missing frame keys, recording or collector gaps, a boot
-  change, a non-advancing clock or a jump over 30 seconds. Isolated readings
-  can set peaks but have no weight. Application change rows link to the end
+  No interval crosses missing frame keys, unknown or broken recording
+  continuity, a boot change, a non-advancing clock or a jump over 30 seconds.
+  Isolated readings can set peaks but have no weight. Application change rows link to the end
   of the last uninterrupted run and compare its endpoints, not every instant
   in between. Absent data is never averaged as zero.
 
