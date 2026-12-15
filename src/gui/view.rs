@@ -896,7 +896,7 @@ impl Stage {
         }
         // Notices are a small toast above the navigation bar: they say what just
         // happened without covering the header or taking a click.
-        if !self.notice.is_empty() || self.pending.is_some() {
+        if (!self.notice.is_empty() && !self.quiet) || self.pending.is_some() {
             let msg = if self.notice.is_empty() {
                 "Reading archive..."
             } else {

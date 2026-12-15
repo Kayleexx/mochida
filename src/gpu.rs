@@ -140,8 +140,15 @@ impl Gpu {
         true
     }
 
-    pub(crate) fn probing(&self) -> bool {
-        self.budget > 0
+    /// Whether this process is in the slice being read now. Deciding by
+    /// process id rather than by call order lets the sampler keep its cheap
+    /// path for every other process instead of opening every directory.
+    pub(crate) fn wants(&self, id: Id) -> bool {
+        if self.slots == 0 {
+            return false;
+        }
+        let slot = (id.pid as usize + self.nodes - self.offset) % self.nodes;
+        slot < GPU_SLICE
     }
 
     pub(crate) fn observe(&mut self, dir: &File, id: Id) {

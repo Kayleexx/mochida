@@ -57,24 +57,23 @@ per scenario, under Xvfb with private config directories:
 
 | scenario | CPU (one core) | memory | presented |
 | --- | ---: | ---: | ---: |
-| idle village | 8.8% | 24.7 MiB | 8.9 fps |
-| creatures moving | 9.2% | 25.4 MiB | 9.0 fps |
-| continuous interaction | 11.6% | 27.2 MiB | 29.8 fps |
-| churn | 11.8% | 25.5 MiB | 29.9 fps |
-| low power | 4.3% | 23.1 MiB | 6.0 fps |
-| rest | 2.2% | 23.6 MiB | 24.8 fps |
-| headless (no window) | 9.8% | 10.8 MiB | — |
+| idle village | 2.4% | 25.2 MiB | 8.0 fps |
+| creatures moving | 2.7% | 25.9 MiB | 8.6 fps |
+| continuous interaction | 4.4% | 27.4 MiB | 29.8 fps |
+| churn | 4.1% | 26.1 MiB | 29.9 fps |
+| low power | 1.2% | 24.0 MiB | 6.0 fps |
+| rest | 0.5% | 24.3 MiB | 22.4 fps |
+| headless (no window) | 1.8% | 11.3 MiB | — |
 
-Frames cost 595–722 µs at p50 (p95 ≤ 952 µs) with no observation gaps. The three
-animation paces differ as intended: eco 4 fps, balanced 9 fps, smooth 16 fps of
-ambient frames, with the full 30 fps while you interact.
+Frames cost 620–740 µs at p50 (p95 ≤ 1.1 ms) with no observation gaps. The three
+paces differ as intended: eco 4 fps, balanced 7–9 fps, smooth 16–18 fps of
+ambient frames, with the full 30 fps while you interact. A scan of ~500
+processes takes 5–12 ms, once every two seconds.
 
-The old 2% / 25 MiB budgets were measured on a 4 vCPU cloud VM with a few hundred
-processes. On a busy desktop they are not met, and the extra cost is the
-per-process sampler, not drawing: the same machine samples ~500 processes every
-two seconds. Rather than redefine the budget, the number is reported as it is.
-[performance](docs/performance.md) holds the attribution, the present-table
-comparison and the soak runs.
+Two budgets are met and two are close: rest is 0.5%, headless is 1.8% of a core.
+Idle GUI sits at 2.4% rather than the documented 2%, and headless memory is
+11.3 MiB rather than 10 MiB. [performance](docs/performance.md) has the
+attribution, the before-and-after numbers and the scaling table.
 
 ![residents, applications first](docs/residents.png)
 

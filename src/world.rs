@@ -31,6 +31,9 @@ pub struct Actor {
 }
 
 struct Resident {
+    /// A body's own identity, kept across every change of the process or face
+    /// that stands behind it. It is what a reader is watching.
+    body: u64,
     actor: Actor,
     /// The application family this body stands for, when it stands for one. A
     /// family outlives the process that happened to be its oldest member, so
@@ -51,6 +54,10 @@ pub struct World {
     last: Option<(String, u64, u64)>,
     live: Vec<Resident>,
     positions: Vec<(Id, usize)>,
+    /// Counter for bodies, so each one has an identity of its own.
+    bodies: u64,
+    /// Bodies reused from the last update, so a face change is not a new body.
+    carried: HashSet<Id>,
     spirits: VecDeque<(u64, Actor)>,
 }
 
@@ -349,6 +356,7 @@ impl Resident {
             members,
         };
         Self {
+            body: 0,
             actor,
             family: rep
                 .app
@@ -516,12 +524,41 @@ impl World {
                             && r.family.as_deref() == Some(key)
                             && (r.actor.y > 430) == (home == MOLE)
                     })
+                })
+                // A crowd of unresolved processes has no family to follow, so
+                // it follows the members it shares with the body already drawn:
+                // the face can change without the creature moving.
+                .or_else(|| {
+                    let mut best: Option<(&Resident, usize)> = None;
+                    for r in &self.live {
+                        if r.actor.kind != kind || (r.actor.y > 430) != (home == MOLE) {
+                            continue;
+                        }
+                        if r.actor.members.len() > 512 || ps.len() > 512 {
+                            continue;
+                        }
+                        let shared = ps
+                            .iter()
+                            .filter(|i| {
+                                let id = s.procs[**i].id;
+                                r.actor.members.contains(&id)
+                            })
+                            .count();
+                        if shared * 2 <= r.actor.members.len().max(ps.len()) {
+                            continue;
+                        }
+                        if best.is_none_or(|(_, seen)| shared > seen) {
+                            best = Some((r, shared));
+                        }
+                    }
+                    best.map(|(r, _)| r)
                 });
             if let Some(r) = old {
                 occupied.insert((r.actor.x, r.actor.y));
             }
             batches.push((kind, home, ps, old));
         }
+        let mut carried = HashSet::with_capacity(LIVE);
         let mut positions = vec![(Id::default(), 0); s.procs.len()];
         let mut live = Vec::with_capacity(batches.len());
         let mut representatives = Vec::with_capacity(batches.len());
@@ -546,7 +583,15 @@ impl World {
                 positions[i] = (s.procs[i].id, live.len());
             }
             let mut resident = Resident::new(s, kind, &ps, (x, y));
+            resident.body = old.map_or_else(
+                || {
+                    self.bodies = self.bodies.wrapping_add(1);
+                    self.bodies
+                },
+                |prev| prev.body,
+            );
             if let Some(prev) = old {
+                carried.insert(prev.actor.id);
                 resident.continue_from(prev, elapsed, ms);
                 resident.carry(prev);
             }
@@ -585,9 +630,77 @@ impl World {
         }
         self.behave(&mut live, ms);
         self.farewells(&positions, ms, s.degraded);
+        // A body can lose its place to regrouping while every process behind it
+        // is still alive. That is a change of what the village shows, not a
+        // death, so it drifts away over the same bounded farewell instead of
+        // blinking out between two frames.
+        for prev in self.live.iter().filter(|_| !s.degraded) {
+            // A body survives if the same body is still drawn, whatever process
+            // now stands behind it. Otherwise it drifts away, even when the
+            // processes it stood for simply joined another crowd.
+            if carried.contains(&prev.actor.id) || live.iter().any(|r| r.body == prev.body) {
+                continue;
+            }
+            if self.spirits.iter().any(|(_, a)| a.id == prev.actor.id) {
+                continue;
+            }
+            if self.spirits.len() == SPIRITS {
+                self.spirits.pop_front();
+            }
+            let mut leaving = prev.actor.clone();
+            leaving.count = 0;
+            self.spirits.push_back((ms, leaving));
+        }
         self.positions = positions;
         self.live = live;
+        self.carried = carried;
+        self.trace(s.time, ms);
         self.last = Some((s.boot.clone(), s.time, ms));
+    }
+
+    /// One JSON line per update when MOCHIDA_TRACE names a file: which bodies
+    /// are drawn, which members they stand for, and which are drifting away.
+    /// Only diagnostics; nothing in the village reads it.
+    fn trace(&self, time: u64, ms: u64) {
+        let Some(path) = std::env::var_os("MOCHIDA_TRACE") else {
+            return;
+        };
+        use std::fmt::Write as _;
+        use std::io::Write as _;
+        let mut line = format!("{{\"time\":{time},\"ms\":{ms},\"live\":[");
+        for (i, r) in self.live.iter().enumerate() {
+            if i > 0 {
+                line.push(',');
+            }
+            let a = &r.actor;
+            let _ = write!(
+                line,
+                "{{\"body\":{},\"pid\":{},\"start\":{},\"kind\":{},\"count\":{},\"x\":{},\"y\":{},\"members\":{}}}",
+                r.body,
+                a.id.pid,
+                a.id.start,
+                a.kind,
+                a.count,
+                a.x,
+                a.y,
+                a.members.len()
+            );
+        }
+        line.push_str("],\"leaving\":[");
+        for (i, (_, a)) in self.spirits.iter().enumerate() {
+            if i > 0 {
+                line.push(',');
+            }
+            let _ = write!(line, "{{\"pid\":{},\"start\":{}}}", a.id.pid, a.id.start);
+        }
+        line.push_str("]}\n");
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = file.write_all(line.as_bytes());
+        }
     }
 
     /// Staggered cosmetic decisions. Every resident keeps its own cadence, so
@@ -1012,6 +1125,80 @@ mod tests {
     }
 
     #[test]
+    fn a_body_that_loses_its_slot_drifts_away_instead_of_vanishing() {
+        let mut s = chain(160);
+        for (i, p) in s.procs.iter_mut().enumerate() {
+            p.kind = if i < 80 { 0 } else { 3 };
+            p.app = None;
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        let before: Vec<Actor> = world
+            .visible(0, false)
+            .into_iter()
+            .filter(|a| a.count > 0)
+            .collect();
+        assert!(before.len() > 8);
+        let mut busier = s.clone();
+        for k in 0..40u32 {
+            let mut p = s.procs[0].clone();
+            p.id = Id {
+                pid: 4000 + k,
+                start: 4000 + u64::from(k),
+            };
+            p.kind = 4;
+            p.app = None;
+            busier.procs.push(p);
+        }
+        world.update(&busier, 2_000);
+        let drawn: HashSet<Id> = world.visible(2_000, false).iter().map(|a| a.id).collect();
+        for actor in &before {
+            // Still on screen as itself, folded into a crowd body, carried by a
+            // body that changed face, or drifting away: all explained.
+            let still = world.carried.contains(&actor.id)
+                || drawn.contains(&actor.id)
+                || index(&world.positions, actor.id).is_some();
+            let drifting = world.spirits.iter().any(|(_, a)| a.id == actor.id);
+            assert!(
+                still || drifting,
+                "{:?} left the village without a transition",
+                actor.id
+            );
+        }
+    }
+
+    #[test]
+    fn a_crowd_keeps_its_place_when_its_face_changes() {
+        let mut s = chain(60);
+        for p in &mut s.procs {
+            p.kind = 0;
+            p.app = None;
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        let first = world.visible(0, true).into_iter().find(|a| a.count > 1);
+        assert!(first.is_some(), "a crowd is drawn");
+        let Some(first) = first else { return };
+        let (face, x, y) = (first.id, first.x, first.y);
+        // The process that held the face exits while the crowd stays.
+        s.procs.retain(|p| p.id != face);
+        world.update(&s, 1_000);
+        let crowd = world
+            .visible(1_000, true)
+            .into_iter()
+            .find(|a| a.count > 1 && a.kind == first.kind);
+        assert!(crowd.is_some(), "the crowd is still drawn");
+        let Some(crowd) = crowd else { return };
+        assert_ne!(crowd.id, face, "the face is a different process now");
+        assert!(
+            (crowd.x - x).abs() <= 150 && (crowd.y - y).abs() <= 150,
+            "the creature keeps its place instead of jumping: {:?} -> {:?}",
+            (x, y),
+            (crowd.x, crowd.y)
+        );
+    }
+
+    #[test]
     fn a_full_village_still_makes_room_for_a_new_kind() {
         let mut settled = [0; 8];
         settled[0] = LIVE;
@@ -1279,20 +1466,29 @@ mod tests {
         let mut world = World::default();
         world.update(&s, 0);
         world.place(&s, 100, |_| MOLE);
-        let display = world.display(400, false);
+        let display: Vec<_> = world
+            .display(400, false)
+            .into_iter()
+            .filter(|a| a.count > 0)
+            .collect();
         assert_eq!(display.len(), LIVE);
         assert_eq!(
             display.iter().map(|a| a.count).sum::<usize>(),
             s.procs.len()
         );
-        let positions: HashSet<_> = world
+        let standing: Vec<_> = world
             .display(400, true)
-            .iter()
-            .map(|a| (a.x, a.y))
+            .into_iter()
+            .filter(|a| a.count > 0)
             .collect();
+        let positions: HashSet<_> = standing.iter().map(|a| (a.x, a.y)).collect();
         assert_eq!(positions.len(), LIVE);
         assert!(positions.iter().all(|p| p.1 > 430));
-        let mut detailed = world.visible(400, false);
+        let mut detailed: Vec<_> = world
+            .visible(400, false)
+            .into_iter()
+            .filter(|a| a.count > 0)
+            .collect();
         assert!(detailed.iter().any(|a| a.members.len() > 100));
         for a in &mut detailed {
             a.members.clear();
@@ -1411,7 +1607,11 @@ mod tests {
         let old = world.visible(0, true);
         s.procs.extend((36..=100).map(process));
         world.update(&s, 1000);
-        let new = world.visible(1000, true);
+        let new: Vec<_> = world
+            .visible(1000, true)
+            .into_iter()
+            .filter(|a| a.count > 0)
+            .collect();
         assert_eq!(new.len(), LIVE);
         assert_eq!(new.iter().map(|a| a.count).sum::<usize>(), 100);
         for a in new {

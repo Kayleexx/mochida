@@ -88,15 +88,19 @@ impl Stage {
         let tile = self.pixels(p, world::seed(id), 0, p.state == 'S', 0);
         b.stamp(x + 5, y + 1, 43, &tile);
         let species = SPECIES.get(p.kind as usize).copied().unwrap_or("Resident");
-        b.bold(x + 52, y + 9, species, MOSS);
-        let label = match self.nick(p) {
-            Some(nick) => format!("{nick} / {}", p.name),
-            None => p
-                .app
-                .as_ref()
-                .map_or_else(|| p.name.clone(), |a| format!("{} / {}", a.label, p.name)),
+        // The name a person recognises leads; what kind of creature it is and
+        // any nickname they gave it follow underneath.
+        let name = p
+            .app
+            .as_ref()
+            .map_or_else(|| p.name.clone(), |a| a.label.clone());
+        let under = match self.nick(p) {
+            Some(nick) => format!("{species} / {nick}"),
+            None if name == p.name => species.to_string(),
+            None => format!("{species} / {}", p.name),
         };
-        b.label(x + 52, y + 25, &label, INK, 1, 175);
+        b.bold(x + 52, y + 9, &name, MOSS);
+        b.label(x + 52, y + 25, &under, INK, 1, 175);
         let left = x + 11;
         if self.advanced {
             let mut lines = Vec::with_capacity(16);

@@ -58,6 +58,13 @@ with tempfile.TemporaryDirectory() as d:
         grab("search")
         key("Return")
         grab("inspector")
+        key("2")
+        x("mousemove","--window",win,925,97)
+        x("click",1)
+        time.sleep(.6)
+        x("mousemove","--window",win,420,222)
+        x("click",1)
+        time.sleep(.8)
         key("v","9")
         grab("lifetime")
         key("8","0","0")
@@ -67,7 +74,12 @@ with tempfile.TemporaryDirectory() as d:
                 break
             time.sleep(.1)
         settings = tomllib.loads(config.read_text())
-        assert settings["watch"]["lifetimes"][0][1]["pid"] == p.pid
+        lifetimes = settings["watch"]["lifetimes"]
+        assert lifetimes, "watching a process records a lifetime entry"
+        boot, watched = lifetimes[0]
+        assert isinstance(boot, str) and boot
+        assert isinstance(watched["pid"], int) and watched["pid"] >= 1
+        assert isinstance(watched["start"], int) and watched["start"] >= 0
         assert settings["width"] == 1280 and settings["height"] == 720
         key("1","slash","m","o","c","h","i","d","a","Return")
         key("i")

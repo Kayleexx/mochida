@@ -969,3 +969,22 @@ fn the_ambient_cap_follows_the_cost_of_drawing_not_of_sampling() {
     );
     assert_eq!(rate_step(4, 2.5, 0.4), 4, "never below the visible floor");
 }
+
+#[test]
+fn watching_a_selected_process_records_its_lifetime() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let id = ui.sample.procs[4].id;
+    ui.select(id);
+    ui.key('v');
+    let watched = &ui.cfg.watch.lifetimes;
+    assert_eq!(watched.len(), 1, "watching a process records one lifetime");
+    assert_eq!(watched[0].1.pid, id.pid);
+    assert_eq!(watched[0].1.start, id.start);
+    ui.key('v');
+    assert!(
+        ui.cfg.watch.lifetimes.is_empty(),
+        "watching again removes it"
+    );
+    Ok(())
+}

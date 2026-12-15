@@ -277,7 +277,8 @@ rows = [
     "| --- | --- | --- |",
 ]
 for r in results:
-    rows.append(f"| {r['tag']} | {r['what']} | {'pass' if r['alive'] else 'FAIL'} {r['note']} |")
+    ok = r.get("ok", r["alive"])
+    rows.append(f"| {r['tag']} | {r['what']} | {'pass' if ok else 'FAIL'} {r['note']} |")
 (out / "matrix.md").write_text("\n".join(rows) + "\n")
 bad = [r for r in results if not r.get("ok", r["alive"])]
 print(f"\n{len(results)} stops, {len(bad)} failures")
