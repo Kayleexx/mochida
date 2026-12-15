@@ -1254,7 +1254,7 @@ mod tests {
     }
 
     #[test]
-    fn a_group_keeps_the_body_it_already_had() {
+    fn a_group_keeps_the_body_it_already_had() -> std::result::Result<(), &'static str> {
         let mut world = World::default();
         let mut s = chain(35);
         // Two processes of one family: the older one stands for the family.
@@ -1271,7 +1271,7 @@ mod tests {
             .iter()
             .find(|a| a.id == s.procs[4].id || a.count > 1)
             .map(|a| (a.kind, a.x, a.y))
-            .expect("the family has a body");
+            .ok_or("the family has a body")?;
         // A younger member of the same family joins later, so it sorts after the
         // oldest and the face of the group must not move.
         s.procs.push(Proc {
@@ -1295,8 +1295,9 @@ mod tests {
         let after = later
             .iter()
             .find(|a| (a.kind, a.x, a.y) == editor)
-            .expect("the same body stands in the same place");
+            .ok_or("the same body stands in the same place")?;
         assert!(after.count >= 2, "the newcomer joined that body");
+        Ok(())
     }
 
     #[test]
