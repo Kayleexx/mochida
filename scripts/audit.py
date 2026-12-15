@@ -112,61 +112,73 @@ with tempfile.TemporaryDirectory() as d:
         step("04-treat", "Drop a treat from the popover", lambda: key("2"))
         step("05-ball", "Put down the ball", lambda: key("3"))
         step("06-bell", "Ring the village bell", lambda: key("4"))
-        step("07-pet", "Pet a resident with the pet tool", lambda: key("1"))
+        step("07-pet", "Pick the pet tool", lambda: key("1"))
         step("08-popover-closed", "Close the care popover", lambda: key("o"))
         step("09-zen", "Zen mode hides the interface", lambda: key("period"))
         step("10-zen-restore", "Zen restored with the same key", lambda: key("period"))
-        step("11-residents", "Residents, applications mode", lambda: key("2"))
-        step("12-processes", "Residents, processes mode", lambda: key("b"))
-        step("13-services", "Residents, services mode", lambda: key("b"))
+        step("11-residents", "Residents opens", lambda: key("2"))
+        step("12-apps", "Applications mode by button", lambda: click(827, 97))
+        step("13-processes", "Processes mode by button", lambda: click(925, 97))
         step("14-sort-cpu", "Sort by CPU", lambda: key("a"))
         step("15-sort-memory", "Sort by memory", lambda: key("m"))
         step("16-sort-next", "Cycle the sort column", lambda: key("t"))
         step("17-dense", "Dense row layout", lambda: key("d"))
         step("18-filter", "Cycle the species filter", lambda: key("f"))
-        step("19-filter-all", "Back to every species", lambda: [key("f") for _ in range(8)] and None)
-        step("20-find", "Search for a process name", lambda: (key("slash"), type_text("mochida"), key("Return")))
-        step("21-frozen", "Freeze the list while sampling continues", lambda: key("space"))
-        step("22-unfrozen", "Unfreeze", lambda: key("space"))
-        step("23-context", "Row actions menu", lambda: key("o"))
-        step("24-context-closed", "Close the actions menu", lambda: key("Escape"))
-        step("25-watch", "Watch a resident", lambda: (key("Down"), key("v")))
-        step("26-favourite", "Favourite a resident", lambda: key("y"))
-        step("27-rename", "Give a family a nickname", lambda: (key("n"), type_text("Tom"), key("Return")))
-        step("28-lineage", "Open a resident's family lineage", lambda: (key("2"), key("Down"), key("g")))
-        step("29-departed", "Departed residents view", lambda: (key("2"), key("j")))
-        step("30-profile", "Resident profile and resource graph", lambda: (key("Escape"), key("2"), key("Down")))
-        step("31-advanced", "Fold technical detail open", lambda: key("i"))
-        step("32-dex", "Petdex discoveries", lambda: key("3"))
-        step("33-packs", "Sprite packs", lambda: key("5"))
-        step("34-awards", "Achievements", lambda: key("y"))
-        step("35-journal", "Journal categories", lambda: (key("4"), key("f")))
-        step("36-diary", "Diary of recorded days", lambda: key("u"))
-        step("37-overview", "Resource overview", lambda: key("e"))
-        step("38-diagnosis", "System health", lambda: key("z"))
-        step("39-health-detail", "Health evidence detail", lambda: key("i"))
-        step("40-summary", "Session summary", lambda: key("exclam"))
-        step("41-events", "Raw sample events", lambda: key("7"))
-        step("42-options", "Village options", lambda: key("6"))
-        step("43-preferences", "Preferences list", lambda: key("8"))
-        step("44-preference-toggle", "Toggle a preference", lambda: key("l"))
-        step("45-preferences-saved", "Save preferences", lambda: key("0"))
-        step("46-watches", "Watch manager", lambda: key("9"))
-        step("47-help", "Shortcut help", lambda: key("question"))
-        step("48-back-to-village", "Back to the village", lambda: key("1"))
+        step("19-filter-all", "Back to every species", lambda: [key("f") for _ in range(8)])
+        step(
+            "20-find",
+            "Search for a process name",
+            lambda: (key("slash"), type_text("python"), key("Return")),
+        )
+        step("21-find-cleared", "Clear the search", lambda: (key("slash"), key("Return")))
+        step("22-frozen", "Freeze the list while sampling continues", lambda: key("space"))
+        step("23-unfrozen", "Unfreeze", lambda: key("space"))
+        step(
+            "24-profile",
+            "Selecting a process opens its card",
+            lambda: click(400, 222),
+            wants_card=True,
+        )
+        step("25-advanced", "Technical detail in the card", lambda: key("i"), wants_card=True)
+        step("26-card-closed", "Escape goes back to the list", lambda: key("Escape"))
+        step("27-context", "Row actions menu", lambda: key("o"))
+        step("28-context-closed", "Close the actions menu", lambda: key("Escape"))
+        step("29-selected", "Select a resident row again", lambda: click(400, 222))
+        step("30-watch", "Watch the selected resident", lambda: key("v"))
+        step("31-watches", "Watch manager lists it", lambda: key("9"))
+        step("32-favourite", "Favourite a resident in Petdex", lambda: (key("2"), click(400, 222), key("y")))
+        step("33-rename", "Give a family a nickname", lambda: (key("n"), type_text("Tom"), key("Return")))
+        step("34-lineage", "Open a resident's family lineage", lambda: key("g"))
+        step("35-departed", "Departed residents view", lambda: (key("2"), key("j")))
+        step("36-dex", "Petdex discoveries", lambda: key("3"))
+        step("37-packs", "Sprite packs", lambda: key("5"))
+        step("38-awards", "Achievements", lambda: key("y"))
+        step("39-journal", "Journal categories", lambda: (key("4"), key("f")))
+        step("40-diary", "Diary of recorded days", lambda: key("u"))
+        step("41-overview", "Resource overview", lambda: key("e"))
+        step("42-diagnosis", "System health", lambda: key("z"))
+        step("43-health-detail", "Health evidence detail", lambda: key("i"))
+        step("44-summary", "Session summary", lambda: key("exclam"))
+        step("45-events", "Raw sample events", lambda: key("7"))
+        step("46-options", "Village options", lambda: key("6"))
+        step("47-preferences", "Preferences list", lambda: key("8"))
+        step("48-preference-toggle", "Toggle a preference", lambda: key("l"))
+        step("49-preferences-saved", "Save preferences, twice because the app asks", lambda: (key("0"), key("0")))
+        step("50-help", "Shortcut help", lambda: key("question"))
+        step("51-back-to-village", "Back to the village", lambda: key("1"))
 
         # Churn: half the harness children leave while the village is visible.
         for child in leaves:
             child.terminate()
         for child in leaves:
             child.wait(timeout=5)
-        step("49-after-churn", "Village three seconds after twenty processes left", lambda: time.sleep(3))
-        step("50-still-live", "Village after the churn settles", lambda: time.sleep(2))
+        step("52-after-churn", "Village three seconds after twenty processes left", lambda: time.sleep(3))
+        step("53-still-live", "Village after the churn settles", lambda: time.sleep(2))
 
         settings = config(d)
         results.append(
             {
-                "tag": "51-config",
+                "tag": "54-config",
                 "what": f"Preferences saved: {sorted(settings)[:6]}",
                 "alive": bool(settings),
                 "captured": False,
@@ -174,12 +186,22 @@ with tempfile.TemporaryDirectory() as d:
             }
         )
 
-        step("52-quit", "Quit with q", lambda: key("q"))
-        time.sleep(1.5)
+        results.append(
+            {
+                "tag": "55-quit",
+                "what": "Quit with q",
+                "alive": True,
+                "captured": False,
+                "moved": None,
+                "note": "",
+            }
+        )
+        key("q")
+        time.sleep(2)
         quit_ok = p.poll() == 0
         results.append(
             {
-                "tag": "53-shutdown",
+                "tag": "56-shutdown",
                 "what": "Clean exit on quit",
                 "alive": quit_ok,
                 "captured": False,
@@ -193,10 +215,10 @@ with tempfile.TemporaryDirectory() as d:
             win = run("xdotool", "search", "--sync", "--name", "^mochida$").splitlines()[0]
             x("windowfocus", win)
             time.sleep(3)
-            grab("54-restart")
+            grab("57-restart")
             results.append(
                 {
-                    "tag": "54-restart",
+                    "tag": "57-restart",
                     "what": "Restart keeps the village, names and favourites",
                     "alive": q.poll() is None,
                     "captured": True,

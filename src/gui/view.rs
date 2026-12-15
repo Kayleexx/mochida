@@ -238,6 +238,15 @@ impl Stage {
                     if cx >= px && cx < px + 25 && cy >= y + 27 && cy < y + 52 {
                         guide = Some((k, known.contains(&k)))
                     }
+                    // The window only redraws when the pointer crosses a hit,
+                    // and these icons are the whole guide, so they register one.
+                    self.hits.push(Hit {
+                        i: px,
+                        j: y + 27,
+                        w: 25,
+                        h: 25,
+                        action: Action::Idle,
+                    });
                 }
                 let title = if self.dex.iter().any(|e| e.max_age >= 604800) {
                     "The Immortal"
