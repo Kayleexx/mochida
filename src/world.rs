@@ -529,7 +529,8 @@ impl Resident {
     /// A body that has lost its place walks out of the village before it is
     /// gone. It keeps its face, its members and the position it was drawn at.
     fn begin_departure(&mut self, ms: u64) {
-        let from = self.mind.position(ms, self.home);
+        let drawn = self.mind.position(ms, self.home);
+        let from = (drawn.0 + self.nudge.0, drawn.1 + self.nudge.1);
         self.life = Life::Departing;
         self.actor.x = from.0;
         self.actor.y = from.1;
@@ -554,6 +555,7 @@ impl Resident {
         self.home = prev.home;
         self.personality = prev.personality;
         self.life = prev.life;
+        self.nudge = prev.nudge;
         self.actor.mood = prev.actor.mood;
         self.actor.routine = prev.actor.routine;
     }
@@ -585,7 +587,9 @@ impl Resident {
         match self.state {
             'T' | 't' => 0.0,
             'D' => 0.6,
-            _ => (if self.actor.sleep { 0.45 } else { 1.25 }) + self.cpu.sqrt() * 0.22,
+            // A sleeping process still has an awake-looking creature: the pace
+            // of the walk is cosmetic, not a claim about the process state.
+            _ => 1.25 + self.cpu.sqrt() * 0.22,
         }
     }
 
@@ -1196,7 +1200,8 @@ impl World {
         if reduced {
             return Some((resident.actor.x, resident.actor.y));
         }
-        Some(resident.mind.position(ms, resident.home))
+        let walk = resident.mind.position(ms, resident.home);
+        Some((walk.0 + resident.nudge.0, walk.1 + resident.nudge.1))
     }
 
     pub fn residents(&self) -> usize {
