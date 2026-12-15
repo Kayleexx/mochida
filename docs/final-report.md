@@ -19,11 +19,16 @@ row says otherwise. Long-form evidence lives in [performance](performance.md),
 | Rest cost 0.55% of a core | Above the 0.5% target | Rest poll every two seconds, immediate wake on return | measured 0.40% |
 | Night glow cost 2.15 ms/frame | Night was twice the frame cost of day | Fixed-point reciprocals | `effects_are_world_anchored_and_clip_at_zoom` |
 | Sprite and landscape work per frame | 820 µs frames | Cached sprites, source-column terrain copy, per-sample index, damage present | 725-752 µs frames at a higher rate |
+| Churn run grew 8,660 KiB of resident memory | The 60-minute soak flagged its own largest number as a failure | Attributed by massif, per-mapping accounting and internal counters to warmup plus a sample trail sized for 24 samples when only the newest is read; trail now 8, sprite cache 96 | `MOCHIDA_MEM=1` churn runs: 25,188 KiB, growth 2,180 KiB, every collection flat |
+| A family could not be named | Every resident was identified by PID and process name only | `N` names the application family, stored in config, bounded at 64 names | `nicknames_follow_the_application_family_and_survive_a_restart` |
+| No way to see only the village | The header, navigation and inspector always took screen space | Zen mode on `.`, one clickable restore line | `zen_mode_hides_the_chrome_and_offers_a_way_back` |
 
 ## Final commits
 
 * `main`: merge of #3 at `2d359b9` (hardening pass, head `d4ef461`).
-* `feature/living-village`: this pass, merged to `main` as `bc84de2`.
+* `feature/living-village`: merged to `main` as `bc84de2`.
+* `feature/final-pass`: nicknames, zen mode and the resident-memory reduction,
+  on top of `64e4c96`.
 * Preceding work: `d21db10` (repairs), `14c40e2` (hardening), `ccc6661` (soak
   guard), `e6a2914`..`6bfd9fc` (living village), `b1fb14f`.. (this pass).
 
@@ -51,31 +56,45 @@ honest. Nothing in this repository claims otherwise.
 
 ## Actual benchmark results
 
-Qualification matrix (`scripts/matrix.py`, 15 s per scenario, ~300 processes):
+Qualification matrix (`scripts/matrix.py`, 15 s per scenario, ~300 processes) on
+this final tree, run on an otherwise idle machine:
 
 | scenario | CPU | fps | frame p50 | frame p95 | RSS |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| idle village | 1.86% | 8.0 | 752 µs | 840 µs | 20,908 KiB |
-| autonomous movement | 2.13% | 4.8 | 802 µs | 910 µs | 21,584 KiB |
-| petting and treats | 2.07% | 4.0 | 790 µs | 944 µs | 21,792 KiB |
-| bell gathering | 2.06% | 5.0 | 746 µs | 1,034 µs | 21,808 KiB |
-| night | 2.00% | 4.0 | 643 µs | 912 µs | 21,672 KiB |
-| continuous interaction | 4.35% | 29.7 | 725 µs | 947 µs | 22,000 KiB |
-| churn | 4.16% | 29.7 | 765 µs | 1,084 µs | 21,240 KiB |
-| pocket | 2.20% | 4.0 | 86 µs | 108 µs | 17,244 KiB |
-| reduced motion | 1.66% | — | — | — | 21,680 KiB |
-| low power | 1.33% | 6.0 | 662 µs | 782 µs | 20,484 KiB |
-| rest | 0.67% (0.40% after the poll change, one 40 s run) | — | — | — | ~20,800 KiB |
-| headless | 1.60% | — | — | — | 9,068 KiB |
+| idle village | 1.90% | 6.8 | 792 µs | 939 µs | 20,700 KiB |
+| autonomous movement | 1.95% | 5.0 | 729 µs | 953 µs | 21,572 KiB |
+| continuous interaction | 4.64% | 29.7 | 700 µs | 851 µs | 21,448 KiB |
+| petting and treats | 2.12% | 5.0 | 842 µs | 1,024 µs | 21,384 KiB |
+| bell gathering | 2.05% | 5.0 | 776 µs | 970 µs | 21,376 KiB |
+| night | 1.95% | 4.2 | 687 µs | 842 µs | 21,440 KiB |
+| churn | 3.91% | 29.8 | 632 µs | 827 µs | 21,132 KiB |
+| pocket | 1.85% | 4.0 | 74 µs | 104 µs | 16,888 KiB |
+| reduced motion | 1.80% | — | — | — | 21,456 KiB |
+| low power | 1.60% | 6.0 | 765 µs | 979 µs | 20,960 KiB |
+| rest | 0.50% | 22.4 | 355 µs | 425 µs | 21,000 KiB |
+| headless | 1.45% | — | — | — | 9,236 KiB |
 
-Memory in steady state, eight-minute controls at a fixed population of 200
-children with the archive enabled, sampled every 15 s:
+Every scenario recorded zero observation gaps. The two interaction scenarios
+run as bounded bursts and are the only ones above 2% of a core; rest reads
+0.50%, at the 0.5% line rather than clearly under it, and up to 0.67% in some
+runs. Input-to-present in the interaction burst has a median of 19.8 ms and in
+the pocket 272 µs.
+
+Memory in steady state, pre-change controls at a fixed population of 200
+children with the archive enabled, sampled every 15 s (superseded by the
+post-change figures below):
 
 | window | screen | history | RSS settled | notes |
 | --- | --- | --- | ---: | --- |
 | 1,280x720 | 1,280x720 | on | 26,028 KiB | first reached at 319 s, unchanged at 365 s |
 | 1,440x900 | 1,440x900 | on | 27,280 KiB | flat from 319 s to 486 s |
 | 1,280x720 | 1,280x720 | off | 24,796 KiB | flat from 197 s to 486 s |
+
+Churn runs after the memory work, with `MOCHIDA_MEM=1` internal counters:
+
+| workload | trail | sprites | dex | live | RSS | growth over the run |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| churn, 9 min, default window | 8 | 16–80 | 70 | 36 | 25,188–25,716 KiB | 2,180 KiB |
 
 The two controls above were taken before this pass's memory work. After it, the
 same default workload (1,280x720, archive on, 200 children churning) measures
