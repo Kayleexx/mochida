@@ -501,9 +501,6 @@ struct App {
     cover: (usize, i64),
     frame_us: u64,
     burst: Option<Instant>,
-    rate_cap: u32,
-    own: Option<(u64, Instant)>,
-    own_cpu: f32,
     hidden: bool,
     dirty: bool,
     redraw: Redraw,
@@ -1126,37 +1123,6 @@ fn ambient_frames(ceiling: u32, frame_us: u64, adaptive: bool) -> u32 {
 const RATE_FLOOR: u32 = 4;
 
 impl App {
-    /// Our own share of one core, read once per sample, so the frame rate can
-    /// hold the budget on this machine instead of a rate assumed at build time.
-    fn observe_own(&mut self) {
-        let ticks = std::fs::read("/proc/self/stat").ok().and_then(|data| {
-            let text = std::str::from_utf8(&data).ok()?;
-            let rest = text.rsplit_once(')')?.1;
-            let mut fields = rest.split_whitespace();
-            let utime: u64 = fields.nth(11)?.parse().ok()?;
-            let stime: u64 = fields.next()?.parse().ok()?;
-            Some(utime + stime)
-        });
-        let now = Instant::now();
-        if let (Some(ticks), Some((last, at))) = (ticks, self.own) {
-            let elapsed = now.saturating_duration_since(at).as_secs_f32();
-            if elapsed >= 0.5 {
-                let load = 100. * (ticks.saturating_sub(last)) as f32 / 100. / elapsed;
-                self.own_cpu = self.own_cpu * 0.6 + load * 0.4;
-                self.rate_cap = if self.own_cpu >= 1.9 {
-                    self.rate_cap.saturating_sub(1).max(RATE_FLOOR)
-                } else if self.own_cpu <= 1.2 {
-                    self.rate_cap.saturating_add(1).min(30)
-                } else {
-                    self.rate_cap
-                };
-                self.own = Some((ticks, now));
-            }
-        } else if let Some(ticks) = ticks {
-            self.own = Some((ticks, now));
-        }
-    }
-
     fn ambient_rate(&self) -> Option<u32> {
         let u = &self.ui;
         let active = !u.resting
@@ -1176,7 +1142,7 @@ impl App {
         Some(if self.compact {
             ceiling
         } else {
-            ambient_frames(ceiling, self.frame_us, u.cfg.adaptive)
+            ambient_frames(ceiling.min(u.rate_cap), self.frame_us, u.cfg.adaptive)
         })
     }
     /// Interaction keeps the full rate briefly, then the ambient guard resumes.
@@ -1209,6 +1175,9 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         past_cpu: vec![],
         previous_land: None,
         sprites: std::collections::HashMap::new(),
+        rate_cap: 8,
+        own: None,
+        own_cpu: 0.,
 
         parts: std::env::var_os("MOCHIDA_TIMING").map(|_| [0; 8]),
         lookup: std::collections::HashMap::new(),
@@ -1308,9 +1277,6 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         cover: (0, 0),
         frame_us: 800,
         burst: None,
-        rate_cap: 8,
-        own: None,
-        own_cpu: 0.,
         hidden: false,
         dirty: true,
         redraw: Redraw::default(),
@@ -1472,6 +1438,9 @@ struct Stage {
     past_cpu: Vec<Option<f32>>,
     previous_land: Option<(Vec<u32>, Instant)>,
     sprites: std::collections::HashMap<u64, [u32; 576]>,
+    rate_cap: u32,
+    own: Option<(u64, Instant)>,
+    own_cpu: f32,
 
     parts: Option<[u64; 8]>,
     lookup: std::collections::HashMap<Id, u32>,
@@ -1540,6 +1509,37 @@ struct Stage {
     view: (i32, i32, i32, i32, i32),
 }
 impl Stage {
+    /// Our own share of one core, read once per sample, so the frame rate can
+    /// hold the budget on this machine instead of a rate assumed at build time.
+    fn observe_own(&mut self) {
+        let ticks = std::fs::read("/proc/self/stat").ok().and_then(|data| {
+            let text = std::str::from_utf8(&data).ok()?;
+            let rest = text.rsplit_once(')')?.1;
+            let mut fields = rest.split_whitespace();
+            let utime: u64 = fields.nth(11)?.parse().ok()?;
+            let stime: u64 = fields.next()?.parse().ok()?;
+            Some(utime + stime)
+        });
+        let now = Instant::now();
+        if let (Some(ticks), Some((last, at))) = (ticks, self.own) {
+            let elapsed = now.saturating_duration_since(at).as_secs_f32();
+            if elapsed >= 0.5 {
+                let load = 100. * (ticks.saturating_sub(last)) as f32 / 100. / elapsed;
+                self.own_cpu = self.own_cpu * 0.6 + load * 0.4;
+                self.rate_cap = if self.own_cpu >= 1.9 {
+                    self.rate_cap.saturating_sub(1).max(RATE_FLOOR)
+                } else if self.own_cpu <= 1.2 {
+                    self.rate_cap.saturating_add(1).min(30)
+                } else {
+                    self.rate_cap
+                };
+                self.own = Some((ticks, now));
+            }
+        } else if let Some(ticks) = ticks {
+            self.own = Some((ticks, now));
+        }
+    }
+
     /// Section timers for `MOCHIDA_TIMING`, so a slow frame can be attributed
     /// to the layer that caused it instead of guessed at.
     pub(super) fn part(&mut self, slot: usize, started: std::time::Instant) {
@@ -1751,6 +1751,7 @@ impl Stage {
                     self.feed.push(&s);
                     self.stale = false;
                     self.received = Instant::now();
+                    self.observe_own();
                     let guard = self.slow;
                     if let Some(cpu) = s.procs.iter().find(|p| p.kind == 7).and_then(|p| p.cpu) {
                         self.budget = (self.budget
