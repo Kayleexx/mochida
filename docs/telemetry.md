@@ -1,5 +1,18 @@
 # Linux telemetry
 
+See [live comparisons](accuracy.md), [system providers](system.md),
+[application identification](identity.md) and [watch conditions](watch.md).
+Identity resolution runs on the sampling thread after process reconciliation.
+`identity_incomplete` is informational: an unrelated probe failure need not
+invalidate a known family. `uncertain_families` lists sorted unique opaque
+keys whose earlier members lost attribution while still listed. This includes
+PIDs whose stale rows have aged out. `Sample::family_uncertain` checks these
+keys or global `enumeration_incomplete`; older frames default to an empty
+list and false. No flag certifies that every process has an application name.
+An outright enumeration failure returns an error, not a partial sample;
+recovery starts a new baseline. `observed_at` is the local monotonic scan
+start and is not serialized.
+
 `telemetry::Collector::new(sensitivity, gpu_interval)` creates a synchronous,
 read-only collector. Call `sample()` on the sampling worker, not for each frame.
 One successful call returns a `Sample` with Unix time in seconds, collection
@@ -15,7 +28,7 @@ up to four seconds between full probes. A stat-only scan uses one direct file
 read and reports no disk rate; the next full probe divides by the actual
 interval between disk counter reads. Gaps and DRM probes bypass this shortcut.
 
-The collector opens each numeric `/proc` directory once, then opens files
+For a full process probe the collector opens its numeric `/proc` directory, then opens files
 relative to that descriptor. An exit can invalidate a read, but a later process
 with the same PID cannot supply the missing files through the old descriptor.
 These reads still aren't atomic: state and counters can change during a scan.
@@ -31,8 +44,9 @@ These reads still aren't atomic: state and counters can change during a scan.
 RSS is a kernel estimate of resident pages, converted with the runtime page
 size. It includes shared pages, so it isn't uniquely owned memory and summing
 rows doesn't measure physical RAM in use. Missing optional fields are `None`,
-not zero. The collector never reads command lines, executable paths or
-environments. Species are heuristics using the short comm, kernel thread flag,
+not zero. Only the identity resolver reads executable links. The collector
+never reads command lines or environments. Species are heuristics using
+the short comm, kernel thread flag,
 zombie state, self PID and confirmed DRM activity. A name match is not evidence
 of GPU use or of the identity of an executable.
 
@@ -55,12 +69,15 @@ detectable. Parent PID is the observed value, not a persistent foreign key.
 
 The initial discovery is summarized. Later events say *first observed* and
 *no longer observed*: a disappearance need not mean an exit. Polling misses
-lifetimes and transitions between scans. A PID listed but unreadable retains
-its last record, marked stale with rates cleared, for up to three scans.
-Permission restrictions and invalid records are counted separately; missing
-optional metrics don't imply a failed scan. A complete enumeration failure,
-empty scan, or more than 65,536 PIDs returns an error rather than synthesizing
-mass exits. The caller should mark its previous view stale on error.
+lifetimes and transitions between scans. A PID whose record cannot be read
+(`EACCES`, unparsable) retains its last record, marked stale with rates
+cleared, for up to three scans; a record that has vanished between enumeration
+and read (`ENOENT`) is a departure in that scan, because the entry can only be
+gone. Permission restrictions and invalid records are counted separately;
+missing optional metrics don't imply a failed scan. A complete enumeration
+failure, empty scan, or more than 65,536 PIDs returns an error rather than
+synthesizing mass exits. The caller should mark its previous view stale on
+error.
 
 The next good scan after failure, a pause over 30 seconds, a nonpositive
 interval or a discrepancy of 250 ms or more between monotonic and boot-time

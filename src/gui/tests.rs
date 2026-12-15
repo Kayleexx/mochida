@@ -34,6 +34,279 @@ fn scene(path: PathBuf) -> Result<Stage> {
     s.apply(Arc::new(sample(100)), true);
     Ok(s)
 }
+
+fn painted_row(ui: &Stage, n: usize) -> Result<Action> {
+    ui.hits
+        .iter()
+        .filter(|hit| hit.w > 350 && hit.j >= 100)
+        .nth(n)
+        .map(|h| h.action)
+        .ok_or_else(|| "missing painted row".into())
+}
+
+#[test]
+fn exit_between_paint_and_click_does_not_select_row_zero() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.mode(Mode::Processes);
+    ui.draw(&mut Canvas::new(640, 360));
+    let action = painted_row(&ui, 2)?;
+    assert_eq!(ui.list.rows[2].id.map(|i| i.pid), Some(3));
+    let mut next = sample(100);
+    next.procs.remove(2);
+    ui.apply(Arc::new(next), false);
+    ui.action(action);
+    assert_eq!(ui.selected, None);
+    assert!(ui.notice.contains("no longer"));
+    Ok(())
+}
+
+#[test]
+fn reuse_and_reboot_never_redirect_a_search_result() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for reboot in [false, true] {
+        let mut ui = scene(tmp.path().into())?;
+        ui.key('/');
+        ui.query = "guest-78".into();
+        ui.draw(&mut Canvas::new(640, 360));
+        let action = painted_row(&ui, 0)?;
+        let mut next = sample(100);
+        if reboot {
+            next.boot = "other".into()
+        } else {
+            next.procs[77].id.start = 999
+        }
+        ui.apply(Arc::new(next), false);
+        ui.action(action);
+        assert_eq!(ui.selected, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_contributors_keep_the_drawn_identity() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut s = sample(5);
+    s.procs[2].cpu = Some(150.);
+    let id = s.procs[2].id;
+    ui.apply(Arc::new(s.clone()), false);
+    ui.key('e');
+    ui.draw(&mut Canvas::new(640, 360));
+    let action = painted_row(&ui, 0)?;
+    s.procs[1].cpu = Some(200.);
+    ui.apply(Arc::new(s), false);
+    ui.action(action);
+    assert_eq!(ui.selected, Some(id));
+    Ok(())
+}
+#[test]
+fn stale_press_across_a_redraw_or_filter_is_cancelled() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut b = Canvas::new(640, 360);
+    ui.mode(Mode::Processes);
+    ui.list.sort = Sort::Cpu;
+    ui.draw(&mut b);
+    let old = painted_row(&ui, 2)?;
+    let hit = ui
+        .hits
+        .iter()
+        .find(|h| h.action == old)
+        .ok_or("missing hit")?;
+    ui.cursor = (hit.i + 3, hit.j + 3);
+    ui.press();
+    let mut next = sample(100);
+    next.procs[4].cpu = Some(140.);
+    ui.apply(Arc::new(next), false);
+    ui.draw(&mut b);
+    ui.release();
+    assert_eq!(ui.selected, None);
+    let old = painted_row(&ui, 2)?;
+    ui.key('f');
+    ui.action(old);
+    assert_eq!(ui.selected, None);
+    ui.draw(&mut b);
+    let old = painted_row(&ui, 1)?;
+    ui.key('4');
+    ui.action(old);
+    assert!(ui.tab == Tab::Feed && ui.story.is_none());
+    Ok(())
+}
+#[test]
+fn removing_a_family_never_expands_its_replacement() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let family = |key: &str| {
+        let mut s = sample(2);
+        for p in &mut s.procs {
+            p.app = Some(crate::identity::AppId {
+                key: key.into(),
+                label: "Browser".into(),
+                ..Default::default()
+            })
+        }
+        Arc::new(s)
+    };
+    ui.apply(family("a"), false);
+    ui.mode(Mode::Apps);
+    ui.draw(&mut Canvas::new(640, 360));
+    let old = painted_row(&ui, 0)?;
+    ui.apply(family("b"), false);
+    ui.action(old);
+    assert!(ui.notice.contains("family"));
+    assert_eq!(ui.rows().len(), 1);
+    assert!(!ui.list.rows[0].expanded);
+    assert!(ui.input.lost);
+    Ok(())
+}
+#[test]
+fn watch_removal_uses_the_painted_key() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.cfg.watch.families = vec!["foo".into(), "bar".into()];
+    ui.key('9');
+    ui.draw(&mut Canvas::new(640, 360));
+    let first = painted_row(&ui, 0)?;
+    ui.action(first);
+    ui.action(first);
+    assert_eq!(ui.cfg.watch.families, ["bar"]);
+    Ok(())
+}
+#[test]
+fn companion_cannot_activate_a_hidden_view() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.cfg.watch.families = vec!["kept".into()];
+    ui.open(Tab::Watches);
+    ui.companion = true;
+    ui.key('0');
+    ui.activate();
+    assert_eq!(ui.cfg.watch.families, ["kept"]);
+    assert!(ui.tab == Tab::Watches && !ui.companion);
+    ui.companion = true;
+    ui.activate();
+    assert_eq!(ui.cfg.watch.families, ["kept"]);
+    assert!(!ui.companion);
+    Ok(())
+}
+
+#[test]
+fn frozen_menu_cannot_watch_a_new_executable() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut s = sample(2);
+    let app = |key: &str| {
+        Some(crate::identity::AppId {
+            key: key.into(),
+            label: key.into(),
+            ..Default::default()
+        })
+    };
+    s.procs[0].app = app("first");
+    ui.apply(Arc::new(s.clone()), false);
+    ui.mode(Mode::Processes);
+    ui.freeze();
+    ui.draw(&mut Canvas::new(640, 360));
+    ui.context(false);
+    s.procs[0].app = app("second");
+    ui.apply(Arc::new(s), false);
+    ui.menu_key('y');
+    assert!(ui.cfg.watch.families.is_empty());
+    ui.key('y');
+    assert!(ui.cfg.watch.families.is_empty());
+    Ok(())
+}
+#[test]
+fn frozen_snapshot_keeps_order_not_a_live_target() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut b = Canvas::new(640, 360);
+    ui.mode(Mode::Processes);
+    ui.key('a');
+    ui.draw(&mut b);
+    ui.key(' ');
+    ui.draw(&mut b);
+    let old = painted_row(&ui, 0)?;
+    let first = ui.rows()[0].id;
+    let mut s = sample(8);
+    s.procs[0].id.start = 900;
+    s.procs[3].cpu = Some(240.);
+    ui.apply(Arc::new(s), false);
+    assert_eq!(ui.sample.procs.len(), 8);
+    assert_eq!(ui.rows()[0].id, first);
+    ui.action(old);
+    assert!(ui.selected.is_none());
+    ui.key(' ');
+    assert_eq!(ui.rows()[0].id.map(|id| id.pid), Some(4));
+    assert!(ui.input.lost);
+    ui.activate();
+    assert!(ui.selected.is_none());
+    Ok(())
+}
+
+#[test]
+fn past_profile_uses_its_own_observation_and_cannot_watch() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let old = Arc::new(sample(3));
+    let mut new = sample(2);
+    new.time += 1;
+    new.activity.push(Activity::new(
+        new.time,
+        Some(&old.procs[2]),
+        Evidence::LastSeen,
+    ));
+    ui.trail.push_back(old.clone());
+    let live = Arc::new(new);
+    ui.trail.push_back(live.clone());
+    ui.apply(live, false);
+    ui.mode(Mode::Processes);
+    ui.key('j');
+    ui.activate();
+    assert!(ui.replay);
+    assert_eq!(ui.selected, Some(old.procs[2].id));
+    ui.key('v');
+    assert!(ui.cfg.watch.lifetimes.is_empty());
+    assert_eq!(ui.speed, 2, "replay speed stays reachable while inspecting");
+    ui.live();
+    assert_eq!(ui.sample.procs.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn contextual_panels_fit_and_link_real_identities() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut ui = scene(temp.path().into())?;
+    let mut s = sample(4);
+    s.procs[2].cpu = Some(120.);
+    let id = s.procs[2].id;
+    s.procs[2].app = Some(crate::identity::AppId {
+        key: "editor".into(),
+        label: "Editor".into(),
+        ..Default::default()
+    });
+    ui.apply(Arc::new(s), true);
+    let mut b = Canvas::new(450, 285);
+    for key in ['2', 'b', 'b', '8', '9', 'e', 'z'] {
+        ui.key(key);
+        ui.draw(&mut b);
+        for hit in &ui.hits {
+            assert!(hit.i >= 0 && hit.j >= 0 && hit.i + hit.w <= b.w && hit.j + hit.h <= b.h);
+        }
+    }
+    ui.key('e');
+    ui.activate();
+    assert_eq!(ui.selected, Some(id));
+    ui.key('v');
+    ui.key('y');
+    assert_eq!(ui.cfg.watch.lifetimes, vec![("test".into(), id)]);
+    assert_eq!(ui.cfg.watch.families, ["editor"]);
+    ui.replay = true;
+    ui.key('v');
+    assert_eq!(ui.cfg.watch.lifetimes.len(), 1);
+    Ok(())
+}
 #[test]
 fn inspector_navigation_and_hit_testing() -> Result<()> {
     let temp = tempfile::tempdir()?;

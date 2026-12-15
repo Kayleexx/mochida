@@ -38,7 +38,7 @@ struct Resident {
 pub struct World {
     last: Option<(String, u64, u64)>,
     live: Vec<Resident>,
-    positions: HashMap<Id, (i32, i32)>,
+    positions: Vec<(Id, usize)>,
     spirits: VecDeque<(u64, Actor)>,
 }
 
@@ -53,32 +53,106 @@ pub fn seed(id: Id) -> u64 {
     n ^ (n >> 31)
 }
 
+fn app_key(p: &Proc) -> Option<&str> {
+    p.app
+        .as_ref()
+        .map(|app| app.key.as_str())
+        .filter(|key| !key.is_empty())
+}
+
+fn app_seed(key: &str) -> u64 {
+    key.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+    })
+}
+
+pub fn accessory(p: &Proc) -> Option<u32> {
+    let hash = sprite_style(app_seed(app_key(p)?));
+    Some(0x505050 + (hash as u32 & 0x9f9f9f))
+}
+
+#[derive(Default)]
+struct Crowd<'a> {
+    individuals: Vec<usize>,
+    apps: HashMap<&'a str, usize>,
+    families: Vec<Family>,
+}
+
+enum Family {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl<'a> Crowd<'a> {
+    fn add(&mut self, key: Option<&'a str>, index: usize) {
+        let Some(key) = key else {
+            self.individuals.push(index);
+            return;
+        };
+        let group = *self.apps.entry(key).or_insert(self.families.len());
+        match self.families.get_mut(group) {
+            None => self.families.push(Family::One(index)),
+            Some(Family::One(first)) => self.families[group] = Family::Many(vec![*first, index]),
+            Some(Family::Many(ps)) => ps.push(index),
+        }
+    }
+}
+
 fn groups(sample: &Sample) -> Vec<(u8, Vec<usize>)> {
-    let mut species: [Vec<usize>; 8] = std::array::from_fn(|_| Vec::new());
+    let mut species: [Crowd; 8] = Default::default();
     for (index, p) in sample.procs.iter().enumerate() {
         let i = usize::from(p.kind);
-        species[if i < 8 { i } else { 0 }].push(index);
+        let crowd = &mut species[if i < 8 { i } else { 0 }];
+        crowd.add(app_key(p), index);
     }
-    let mut slots = species.each_ref().map(|ps| usize::from(!ps.is_empty()));
+    let demand = species
+        .each_ref()
+        .map(|c| c.individuals.len() + c.apps.len());
+    let mut slots = demand.map(|n| usize::from(n != 0));
     for _ in slots.iter().sum::<usize>()..LIVE {
         let Some(i) = (0..8)
-            .filter(|&i| slots[i] < species[i].len() && (i != usize::from(MOLE) || slots[i] < 12))
-            .max_by_key(|&i| species[i].len().saturating_mul(100) / (slots[i] + 1))
+            .filter(|&i| slots[i] < demand[i] && (i != usize::from(MOLE) || slots[i] < 12))
+            .max_by_key(|&i| demand[i].saturating_mul(100) / (slots[i] + 1))
         else {
             break;
         };
         slots[i] += 1;
     }
     let mut result = Vec::with_capacity(LIVE);
-    for (i, mut ps) in species.into_iter().enumerate() {
+    let age = |&j: &usize| {
+        let id = sample.procs[j].id;
+        (id.start, id.pid)
+    };
+    for (i, crowd) in species.into_iter().enumerate() {
+        if slots[i] == 0 {
+            continue;
+        }
+        let mut ps = crowd.individuals;
+        let mut families = Vec::new();
+        for family in crowd.families {
+            match family {
+                Family::One(j) => ps.push(j),
+                Family::Many(mut group) => {
+                    group.sort_unstable_by_key(age);
+                    families.push(group);
+                }
+            }
+        }
+        families.sort_unstable_by_key(|v| (std::cmp::Reverse(v.len()), age(&v[0])));
+        let mut remaining = slots[i];
+        for family in families {
+            if remaining > 1 || demand[i] <= slots[i] {
+                result.push((i as u8, family));
+                remaining -= 1;
+            } else {
+                ps.extend(family);
+            }
+        }
         if ps.is_empty() {
             continue;
         }
-        ps.sort_unstable_by_key(|&j| {
-            let id = sample.procs[j].id;
-            (id.start, id.pid)
-        });
-        for _ in 1..slots[i] {
+        ps.sort_unstable_by_key(age);
+        for _ in 1..remaining {
             if let Some(p) = ps.pop() {
                 result.push((i as u8, vec![p]));
             }
@@ -137,7 +211,11 @@ impl Resident {
         let rep = &s.procs[group[0]];
         let id = rep.id;
         let seed = seed(id);
-        let mut members = Vec::new();
+        let mut members = if group.len() > 1 {
+            Vec::with_capacity(group.len())
+        } else {
+            Vec::new()
+        };
         let mut rss = 0;
         let mut cpu = 0.0_f32;
         let mut io = false;
@@ -271,11 +349,12 @@ impl World {
             }
             batches.push((kind, home, ps, old));
         }
-        let mut positions = HashMap::with_capacity(s.procs.len());
+        let mut positions = vec![(Id::default(), 0); s.procs.len()];
         let mut live = Vec::with_capacity(batches.len());
         let mut representatives = Vec::with_capacity(batches.len());
         for (kind, home, ps, old) in batches {
-            let id = s.procs[ps[0]].id;
+            let rep = &s.procs[ps[0]];
+            let id = rep.id;
             let (x, y) = old
                 .map(|r| (r.actor.x, r.actor.y))
                 .or_else(|| {
@@ -285,10 +364,13 @@ impl World {
                             && (*p != (480, 320) || home == MASCOT)
                     })
                 })
-                .unwrap_or_else(|| pick_spot(home, seed(id), &occupied));
+                .unwrap_or_else(|| {
+                    let target = app_key(rep).map_or_else(|| seed(id), app_seed);
+                    pick_spot(home, target, &occupied)
+                });
             occupied.insert((x, y));
             for &i in &ps {
-                positions.insert(s.procs[i].id, (x, y));
+                positions[i] = (s.procs[i].id, live.len());
             }
             let mut resident = Resident::new(s, kind, &ps, (x, y));
             if let Some(prev) = old {
@@ -297,12 +379,19 @@ impl World {
             representatives.push(ps[0]);
             live.push(resident);
         }
-        let links = parents(s);
+        let sorted = positions
+            .windows(2)
+            .all(|pair| pair[0].0.pid < pair[1].0.pid);
+        if !sorted {
+            positions.sort_unstable_by_key(|v| v.0);
+        }
+        let mut links = (!sorted).then(|| parents(s));
+        let centers: Vec<_> = live.iter().map(|r| (r.actor.x, r.actor.y)).collect();
         for (resident, process) in live.iter_mut().zip(representatives) {
             let a = &resident.actor;
-            let parent = links[process]
+            let parent = representative_parent(s, process, &mut links)
                 .map(|i| s.procs[i].id)
-                .and_then(|id| positions.get(&id).map(|&p| (id, p)))
+                .and_then(|id| index(&positions, id).map(|i| (id, centers[i])))
                 .filter(|&(_, (px, py))| (px, py) != (a.x, a.y) && (py > 430) == (a.y > 430));
             if let Some((id, (px, py))) = parent
                 && (px - a.x).abs() <= 100
@@ -310,7 +399,7 @@ impl World {
             {
                 resident.leader = Some((seed(id), (px - a.x).signum()));
             }
-            if self.last.is_some() && !self.positions.contains_key(&a.id) {
+            if self.last.is_some() && self.position(a.id).is_none() {
                 let offset = if a.y > 490 { -6 } else { 6 };
                 let start = parent
                     .map(|(_, p)| p)
@@ -326,15 +415,24 @@ impl World {
         self.last = Some((s.boot.clone(), s.time, ms));
     }
 
-    fn farewells(&mut self, positions: &HashMap<Id, (i32, i32)>, ms: u64, degraded: bool) {
+    fn farewells(&mut self, positions: &[(Id, usize)], ms: u64, degraded: bool) {
         self.spirits
-            .retain(|(at, a)| ms - at < FAREWELL_MS && !positions.contains_key(&a.id));
+            .retain(|(at, a)| ms - at < FAREWELL_MS && index(positions, a.id).is_none());
         if !degraded {
-            for r in &self.live {
+            let mut current = positions.iter().peekable();
+            let mut departures: [Option<Id>; LIVE] = [None; LIVE];
+            for &(id, group) in &self.positions {
+                while current.peek().is_some_and(|p| p.0 < id) {
+                    current.next();
+                }
+                if current.peek().is_none_or(|p| p.0 != id)
+                    && departures[group].is_none_or(|old| id.start < old.start)
+                {
+                    departures[group] = Some(id);
+                }
+            }
+            for (r, departed) in self.live.iter().zip(departures) {
                 let a = &r.actor;
-                let departed = std::iter::once(a.id)
-                    .chain(a.members.iter().copied())
-                    .find(|id| !positions.contains_key(id));
                 if let Some(id) = departed {
                     if self.spirits.len() == SPIRITS {
                         self.spirits.pop_front();
@@ -362,7 +460,8 @@ impl World {
     }
 
     pub fn position(&self, id: Id) -> Option<(i32, i32)> {
-        self.positions.get(&id).copied()
+        let a = &self.live[index(&self.positions, id)?].actor;
+        Some((a.x, a.y))
     }
 
     pub fn visible(&self, ms: u64, reduced: bool) -> Vec<Actor> {
@@ -402,6 +501,34 @@ impl World {
         actors.sort_unstable_by_key(|a| (a.y, a.id));
         actors
     }
+}
+
+fn index(positions: &[(Id, usize)], id: Id) -> Option<usize> {
+    let i = positions.binary_search_by_key(&id, |p| p.0).ok()?;
+    Some(positions[i].1)
+}
+
+fn representative_parent(
+    s: &Sample,
+    process: usize,
+    links: &mut Option<Vec<Option<usize>>>,
+) -> Option<usize> {
+    if let Some(up) = links {
+        return up[process];
+    }
+    let child = &s.procs[process];
+    let i = s
+        .procs
+        .binary_search_by_key(&child.parent, |p| p.id.pid)
+        .ok()?;
+    let candidate = &s.procs[i];
+    if !plausible_parent(child, candidate) {
+        return None;
+    }
+    if candidate.id.start == child.id.start {
+        return links.get_or_insert_with(|| parents(s))[process];
+    }
+    Some(i)
 }
 
 fn plausible_parent(child: &Proc, candidate: &Proc) -> bool {
@@ -521,6 +648,173 @@ mod tests {
             procs: (1..=n).map(process).collect(),
             ..Sample::default()
         }
+    }
+
+    fn app(key: &str) -> crate::identity::AppId {
+        crate::identity::AppId {
+            key: key.into(),
+            label: "Shared label".into(),
+            verified: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ten_thousand_app_and_fallback_members_survive_reordering() {
+        let mut s = chain(10_000);
+        for p in &mut s.procs {
+            p.kind = 2;
+            p.app = match p.id.pid % 4 {
+                0 => Some(app("one")),
+                1 => Some(app("two")),
+                2 => Some(app("")),
+                _ => None,
+            };
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        let actors = world.visible(0, true);
+        assert_eq!(actors.len(), LIVE);
+        let mut seen = HashSet::new();
+        for actor in &actors {
+            let rep = &s.procs[actor.id.pid as usize - 1];
+            let ids = if actor.count == 1 {
+                std::slice::from_ref(&actor.id)
+            } else {
+                actor.members.as_slice()
+            };
+            assert_eq!(actor.count, ids.len());
+            assert!(ids.contains(&actor.id));
+            for &id in ids {
+                let p = &s.procs[id.pid as usize - 1];
+                assert!(seen.insert(id));
+                assert_eq!(world.position(id), Some((actor.x, actor.y)));
+                assert_eq!(app_key(p), app_key(rep));
+                assert_eq!(accessory(p), accessory(rep));
+            }
+            if app_key(rep).is_some() {
+                assert_eq!(actor.count, 2500);
+                assert!(accessory(rep).is_some_and(|c| (1..=0xffffff).contains(&c)));
+            } else {
+                assert_eq!(accessory(rep), None);
+            }
+        }
+        assert_eq!(seen.len(), 10_000);
+        assert_ne!(accessory(&s.procs[0]), accessory(&s.procs[3]));
+        let moving = world.display(350, false);
+        s.procs.reverse();
+        let mut reordered = World::default();
+        reordered.update(&s, 0);
+        assert_eq!(actors, reordered.visible(0, true));
+        assert_eq!(moving, reordered.display(350, false));
+        world.update(&s, 1000);
+        assert_eq!(actors, world.visible(1000, true));
+    }
+
+    #[test]
+    fn distinct_apps_keep_individuals_and_the_species_overflow_rule() {
+        let mut s = chain(10_000);
+        let mut before = World::default();
+        before.update(&s, 0);
+        for p in &mut s.procs {
+            p.app = Some(app(&format!("worker-{}", p.id.pid)));
+        }
+        let mut after = World::default();
+        after.update(&s, 0);
+        let memberships = |w: &World| {
+            w.live
+                .iter()
+                .map(|r| (r.actor.id, r.actor.members.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(memberships(&before), memberships(&after));
+    }
+
+    #[test]
+    fn application_handover_keeps_the_anchor_but_not_a_reused_pid() {
+        let mut s = chain(4);
+        for p in &mut s.procs {
+            p.kind = 1;
+            p.app = Some(app("reader"));
+        }
+        s.procs[0].id.start = 10;
+        let mut world = World::default();
+        world.update(&s, 0);
+        let original = world.visible(0, true);
+        assert_eq!(original.len(), 1);
+        assert_eq!(original[0].id, s.procs[1].id);
+        let anchor = world.position(original[0].id);
+        let reused = s.procs[0].id;
+        s.procs[0].id.start += 1;
+        s.procs[0].app = Some(app("other"));
+        s.procs.remove(1);
+        world.update(&s, 1000);
+        assert_eq!(world.position(reused), None);
+        assert_eq!(world.position(s.procs[1].id), anchor);
+        assert_ne!(world.position(s.procs[0].id), anchor);
+        let actors = world.visible(1000, true);
+        assert_eq!(actors.len(), 3);
+        assert!(
+            actors
+                .iter()
+                .any(|a| a.kind == FAREWELL && a.id == original[0].id)
+        );
+    }
+
+    #[test]
+    fn overflowing_apps_keep_the_largest_families_and_never_cross_species() {
+        let mut s = chain(10_000);
+        for p in &mut s.procs {
+            p.kind = if p.id.pid % 2 == 0 { MOLE } else { 3 };
+            p.app = Some(app(&format!("family-{}", p.id.pid % 41)));
+        }
+        let mut world = World::default();
+        world.update(&s, 0);
+        let actors = world.visible(0, true);
+        assert_eq!(actors.len(), LIVE);
+        assert_eq!(actors.iter().filter(|a| a.kind == MOLE).count(), 12);
+        let mut seen = HashSet::new();
+        let mut anchors = HashMap::new();
+        for actor in &actors {
+            assert_eq!(actor.count, actor.members.len());
+            for &id in &actor.members {
+                assert!(seen.insert(id));
+                let p = &s.procs[id.pid as usize - 1];
+                assert_eq!(actor.kind, p.kind);
+                let key = (p.kind, app_key(p));
+                assert_eq!(*anchors.entry(key).or_insert(actor.id), actor.id);
+                assert_eq!(world.position(id), Some((actor.x, actor.y)));
+            }
+        }
+        assert_eq!(seen.len(), 10_000);
+        assert_eq!(anchors.len(), 82);
+        assert_eq!(actors.iter().filter(|a| a.count > 122).count(), 2);
+    }
+
+    #[test]
+    fn visible_links_match_tree_including_same_tick_cycles_and_reused_pids() {
+        let mut s = chain(100);
+        s.procs[10].id.start = 12;
+        s.procs[10].parent = 12;
+        s.procs[30].stale = true;
+        s.procs[50].id.start = 60;
+        let mut links = None;
+        for (i, expected) in parents(&s).into_iter().enumerate() {
+            assert_eq!(representative_parent(&s, i, &mut links), expected);
+        }
+        let mut s = chain(3);
+        let mut duplicate = process(1);
+        duplicate.id.start = 2;
+        s.procs.insert(1, duplicate);
+        let mut world = World::default();
+        world.update(&s, 0);
+        assert_ne!(world.position(s.procs[0].id), world.position(s.procs[1].id));
+        assert!(
+            world
+                .live
+                .iter()
+                .all(|r| r.actor.id.pid != 2 || r.leader.is_none())
+        );
     }
 
     #[test]

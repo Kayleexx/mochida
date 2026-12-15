@@ -18,6 +18,13 @@ use std::{
 };
 
 pub enum Job {
+    Copy(String),
+    Resume,
+    Save(Box<Config>),
+    Welcome,
+    Dismiss,
+    Summary,
+    Notify(Vec<crate::watch::Alert>),
     Record(Arc<Sample>, u64),
     Dex,
     Star(String),
@@ -31,11 +38,14 @@ pub enum Job {
     Activate(Option<String>),
 }
 pub enum Reply {
+    Welcome,
+    Message(String),
+    Summary(Vec<(i64, String)>),
     Dex(Vec<Entry>),
     Journal(Vec<(i64, String)>),
     Awards(Vec<String>),
     Timeline(Vec<(i64, u64, bool)>),
-    Frame(i64, Sample),
+    Frame(i64, Arc<Sample>),
     Recent(Vec<Sample>),
     Trail(Id, i64, Vec<Option<f32>>),
     Packs(Vec<Pack>, Option<String>),
@@ -78,6 +88,7 @@ impl Mailbox {
 }
 type Latest = Arc<Mutex<Mailbox>>;
 pub struct Workers {
+    rules: Arc<Mutex<Option<crate::watch::Rules>>>,
     pub stats: Arc<Metrics>,
     latest: Latest,
     pub replies: Receiver<Reply>,
@@ -168,9 +179,10 @@ fn handle(
         }
         Job::Dex => Reply::Dex(db.dex()?),
         Job::Journal => Reply::Journal(db.local_journal()?),
+        Job::Summary => Reply::Summary(db.summary()?),
         Job::Awards => Reply::Awards(db.achievements()?),
-        Job::Timeline => Reply::Timeline(db.timeline()?),
-        Job::Frame(key) => Reply::Frame(key, db.load(key)?),
+        Job::Timeline => Reply::Timeline(db.replay_timeline()?),
+        Job::Frame(key) => Reply::Frame(key, Arc::new(db.load(key)?)),
         Job::Recent => Reply::Recent(recent(db)?),
         Job::Trail(id, boot, key) => Reply::Trail(id, key, trail(db, id, &boot, key)?),
         _ => return Err("unexpected storage operation".into()),
@@ -180,9 +192,55 @@ const RESTARTS: u8 = 3;
 
 #[derive(Default)]
 struct Archive {
+    clipboard: Option<Clipboard>,
+    revision: Option<u64>,
+    notifier: crate::watch::Notifier,
     store: Option<Store>,
     carry: u64,
     crashes: u8,
+}
+
+struct Clipboard(std::process::Child);
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+impl Clipboard {
+    fn publish(text: &str) -> std::io::Result<Self> {
+        use std::{
+            io::Write,
+            process::{Command, Stdio},
+        };
+        let mut command = if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let mut c = Command::new("/usr/bin/wl-copy");
+            c.arg("--foreground");
+            c
+        } else {
+            let mut c = Command::new("/usr/bin/xclip");
+            c.args(["-selection", "clipboard", "-quiet", "-in"]);
+            c
+        };
+        let mut owner = Self(
+            command
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?,
+        );
+        owner
+            .0
+            .stdin
+            .take()
+            .ok_or(std::io::ErrorKind::BrokenPipe)?
+            .write_all(text.as_bytes())?;
+        thread::sleep(Duration::from_millis(20));
+        if owner.0.try_wait()?.is_some() {
+            return Err(std::io::ErrorKind::BrokenPipe.into());
+        }
+        Ok(owner)
+    }
 }
 impl Archive {
     fn process(
@@ -192,6 +250,51 @@ impl Archive {
         job: Job,
         m: &Metrics,
     ) -> Option<Reply> {
+        let guide = dir.join("guide-seen");
+        match job {
+            Job::Copy(text) => {
+                let message = match Clipboard::publish(&text) {
+                    Ok(owner) => {
+                        self.clipboard = Some(owner);
+                        "Copied to clipboard."
+                    }
+                    Err(_) => "Clipboard unavailable. Check xclip or wl-copy.",
+                };
+                return Some(Reply::Message(message.into()));
+            }
+            Job::Resume => {
+                self.store = None;
+                m.paused.store(false, Relaxed);
+                return None;
+            }
+            Job::Welcome => {
+                return (!guide.exists() && !dir.join("history.sqlite3").exists())
+                    .then_some(Reply::Welcome);
+            }
+            Job::Dismiss => {
+                let saved = private(dir).and_then(|()| std::fs::File::create_new(&guide));
+                return match saved {
+                    Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                        Some(Reply::Message(e.to_string()))
+                    }
+                    _ => None,
+                };
+            }
+            Job::Save(mut config) => {
+                config.session.revision = self.revision.or(config.session.revision);
+                let saved = xdg("XDG_CONFIG_HOME", ".config")
+                    .and_then(|d| config.save(&d.join("config.toml")));
+                return Some(Reply::Message(match saved {
+                    Ok(revision) => {
+                        self.revision = Some(revision);
+                        "Preferences saved".into()
+                    }
+                    Err(e) => format!("Not saved: {e}"),
+                }));
+            }
+            Job::Notify(ref alerts) => return self.notifier.send(alerts).err().map(Reply::Message),
+            _ => (),
+        }
         self.run(job, m, |store, job| {
             if store.is_none() && cfg.history && !matches!(job, Job::Packs | Job::Activate(_)) {
                 private(dir)?;
@@ -313,7 +416,9 @@ impl Workers {
         let (responses, replies) = mpsc::sync_channel(8);
         let stats = Arc::new(Metrics::default());
         stats.period.store(cfg.period(false), Relaxed);
+        submit(&tx, Job::Welcome, &stats);
         let latest: Latest = Arc::default();
+        let rules: Arc<Mutex<Option<crate::watch::Rules>>> = Arc::default();
         let m = stats.clone();
         let c = cfg.clone();
         let db = thread::Builder::new()
@@ -336,14 +441,29 @@ impl Workers {
         let m = stats.clone();
         let out = latest.clone();
         let send = tx.clone();
+        let changes = rules.clone();
         let c = cfg.clone();
         let sampler = thread::Builder::new()
             .name("procfs".into())
             .spawn(move || {
                 let mut sampler = Sampler::default();
+                let mut watches = crate::watch::Engine::default();
+                let mut current = c.watch.clone();
                 while !m.stop.load(Relaxed) {
                     let now = Instant::now();
-                    let result = sampler.observe(&c);
+                    let mut result = sampler.observe(&c);
+                    if let Ok(mut slot) = changes.try_lock()
+                        && let Some(new) = slot.take()
+                    {
+                        current = new
+                    }
+                    if let Ok(sample) = &mut result {
+                        let s = Arc::make_mut(sample);
+                        s.watches = watches.evaluate(s, &current);
+                        if current.notify && !s.watches.is_empty() {
+                            submit(&send, Job::Notify(s.watches.clone()), &m);
+                        }
+                    }
                     if c.history {
                         sampler.record(&result, &send, &m);
                     }
@@ -360,6 +480,7 @@ impl Workers {
                 }
             })?;
         let runtime = Self {
+            rules,
             stats,
             latest,
             replies,
@@ -368,6 +489,14 @@ impl Workers {
         };
         runtime.ask(Job::Packs);
         Ok(runtime)
+    }
+    pub fn update_rules(&self, rules: crate::watch::Rules) -> bool {
+        if let Ok(mut slot) = self.rules.try_lock() {
+            *slot = Some(rules);
+            true
+        } else {
+            false
+        }
     }
     pub fn ask(&self, job: Job) -> bool {
         self.tx
@@ -469,6 +598,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn resume_between_scans_starts_a_new_run() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cfg = Config::default();
+        let m = Metrics::default();
+        let mut archive = Archive::default();
+        let record = |time| Job::Record(Arc::new(observation(time)), 0);
+        assert!(archive.process(dir.path(), &cfg, record(1), &m).is_none());
+        m.paused.store(true, Relaxed);
+        archive.process(dir.path(), &cfg, Job::Resume, &m);
+        assert!(!m.paused.load(Relaxed));
+        assert!(archive.process(dir.path(), &cfg, record(2), &m).is_none());
+        let db = archive.store.as_mut().ok_or("missing store")?;
+        assert!(db.load(2)?.has_gap());
+        assert!(db.summary()?[0].1.contains("0s covered, gaps: 1"));
+        Ok(())
+    }
     #[test]
     fn archive_reopens_after_unwind_without_replaying_interrupted_job() -> Result<()> {
         let dir = tempfile::tempdir()?;

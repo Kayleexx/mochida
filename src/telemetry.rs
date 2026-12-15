@@ -30,10 +30,14 @@ struct Observation {
 /// Decode a Linux stat record. Start is in clock ticks; RSS is in bytes.
 /// Age, deltas and metadata outside the stat file require a collector.
 pub fn parse_stat(bytes: &[u8]) -> Option<Proc> {
-    decode(bytes).map(|o| o.proc)
+    decode_as(bytes, Some(std::process::id())).map(|o| o.proc)
 }
 
 fn decode(bytes: &[u8]) -> Option<Observation> {
+    decode_as(bytes, None)
+}
+
+fn decode_as(bytes: &[u8], self_pid: Option<u32>) -> Option<Observation> {
     let open = bytes.iter().position(|b| *b == b'(')?;
     let close = bytes.iter().rposition(|b| *b == b')')?;
     let pid = str::from_utf8(bytes.get(..open)?)
@@ -70,7 +74,7 @@ fn decode(bytes: &[u8]) -> Option<Observation> {
             .map(|ch| if unsafe_char(ch) { '�' } else { ch })
             .collect();
     }
-    let kind = classify(&name, state, pid, flags);
+    let kind = classify(&name, state, self_pid == Some(pid), flags);
     Some(Observation {
         proc: Proc {
             id: Id { pid, start },
@@ -94,11 +98,11 @@ fn unsafe_char(ch: char) -> bool {
         || matches!(ch, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-fn classify(name: &str, state: char, pid: u32, flags: u64) -> u8 {
+fn classify(name: &str, state: char, is_self: bool, flags: u64) -> u8 {
     if state == 'Z' {
         return 6;
     }
-    if pid == std::process::id() {
+    if is_self {
         return 7;
     }
     if flags & 0x0020_0000 != 0 {
@@ -118,8 +122,32 @@ fn classify(name: &str, state: char, pid: u32, flags: u64) -> u8 {
     }
 }
 
+pub(crate) fn process_dir(path: &Path) -> io::Result<File> {
+    Ok(File::from(rustix::fs::open(
+        path,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?))
+}
+
+fn proc_record(mut file: File, buf: &mut Vec<u8>) -> io::Result<&[u8]> {
+    buf.resize(1024, 0);
+    let n = file.read(buf)?;
+    buf.truncate(n);
+    if n == 1024 || !buf.ends_with(b"\n") {
+        file.take(65537 - n as u64).read_to_end(buf)?;
+        if buf.len() > 65536 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+    }
+    Ok(buf)
+}
+
 fn read_at<'a>(dir: &File, name: &CStr, buf: &'a mut Vec<u8>) -> io::Result<&'a [u8]> {
     let fd = openat(dir, name, OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty())?;
+    if name == c"stat" || name == c"io" {
+        return proc_record(File::from(fd), buf);
+    }
     buf.clear();
     File::from(fd).take(65537).read_to_end(buf)?;
     if buf.len() > 65536 {
@@ -142,19 +170,20 @@ fn number(data: &[u8], label: &[u8], unit: &[u8]) -> Option<u64> {
     Some(n)
 }
 
-fn kib(data: &[u8], label: &[u8]) -> Option<u64> {
+pub(crate) fn kib(data: &[u8], label: &[u8]) -> Option<u64> {
     number(data, label, b"kB")?.checked_mul(1024)
 }
 
 fn observe(
     path: &Path,
     pid: u32,
+    self_pid: Option<u32>,
     buf: &mut Vec<u8>,
     gpu: Option<&mut Gpu>,
 ) -> io::Result<Observation> {
-    let dir = File::open(path)?;
+    let dir = process_dir(path)?;
     let at = Instant::now();
-    let mut o = decode(read_at(&dir, c"stat", buf)?)
+    let mut o = decode_as(read_at(&dir, c"stat", buf)?, self_pid)
         .filter(|o| o.proc.id.pid == pid)
         .ok_or(io::ErrorKind::InvalidData)?;
     o.at = Some(at);
@@ -162,6 +191,7 @@ fn observe(
         .ok()
         .and_then(|b| number(b, b"Uid:", b""))
         .and_then(|n| n.try_into().ok());
+    o.disk_at = Some(Instant::now());
     o.disk = read_at(&dir, c"io", buf).ok().and_then(|b| {
         Some((
             number(b, b"read_bytes:", b"")?,
@@ -173,7 +203,6 @@ fn observe(
             .ok()
             .and_then(|b| kib(b, b"Pss:"));
     }
-    o.disk_at = Some(at);
     if let Some(gpu) = gpu {
         gpu.observe(&dir, o.proc.id);
     }
@@ -478,7 +507,7 @@ impl Churn {
     }
 }
 
-fn psi(text: &str) -> Option<f32> {
+pub(crate) fn psi(text: &str) -> Option<f32> {
     let some = text.lines().find_map(|line| line.strip_prefix("some "))?;
     let value = some
         .split_ascii_whitespace()
@@ -553,6 +582,7 @@ const SKIES: [&str; 5] = ["Wind", "Fog", "Rain", "Clear", "Unknown"];
 #[derive(Default)]
 struct Weather {
     scores: [Option<f32>; 3],
+    sources: [Option<&'static str>; 3],
     current: Option<usize>,
     changed: Option<Instant>,
     candidate: Option<usize>,
@@ -565,9 +595,21 @@ impl Weather {
         input: [Option<Signal>; 3],
         events: &mut Events,
     ) -> (String, String) {
-        for (score, signal) in self.scores.iter_mut().zip(input) {
-            *score = signal.map(|s| score.map_or(s.ratio, |old| old * 0.65 + s.ratio * 0.35));
+        let sources = input.map(|signal| signal.map(|s| s.source));
+        let missing = self
+            .current
+            .is_some_and(|i| i < 3 && sources[i] != self.sources[i]);
+        if self
+            .candidate
+            .is_some_and(|i| i < 3 && sources[i] != self.sources[i])
+        {
+            self.candidate = None;
         }
+        for (i, signal) in input.iter().enumerate() {
+            let old = self.scores[i].filter(|_| sources[i] == self.sources[i]);
+            self.scores[i] = signal.map(|s| old.map_or(s.ratio, |v| v * 0.65 + s.ratio * 0.35));
+        }
+        self.sources = sources;
         let peak = self
             .scores
             .iter()
@@ -575,18 +617,19 @@ impl Weather {
             .filter_map(|(i, v)| v.map(|value| (i, value)))
             .max_by(|a, b| a.1.total_cmp(&b.1));
         let retained = self.current.filter(|&i| {
-            self.scores
-                .get(i)
-                .copied()
-                .flatten()
-                .is_some_and(|v| v >= 0.6)
+            !missing
+                && self
+                    .scores
+                    .get(i)
+                    .copied()
+                    .flatten()
+                    .is_some_and(|v| v >= 0.6)
         });
         let next = match peak {
             None => 4,
             Some((i, score)) if score >= 1.0 => i,
             _ => retained.unwrap_or(3),
         };
-        let missing = self.current.is_some_and(|i| i < 3 && input[i].is_none());
         let can_switch = self.candidate == Some(next)
             && self
                 .changed
@@ -738,31 +781,54 @@ impl Scan {
         gpu: &mut Gpu,
         due: bool,
         previous: Option<&HashMap<u32, Track>>,
+        #[cfg(test)] forced: &HashMap<u32, io::ErrorKind>,
     ) -> io::Result<Self> {
         let mut scan = Self {
             live: Vec::with_capacity(ids.len()),
             ..Self::default()
         };
         let mut scratch = Vec::with_capacity(4096);
+        let mut file = PathBuf::with_capacity(128);
+        let mut pidbuf = String::with_capacity(12);
+        let self_pid = fs::read_link(root.join("self"))
+            .ok()
+            .and_then(|target| target.to_str()?.parse::<u32>().ok());
         for pid in ids {
-            let path = root.join(pid.to_string());
-            if (!due || !gpu.probing())
+            pidbuf.clear();
+            use std::fmt::Write as _;
+            let _ = write!(pidbuf, "{pid}");
+            let path = root.join(&pidbuf);
+            #[cfg(test)]
+            if let Some(kind) = forced.get(&pid) {
+                match kind {
+                    io::ErrorKind::PermissionDenied => scan.restricted += 1,
+                    io::ErrorKind::NotFound => (),
+                    _ => scan.malformed += 1,
+                }
+                scan.missing.insert(pid, *kind);
+                continue;
+            }
+            if Some(pid) != self_pid
+                && (!due || !gpu.probing())
                 && let Some(old) = previous.and_then(|map| map.get(&pid))
-                && let Some(light) = idle_stat(&path, &old.observed, &mut scratch)
+                && let Some(light) = idle_stat(&path, &mut file, &old.observed, &mut scratch)
             {
                 scan.live.push(light);
                 continue;
             }
-            match observe(&path, pid, &mut scratch, due.then_some(&mut *gpu)) {
+            match observe(&path, pid, self_pid, &mut scratch, due.then_some(&mut *gpu)) {
                 Ok(o) => scan.live.push(o),
-                Err(error) => {
-                    match error.kind() {
-                        io::ErrorKind::PermissionDenied => scan.restricted += 1,
-                        io::ErrorKind::NotFound => (),
-                        _ => scan.malformed += 1,
+                Err(error) => match error.kind() {
+                    io::ErrorKind::PermissionDenied => {
+                        scan.restricted += 1;
+                        scan.missing.insert(pid, error.kind());
                     }
-                    scan.missing.insert(pid, error.kind());
-                }
+                    io::ErrorKind::NotFound => (),
+                    _ => {
+                        scan.malformed += 1;
+                        scan.missing.insert(pid, error.kind());
+                    }
+                },
             }
         }
         if scan.live.is_empty() {
@@ -777,7 +843,12 @@ impl Scan {
     }
 }
 
-fn idle_stat(path: &Path, old: &Observation, buf: &mut Vec<u8>) -> Option<Observation> {
+fn idle_stat(
+    path: &Path,
+    file: &mut PathBuf,
+    old: &Observation,
+    buf: &mut Vec<u8>,
+) -> Option<Observation> {
     if old.proc.stale
         || old.proc.kind == 7
         || !matches!(old.proc.state, 'S' | 'I')
@@ -787,16 +858,10 @@ fn idle_stat(path: &Path, old: &Observation, buf: &mut Vec<u8>) -> Option<Observ
         return None;
     }
     let now = Instant::now();
-    buf.clear();
-    File::open(path.join("stat"))
-        .ok()?
-        .take(65537)
-        .read_to_end(buf)
-        .ok()?;
-    if buf.len() > 65536 {
-        return None;
-    }
-    let mut o = decode(buf)?;
+    file.clear();
+    file.push(path);
+    file.push("stat");
+    let mut o = decode(proc_record(File::open(&*file).ok()?, buf).ok()?)?;
     if o.proc.id != old.proc.id
         || o.ticks != old.ticks
         || o.proc.name != old.proc.name
@@ -812,6 +877,8 @@ fn idle_stat(path: &Path, old: &Observation, buf: &mut Vec<u8>) -> Option<Observ
 }
 
 pub struct Collector {
+    identity: crate::identity::Resolver,
+    system: crate::system::Provider,
     root: PathBuf,
     boot: String,
     previous: HashMap<u32, Track>,
@@ -824,6 +891,8 @@ pub struct Collector {
     gpu: Gpu,
     #[cfg(feature = "nvml")]
     nvml: crate::nvml::Provider,
+    #[cfg(test)]
+    forced: HashMap<u32, io::ErrorKind>,
 }
 
 impl Collector {
@@ -832,6 +901,8 @@ impl Collector {
     pub fn new(sensitivity: f32, gpu_interval: u64) -> Self {
         Self {
             root: PathBuf::from("/proc"),
+            identity: Default::default(),
+            system: Default::default(),
             boot: String::new(),
             previous: HashMap::new(),
             last: None,
@@ -847,6 +918,8 @@ impl Collector {
             gpu: Gpu::new(gpu_interval),
             #[cfg(feature = "nvml")]
             nvml: Default::default(),
+            #[cfg(test)]
+            forced: HashMap::new(),
         }
     }
 
@@ -884,6 +957,8 @@ impl Collector {
             &mut self.gpu,
             due,
             elapsed.map(|_| &self.previous),
+            #[cfg(test)]
+            &self.forced,
         )?;
         let mut events = Events {
             time: wall.as_secs(),
@@ -939,11 +1014,25 @@ impl Collector {
                 },
             );
         }
+        let mut unreadable: Vec<_> = scan.missing.keys().copied().collect();
+        unreadable.sort_unstable();
         let procs = self.reconcile(scan, clock, elapsed, &mut events);
         self.last = Some(clock);
         self.boot.clone_from(&boot);
         self.degraded = degraded;
-        Ok(Sample {
+        let mut sample = Sample {
+            observed_at: Some(clock.now),
+            clock_break: false,
+            unreadable_pids: Vec::new(),
+            identity_incomplete: !unreadable.is_empty(),
+            enumeration_incomplete: false,
+            uncertain_families: Vec::new(),
+            system: if self.root == Path::new("/proc") {
+                self.system.sample(elapsed.is_none())
+            } else {
+                Default::default()
+            },
+            watches: vec![],
             #[cfg(feature = "nvml")]
             devices: self.nvml.sample(due, &procs),
             #[cfg(not(feature = "nvml"))]
@@ -957,13 +1046,18 @@ impl Collector {
             activity: events.activity,
             gap: 0,
             degraded,
-            latency_us: clock
-                .now
-                .elapsed()
-                .as_micros()
-                .try_into()
-                .unwrap_or(u64::MAX),
-        })
+            latency_us: 0,
+        };
+        self.identity
+            .resolve_scan(&self.root, &mut sample, &unreadable);
+        sample.unreadable_pids = unreadable;
+        sample.latency_us = clock
+            .now
+            .elapsed()
+            .as_micros()
+            .try_into()
+            .unwrap_or(u64::MAX);
+        Ok(sample)
     }
 
     fn reconcile(
@@ -999,7 +1093,7 @@ impl Collector {
                         rates(&mut current, &old.observed, dt, hz);
                         detector = old.detector;
                         changes(&old.observed.proc, &current.proc, events);
-                    } else if old.misses > 0 {
+                    } else if elapsed.is_some() && old.misses > 0 {
                         events.add(Some(&current.proc), Evidence::VisibleAgain, || {
                             format!("observable again {}", label(id))
                         });
@@ -1035,7 +1129,7 @@ impl Collector {
             if let Some(error) = scan.missing.get(&pid)
                 && track.misses < 3
             {
-                if track.misses == 0 {
+                if track.misses == 0 && elapsed.is_some() {
                     let status = if *error == io::ErrorKind::PermissionDenied {
                         "restricted"
                     } else {
@@ -1079,6 +1173,101 @@ impl Collector {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn self_identity_uses_proc_mount_not_callers_pid() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let local = std::process::id();
+        let mounted = local + 1;
+        for pid in [local, mounted] {
+            let row = root.join(pid.to_string());
+            fs::create_dir(&row)?;
+            fs::write(row.join("stat"), stat(pid, 1, 'S', "example"))?;
+            fs::write(row.join("smaps_rollup"), "Pss: 17 kB\n")?;
+        }
+        std::os::unix::fs::symlink(mounted.to_string(), root.join("self"))?;
+        let mut c = Collector::new(0.0, 0);
+        c.root = root.to_owned();
+        for _ in 0..2 {
+            let sample = c.sample()?;
+            assert_eq!((sample.procs[0].kind, sample.procs[0].pss), (0, None));
+            assert_eq!(
+                (sample.procs[1].kind, sample.procs[1].pss),
+                (7, Some(17 * 1024))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pressure_does_not_blend_unrelated_proxy_and_psi_sources() {
+        let mut w = Weather::default();
+        let now = Instant::now();
+        let mut events = Events::default();
+        let mut update = |seconds, signal| {
+            w.update(
+                now + Duration::from_secs(seconds),
+                [Some(signal), None, None],
+                &mut events,
+            )
+        };
+        assert_eq!(update(0, Signal::new(90.0, 15.0, "PSI")).0, "Wind");
+        let (sky, reason) = update(1, Signal::new(1.0, 1.25, "proxy"));
+        assert_eq!(sky, "Clear");
+        assert!(reason.contains("proxy"));
+        assert_eq!(update(11, Signal::new(2.0, 1.25, "proxy")).0, "Clear");
+        assert_eq!(update(12, Signal::new(45.0, 15.0, "PSI")).0, "Clear");
+        assert_eq!(update(13, Signal::new(45.0, 15.0, "PSI")).0, "Wind");
+    }
+
+    #[test]
+    fn gaps_never_imply_visibility_transitions() -> io::Result<()> {
+        let mut c = Collector::new(0.0, 0);
+        let clock = Clock::read()?;
+        let live = || -> io::Result<Scan> {
+            Ok(Scan {
+                live: vec![
+                    decode(stat(44, 2, 'S', "example").as_bytes())
+                        .ok_or(io::ErrorKind::InvalidData)?,
+                ],
+                ..Scan::default()
+            })
+        };
+        let mut events = Events::default();
+        c.reconcile(live()?, clock, None, &mut events);
+        let missing = Scan {
+            missing: HashMap::from([(44, io::ErrorKind::PermissionDenied)]),
+            ..Scan::default()
+        };
+        assert!(c.reconcile(missing, clock, None, &mut events)[0].stale);
+        assert_eq!(c.reconcile(live()?, clock, None, &mut events)[0].cpu, None);
+        assert!(!events.activity.iter().any(|a| matches!(
+            a.evidence,
+            Evidence::Missing { .. } | Evidence::VisibleAgain
+        )));
+        Ok(())
+    }
+
+    #[test]
+    fn disk_rates_use_last_actual_read_even_after_stat_only_probes() {
+        let now = Instant::now();
+        let old = Observation {
+            disk: Some((10, 30)),
+            disk_at: Some(now),
+            at: Some(now + Duration::from_secs(3)),
+            ..Observation::default()
+        };
+        let mut next = Observation {
+            disk: Some((110, 330)),
+            disk_at: Some(now + Duration::from_secs(4)),
+            at: Some(now + Duration::from_secs(4)),
+            ticks: 25,
+            ..Observation::default()
+        };
+        rates(&mut next, &old, Duration::from_secs(1), 100);
+        assert_eq!((next.proc.cpu, next.proc.io), (Some(25.0), Some(100)));
+    }
 
     #[test]
     fn discontinuity_is_recorded_at_recovery_without_inventing_lifecycle() -> io::Result<()> {
@@ -1405,6 +1594,107 @@ mod tests {
     }
 
     #[test]
+    fn unreadable_pid_keeps_only_scoped_family_evidence_until_disappearance() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut collector = Collector::new(0., 0);
+        collector.root = tmp.path().join("proc");
+        let root = collector.root.clone();
+        for (pid, exe) in [(8, "/usr/bin/firefox"), (9, "/usr/bin/chromium")] {
+            let dir = root.join(pid.to_string());
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("stat"), stat(pid, 1, 'S', "worker"))?;
+            std::os::unix::fs::symlink(exe, dir.join("exe"))?;
+        }
+        let mut sample = collector.sample()?;
+        assert!(sample.observed_at.is_some());
+        let key = |p: &Proc| {
+            p.app
+                .as_ref()
+                .map(|a| a.key.clone())
+                .ok_or(io::ErrorKind::InvalidData)
+        };
+        let firefox = key(&sample.procs[0])?;
+        let chromium = key(&sample.procs[1])?;
+        let rules = crate::watch::Rules {
+            families: vec![firefox.clone()],
+            ..Default::default()
+        };
+        let mut engine = crate::watch::Engine::default();
+        let mut lifetime = crate::watch::Engine::default();
+        let exact = crate::watch::Rules {
+            lifetimes: vec![(sample.boot.clone(), sample.procs[0].id)],
+            ..Default::default()
+        };
+        sample.time = 0;
+        lifetime.evaluate(&sample, &exact);
+        engine.evaluate(&sample, &rules);
+        collector.forced.insert(8, io::ErrorKind::PermissionDenied);
+        for time in 1..=10 {
+            sample = collector.sample()?;
+            sample.time = time;
+            assert!(sample.identity_incomplete && !sample.enumeration_incomplete);
+            assert!(sample.family_uncertain(&firefox));
+            assert!(!sample.family_uncertain(&chromium));
+            assert_eq!(sample.procs.len(), if time <= 3 { 2 } else { 1 });
+            assert!(lifetime.evaluate(&sample, &exact).is_empty());
+            assert!(engine.evaluate(&sample, &rules).is_empty());
+        }
+        collector.forced.remove(&8);
+        fs::remove_dir_all(root.join("8"))?;
+        sample = collector.sample()?;
+        sample.time = 11;
+        assert_eq!(lifetime.evaluate(&sample, &exact).len(), 1);
+        assert!(!sample.family_uncertain(&firefox));
+        let alerts = engine.evaluate(&sample, &rules);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].title, "No longer observed");
+        Ok(())
+    }
+
+    #[test]
+    fn vanished_record_is_a_departure_not_an_unreadable_record() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "mochida-test-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(io::Error::other)?
+                .as_nanos()
+        ));
+        fs::create_dir(&root)?;
+        let _guard = Fixture(root.clone());
+        fs::create_dir_all(root.join("sys/kernel/random"))?;
+        fs::write(
+            root.join("sys/kernel/random/boot_id"),
+            "12345678-0000-1111-2222-0123456789ab",
+        )?;
+        fs::create_dir(root.join("pressure"))?;
+        fs::write(root.join("pressure/cpu"), "some avg10=0.0\n")?;
+        for pid in [60u32, 61] {
+            fs::create_dir(root.join(pid.to_string()))?;
+            fs::write(
+                root.join(pid.to_string()).join("stat"),
+                stat(pid, 1, 'S', "worker"),
+            )?;
+        }
+        let mut collector = Collector::new(1.0, 0);
+        collector.root.clone_from(&root);
+        assert_eq!(collector.sample()?.procs.len(), 2);
+        fs::remove_file(root.join("60/stat"))?;
+        let gone = collector.sample()?;
+        assert!(
+            gone.events.iter().any(|s| s == "no longer observed 60:1"),
+            "a vanished record is a departure: {:?}",
+            gone.events
+        );
+        assert!(!gone.events.iter().any(|s| s.starts_with("unobservable")));
+        assert!(!gone.unreadable_pids.contains(&60));
+        assert!(gone.procs.iter().all(|p| p.id.pid != 60));
+        assert!(!gone.degraded);
+        Ok(())
+    }
+
+    #[test]
     fn partial_scan_pid_reuse_and_failed_enumeration() -> io::Result<()> {
         let root = std::env::temp_dir().join(format!(
             "mochida-test-{}-{}",
@@ -1493,7 +1783,7 @@ mod tests {
     fn kernel_records_for_self_and_an_owned_child() -> io::Result<()> {
         let mut buf = Vec::new();
         let own = std::process::id();
-        let myself = observe(Path::new("/proc/self"), own, &mut buf, None)?;
+        let myself = observe(Path::new("/proc/self"), own, Some(own), &mut buf, None)?;
         assert_eq!(myself.proc.kind, 7);
         assert_eq!(myself.proc.id.pid, own);
         let mut child = std::process::Command::new("/bin/sleep").arg("5").spawn()?;
@@ -1501,13 +1791,13 @@ mod tests {
         let path = Path::new("/proc").join(pid.to_string());
         let record = (|| -> io::Result<_> {
             let dir = File::open(&path)?;
-            let mut snapshot = observe(&path, pid, &mut buf, None)?;
+            let mut snapshot = observe(&path, pid, Some(own), &mut buf, None)?;
             for _ in 0..50 {
                 if snapshot.proc.state == 'S' {
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(5));
-                snapshot = observe(&path, pid, &mut buf, None)?;
+                snapshot = observe(&path, pid, Some(own), &mut buf, None)?;
             }
             Ok((snapshot.proc, dir))
         })();

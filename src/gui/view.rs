@@ -6,9 +6,6 @@ fn species(k: u8) -> &'static str {
 fn cpu(p: &Proc) -> String {
     p.cpu.map_or_else(|| "--".into(), |v| format!("{v:.1}%"))
 }
-fn mb(n: u64) -> f64 {
-    n as f64 / 1048576.
-}
 fn date(t: u64) -> String {
     let z = t / 86400 + 719468;
     let day = z % 146097;
@@ -39,6 +36,13 @@ impl Stage {
         let x = (b.w - width) / 2;
         let y = 34;
         let title = match self.tab {
+            Tab::Departed => "Last seen",
+            Tab::Overview => "Resources",
+            Tab::Diagnosis => "System health",
+            Tab::Preferences => "Preferences",
+            Tab::Summary => "While away",
+            Tab::Guide => "Welcome",
+            Tab::Watches => "Watches",
             Tab::Tree => "Residents",
             Tab::Dex => "Petdex",
             Tab::Diary | Tab::Feed => "Journal",
@@ -52,6 +56,13 @@ impl Stage {
         b.label(x + 9, y + 8, title, MOSS, 2, width - 50);
         self.button(b, x + width - 30, y + 6, "X", Action::Close, PINK);
         match self.tab {
+            Tab::Departed => return self.departed(b, x, y, width),
+            Tab::Overview
+            | Tab::Diagnosis
+            | Tab::Preferences
+            | Tab::Summary
+            | Tab::Guide
+            | Tab::Watches => return self.monitor(b, x, y, width),
             Tab::Dex | Tab::Packs | Tab::Awards => {
                 let a = self.button(
                     b,
@@ -79,6 +90,14 @@ impl Stage {
                 );
             }
             Tab::Feed | Tab::Diary => {
+                self.button(
+                    b,
+                    x + width - 284,
+                    y + 6,
+                    "Away",
+                    Action::Open(Tab::Summary),
+                    MINT,
+                );
                 let a = self.button(
                     b,
                     x + width - 226,
@@ -111,6 +130,14 @@ impl Stage {
             Tab::Options => {
                 self.button(
                     b,
+                    x + width - 230,
+                    y + 6,
+                    "Preferences",
+                    Action::Open(Tab::Preferences),
+                    MINT,
+                );
+                self.button(
+                    b,
                     x + width - 130,
                     y + 6,
                     "Diagnostics",
@@ -128,89 +155,9 @@ impl Stage {
         let mut top = y + 45;
         let mut step = 17;
         let mut info = "Use arrows or scroll to explore.".to_string();
-        let mut order = Vec::new();
-        let mut depth = std::collections::HashMap::new();
+        let mut discoveries = Vec::new();
         let n = match self.tab {
-            Tab::Tree => {
-                let v = if self.typing {
-                    format!("/ {}_", self.query)
-                } else if self.members.is_empty() {
-                    format!(
-                        "/ {}",
-                        if self.query.is_empty() {
-                            "Find"
-                        } else {
-                            &self.query
-                        }
-                    )
-                } else {
-                    format!("Group of {}", self.members.len())
-                };
-                b.panel(left, y + 29, 132, 17, PAPER);
-                b.label(left + 5, y + 34, &v, INK, 1, 124);
-                self.hit(left, y + 29, 132, 17, Action::Focus);
-                let end = self.button(
-                    b,
-                    left + 138,
-                    y + 29,
-                    ["Sort: Tree", "Sort: CPU", "Sort: RSS"][self.sort as usize],
-                    Action::Key('t'),
-                    GOLD,
-                );
-                self.button(
-                    b,
-                    end,
-                    y + 29,
-                    &format!(
-                        "Show: {}",
-                        if self.filter == 0 {
-                            "All"
-                        } else {
-                            species(self.filter - 1)
-                        }
-                    ),
-                    Action::Key('f'),
-                    PAPER,
-                );
-                if self.sort == 0 && self.query.is_empty() && self.members.is_empty() {
-                    self.button(
-                        b,
-                        x + width - 95,
-                        y + 29,
-                        "Fold branch",
-                        Action::Key('x'),
-                        PAPER,
-                    );
-                }
-                top = y + 65;
-                b.text(left + 2, y + 52, "Process", MOSS);
-                b.text(
-                    x + width - 290,
-                    y + 52,
-                    "PID     State              CPU / core     RSS",
-                    MOSS,
-                );
-                order = self.rows();
-                if self.sort == 0 {
-                    depth.extend(world::tree(&self.sample, &HashSet::new()))
-                }
-                info = format!(
-                    "{} found   /   Select a resident for their profile",
-                    order.len()
-                );
-                if !self.members.is_empty() {
-                    let total = order
-                        .iter()
-                        .map(|i| self.sample.procs[*i].rss)
-                        .fold(0u64, u64::saturating_add);
-                    info = format!(
-                        "{} listed / sum RSS {:.1} MiB (shared repeats)",
-                        order.len(),
-                        mb(total)
-                    );
-                }
-                order.len()
-            }
+            Tab::Tree => return self.explorer(b, x, y, width),
             Tab::Packs => {
                 step = 42;
                 info = "Enter toggles pack. Import via packs install PATH".into();
@@ -241,10 +188,22 @@ impl Stage {
                 } else {
                     ""
                 };
-                b.text(left + 230, y + 36, title, MOSS);
+                if self.typing || !self.query.is_empty() {
+                    b.label(
+                        left + 225,
+                        y + 36,
+                        &format!("/ {}_", self.query),
+                        INK,
+                        1,
+                        width - 250,
+                    );
+                } else {
+                    b.text(left + 230, y + 36, title, MOSS);
+                }
                 top = y + 56;
                 info = "Select to favorite   /   * favorite   /   UTC".into();
-                self.dex.len()
+                discoveries = self.discoveries();
+                discoveries.len()
             }
             Tab::Diary => {
                 step = 39;
@@ -302,39 +261,6 @@ impl Stage {
             }
             self.hits.push(hit);
             match self.tab {
-                Tab::Tree => {
-                    let idx = order[i];
-                    let p = &self.sample.procs[idx];
-                    let indent = depth.get(&idx).copied().unwrap_or_default().min(8) as i32 * 6;
-                    let s = format!(
-                        "{} {}",
-                        if self.closed.contains(&p.id) {
-                            "+"
-                        } else if p.stale {
-                            "!"
-                        } else {
-                            "-"
-                        },
-                        p.name
-                    );
-                    b.label(left + indent, j + 5, &s, INK, 1, width - 304 - indent);
-                    b.text(
-                        x + width - 290,
-                        j + 5,
-                        &format!(
-                            "{:<7} {:<18} {:>8} {:>10}",
-                            p.id.pid,
-                            if p.stale {
-                                "Stale"
-                            } else {
-                                profile::state(p.state)
-                            },
-                            cpu(p),
-                            profile::memory(p.rss)
-                        ),
-                        INK,
-                    );
-                }
                 Tab::Awards => {
                     let (kind, reason) = match self.awards[i].as_str() {
                         "The Architect" => (1, "Observed a build tool in the workshop."),
@@ -347,7 +273,7 @@ impl Stage {
                     b.label(left + 146, j + 8, reason, MOSS, 1, width - 166);
                 }
                 Tab::Dex => {
-                    let e = &self.dex[i];
+                    let e = &self.dex[discoveries[i]];
                     b.stamp(left, j, 32, &art::sprite(e.kind, e.first, 0, false));
                     b.label(
                         left + 38,
@@ -476,7 +402,7 @@ impl Stage {
                         1,
                         width - 217,
                     );
-                    info = "Session only / edit config.toml for defaults".into();
+                    info = "8 Preferences to save settings   /   K second pocket".into();
                     #[cfg(feature = "audio")]
                     if let Some(e) = self.audio.error() {
                         info = e
@@ -624,7 +550,9 @@ impl Stage {
                         if a.count > 1 {
                             format!("{} group / {} residents", species(a.kind), a.count)
                         } else {
-                            p.map_or_else(String::new, |p| format!("{} #{}", p.name, p.id.pid))
+                            p.map_or_else(String::new, |p| {
+                                format!("{} #{}", p.display_name(), p.id.pid)
+                            })
                         },
                     ))
                 }
@@ -650,12 +578,24 @@ impl Stage {
                 crate::ambience::pose(a, &mut pixels, ms)
             }
             b.stamp(l, t, size, &pixels);
+            if let Some(p) = p.filter(|p| a.kind != 8 && !p.stale) {
+                if let Some(color) = world::accessory(p) {
+                    b.fill(x - 3, t + size / 4, 6, 3, INK);
+                    b.fill(x - 2, t + size / 4, 4, 2, color);
+                }
+                if self.cfg.hotspots && (p.cpu.is_some_and(|v| v >= 90.) || p.rss >= 1 << 30) {
+                    b.fill(l, t + size - 2, size, 2, PINK)
+                }
+            }
             if a.kind != 8 && p.is_some_and(|p| self.favorite.contains(&p.name)) {
                 b.fill(l, t + 1, 7, 4, INK);
                 b.fill(l + 1, t + 1, 5, 3, GOLD);
                 b.fill(l + 2, t, 3, 5, GOLD)
             }
-            if Some(a.id) == self.selected {
+            if Some(a.id) == self.selected || Some(a.id) == self.browser.marker {
+                for dx in [l - 1, l + size] {
+                    b.fill(dx, t + 4, 1, size - 8, GOLD)
+                }
                 for i in 0..4 {
                     b.fill(x - 4 + i, t - 9 + i, 9 - 2 * i, 1, INK)
                 }
@@ -683,6 +623,7 @@ impl Stage {
     pub(super) fn draw(&mut self, b: &mut Canvas) {
         self.hits.clear();
         if self.companion {
+            self.input.compact = self.pocket_target();
             let fg = if self.cfg.night { MILK } else { INK };
             b.data.fill(if self.cfg.night { INK } else { MILK });
             if let Some(p) = self.sample.procs.iter().find(|p| Some(p.id) == self.pinned) {
@@ -702,7 +643,7 @@ impl Stage {
                 let info = if p.stale || self.stale {
                     "Stale observation".into()
                 } else {
-                    format!("{} / CPU {}", profile::state(p.state), cpu(p))
+                    format!("CPU {}  RSS {}", cpu(p), profile::memory(p.rss))
                 };
                 b.label(5, 61, &info, fg, 1, b.w - 10)
             } else {
@@ -721,15 +662,20 @@ impl Stage {
         if let Some(id) = self.selected {
             self.inspector(b, id)
         }
+        if self.browser.menu.is_some() {
+            self.draw_menu(b)
+        }
         if !self.notice.is_empty() || self.pending.is_some() {
             let msg = if self.notice.is_empty() {
                 "Reading archive..."
             } else {
                 &self.notice
             };
-            b.panel(8, 30, b.w - 16, 18, PINK);
-            b.label(14, 35, msg, INK, 1, b.w - 28)
+            self.hits.retain(|h| h.j >= 30 || h.i >= b.w - 146);
+            b.panel(6, 3, b.w - 158, 25, PINK);
+            b.wrap(12, 6, msg, INK, b.w - 170, 2);
         }
+        self.bind_rows();
     }
 }
 

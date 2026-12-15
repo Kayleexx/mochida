@@ -1,0 +1,45 @@
+# Maintainer: mochida maintainers
+pkgname=mochida
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="A living pixel-art Linux process monitor"
+arch=('x86_64' 'aarch64')
+url="https://github.com/Kayleexx/mochida"
+license=('MIT')
+depends=('glibc' 'gcc-libs' 'sqlite' 'alsa-lib' 'wayland' 'libxkbcommon'
+         'libxkbcommon-x11' 'libx11' 'libxcursor' 'libxi' 'libxrandr')
+makedepends=('cargo' 'rust')
+replaces=()
+backup=()
+options=(!lto)
+source=("$pkgname-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  # Vendor-free offline build: Cargo.lock ships with the tree.
+  cd "$srcdir/$pkgname-$pkgver"
+  cargo fetch --locked --target "$(uname -m)-unknown-linux-gnu" || true
+}
+
+build() {
+  cd "$srcdir/$pkgname-$pkgver"
+  export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=generic"
+  cargo build --release --locked --frozen --workspace
+}
+
+package() {
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 target/release/mochida "$pkgdir/usr/bin/mochida"
+  install -Dm644 packaging/mochida.desktop \
+    "$pkgdir/usr/share/applications/mochida.desktop"
+  install -Dm644 packaging/mochida.png \
+    "$pkgdir/usr/share/icons/hicolor/96x96/apps/mochida.png"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/mochida/LICENSE"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/mochida/README.md"
+  for doc in "$srcdir/$pkgname-$pkgver"/docs/*.md; do
+    install -Dm644 "$doc" "$pkgdir/usr/share/doc/mochida/$(basename "$doc")"
+  done
+  for pack in "$srcdir/$pkgname-$pkgver"/packs/*.toml; do
+    install -Dm644 "$pack" "$pkgdir/usr/share/doc/mochida/packs/$(basename "$pack")"
+  done
+}

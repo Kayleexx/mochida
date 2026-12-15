@@ -31,6 +31,27 @@ struct Controls {
 }
 
 impl Audio {
+    #[cfg(test)]
+    pub(crate) fn has_worker(&self) -> bool {
+        self.worker.is_some()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_probe() -> (Self, impl Fn() -> [u8; 4]) {
+        let controls = Arc::new(Controls::default());
+        let worker = Worker {
+            controls: Arc::clone(&controls),
+            handle: thread::spawn(|| {}),
+        };
+        let audio = Self {
+            worker: Some(worker),
+            startup_error: None,
+        };
+        (audio, move || {
+            controls.levels.load(Ordering::Acquire).to_le_bytes()
+        })
+    }
+
     pub fn set(&mut self, ambient: u8, effects: u8, rain: bool) {
         let levels = levels(ambient, effects, rain);
         if levels == 0 {

@@ -174,13 +174,23 @@ impl Stage {
         );
     }
     pub(super) fn help(&mut self, b: &mut Canvas, x: i32, y: i32, width: i32) {
+        self.button(
+            b,
+            x + width - 105,
+            y + 6,
+            "Guide",
+            Action::Open(Tab::Guide),
+            MINT,
+        );
         let rows = [
             ("Village", "Drag or arrows to pan   +/- zoom   0 home"),
             ("1  2  3  4", "Village, residents, Petdex, journal"),
             ("/  T  F  X", "Search, sort, filter, fold branch"),
             ("I  G  B  J", "Details, family, parent, first child"),
-            ("C  H", "Pocket / restore, rest / wake"),
-            ("5  Y", "Sprite packs, achievements"),
+            ("C  K  H", "Pocket, second window, rest / wake"),
+            ("E  Z  !", "Resources, system health (I), while away"),
+            ("8  9  V  Y", "Preferences, watches, watch PID / family"),
+            ("Space  O  J", "List: freeze, actions, recently absent"),
             ("4  U  F", "Activity, daily entries, cycle category"),
             ("R  Space  V", "Replay / live, play / pause, speed"),
             ("[  ]", "Previous / next marked event"),
@@ -190,7 +200,7 @@ impl Stage {
             ("Esc  Q", "Dismiss / quit outside search"),
         ];
         for (i, (key, action)) in rows.iter().enumerate() {
-            let j = y + 35 + i as i32 * ((b.h - 118) / 13).clamp(11, 17);
+            let j = y + 31 + i as i32 * ((b.h - 111) / 15).clamp(11, 17);
             b.text(x + 14, j, key, MOSS);
             b.label(x + 113, j, action, INK, 1, width - 130);
         }

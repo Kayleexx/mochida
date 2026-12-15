@@ -86,7 +86,7 @@ pub struct Activity {
     pub evidence: Evidence,
 }
 
-fn clean(text: &str, limit: usize) -> String {
+pub(crate) fn clean(text: &str, limit: usize) -> String {
     if text.contains(['/', '\\']) {
         return "[redacted]".into();
     }
@@ -167,7 +167,7 @@ impl Activity {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Story {
     pub time: u64,
     pub boot: String,
@@ -451,6 +451,31 @@ impl Feed {
     }
 
     pub fn push(&mut self, s: &Sample) {
+        for alert in &s.watches {
+            let mut alert = alert.clone();
+            alert.sanitize();
+            self.insert(
+                Story {
+                    time: alert.time,
+                    boot: s.boot.clone(),
+                    id: alert.id,
+                    title: alert.title,
+                    summary: alert
+                        .detail
+                        .chars()
+                        .filter(|ch| !ch.is_control())
+                        .take(160)
+                        .collect(),
+                    detail:
+                        "Watch condition met at this observation. This does not diagnose a fault."
+                            .into(),
+                    category: Category::Resource,
+                    severity: Severity::Warning,
+                    family: None,
+                },
+                1,
+            );
+        }
         for category in [Category::Arrival, Category::Departure] {
             let mut burst = s.activity.iter().filter(|a| {
                 a.category == category

@@ -10,11 +10,12 @@ const HELP: &str = "mochida   /   your computer is alive.
 
 mochida [--low-power] [--no-history] [--reduced-motion] [--no-audio] [--companion]
 mochida --headless [--samples N] [--low-power] [--no-history]   live JSON Lines
-mochida status | doctor | benchmark
+mochida status | doctor | diagnose | benchmark
 mochida config validate | config defaults
 mochida packs list | packs install PATH | packs remove ID | packs export ID PATH
 mochida packs activate ID | packs reset
-mochida history export PATH | history clear --yes
+mochida history export PATH | history summary | history clear --yes
+mochida history reset-all --yes   also erase favorites and discoveries
 
 Default sound: off. History: local. Esc closes panels; / searches; Q quits.";
 
@@ -102,7 +103,37 @@ fn run() -> Result<()> {
         ["packs", "reset"] => return packs::activate(&dir, None),
         ["packs", "export", id, p] => return packs::export(&dir, id, Path::new(p)),
         ["history", "export", p] => return Store::open(&data, c.days, c.mib)?.export(Path::new(p)),
-        ["history", "clear", "--yes"] => return Store::open(&data, c.days, c.mib)?.clear(),
+        ["history", "clear", "--yes"] => return Store::open(&data, c.days, c.mib)?.clear_history(),
+        ["history", "reset-all", "--yes"] => return Store::open(&data, c.days, c.mib)?.clear(),
+        ["history", "summary"] => {
+            for (key, line) in Store::open(&data, c.days, c.mib)?.summary()? {
+                println!("{key}: {line}")
+            }
+            return Ok(());
+        }
+        ["diagnose"] => {
+            let mut collector = Collector::new(c.sensitivity, c.gpu_interval);
+            collector.sample()?;
+            std::thread::sleep(Duration::from_secs(1));
+            let sample = collector.sample()?;
+            for line in mochida::diagnostics::explain(&sample, &[&sample]) {
+                println!("{}", line.text)
+            }
+            return Ok(());
+        }
+        ["doctor" | "status", "--report"] => {
+            let s = Collector::new(c.sensitivity, c.gpu_interval).sample()?;
+            let context = mochida::capability::Context {
+                live: true,
+                display: mochida::capability::display_backend(),
+                recording: c.history,
+                journal: 0,
+                audio: None,
+                notifications: None,
+            };
+            print!("{}", mochida::capability::report(&s, &context));
+            return Ok(());
+        }
         ["status"] | ["doctor"] => {
             let s = Collector::new(c.sensitivity, c.gpu_interval).sample()?;
             println!(
@@ -154,10 +185,20 @@ fn run() -> Result<()> {
                         .get(),
                 )
             }
-            "--low-power" => c.low_power = true,
-            "--no-history" => c.history = false,
+            "--low-power" => {
+                c.session.power.get_or_insert((c.low_power, c.auto_power));
+                c.low_power = true;
+                c.auto_power = false
+            }
+            "--no-history" => {
+                c.session.history.get_or_insert(c.history);
+                c.history = false
+            }
             "--no-audio" => silent = true,
-            "--reduced-motion" => c.reduced_motion = true,
+            "--reduced-motion" => {
+                c.session.motion.get_or_insert(c.reduced_motion);
+                c.reduced_motion = true
+            }
             "--companion" => companion = true,
             _ => return Err(format!("unknown argument: {flag}\n{HELP}").into()),
         }
@@ -168,6 +209,8 @@ fn run() -> Result<()> {
         }
         let _ = silent;
         let mut collector = Collector::new(c.sensitivity, c.gpu_interval);
+        let mut watches = mochida::watch::Engine::default();
+        let mut notify = mochida::watch::Notifier::default();
         let mut store = if c.history {
             private(&data)
                 .map_err(Into::into)
@@ -182,7 +225,19 @@ fn run() -> Result<()> {
         for n in 1..=limit.unwrap_or(u64::MAX) {
             let then = Instant::now();
             match collector.sample() {
-                Ok(s) => {
+                Ok(mut s) => {
+                    s.watches = watches.evaluate(&s, &c.watch);
+                    if c.watch.notify
+                        && !s.watches.is_empty()
+                        && let Err(e) = notify.send(&s.watches)
+                    {
+                        eprintln!("notification: {e}")
+                    }
+                    if c.auto_power
+                        && let Some(value) = s.system.on_battery
+                    {
+                        c.low_power = value
+                    }
                     if let Some(db) = &mut store
                         && let Err(e) = db.record(&s, gaps)
                     {

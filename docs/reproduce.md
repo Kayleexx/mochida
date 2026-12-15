@@ -1,5 +1,73 @@
 # Reproducing the mochida build
 
+## Everyday Linux monitor
+
+Start from the merged `9b8409b`, not a previous report. Use separate
+release binaries, the same VM class, feature set and a quiet session. Keep
+the name `mochida` for both GUI executables. All GUI commands below launch
+their own X server; do not run the input scripts on your personal display.
+
+```sh
+git worktree add --detach /tmp/mochida-main 9b8409b
+(cd /tmp/mochida-main && cargo build --release --locked)
+base=/tmp/mochida-main/target/release/mochida
+cargo build --workspace --release --locked
+python3 scripts/compatibility.py "$base"
+for binary in "$base" target/release/mochida; do
+  python3 scripts/accuracy.py --bin "$binary"
+  "$binary" benchmark
+  for pair in 'gui 90' 'headless 25' 'rest 40' 'burst 20'; do
+    set -- $pair
+    xvfb-run -a python3 scripts/profile.py --bin "$binary" --mode "$1" --seconds "$2"
+  done
+  xvfb-run -a uv run --no-project --with python-xlib==0.33 scripts/latency.py --bin "$binary" --check
+done
+cargo test --release --locked --lib -- --ignored --nocapture --test-threads=1
+xvfb-run -a python3 scripts/profile.py --mode gui --seconds 180 --watches
+xvfb-run -a python3 scripts/pocket.py --seconds 25 --shot /tmp/pocket.png
+xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/pocket.py --wayland
+xvfb-run -a -s '-screen 0 1440x900x24' python3 scripts/gui.py /tmp/shots
+xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/wayland.py /tmp/shots
+xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/walkthrough.py /tmp/everyday.mp4
+```
+
+`--watches` adds up to 16 exact private sleeper identities and enables
+pressure watches without desktop messages. It leaves history, the CPU/RAM
+strip and guard enabled. For **24 hours** use the same isolated profile
+command with `--seconds 86400 --watches` and redirect both streams to a
+log. Allow for temporary database files, a growing log and the harness's
+own result vectors. Check first vs last RSS, peak, lost writes, queue
+depth, first present and frame batches. Run twice for variance. This is a
+procedure, not a completed day-long soak.
+
+`benchmark` uses deterministic process rows and a temporary archive in
+the XDG cache. The summary query covers retained checkpoints in that same
+benchmark, including earlier sizes, and reports five timings. Its p95 is
+the maximum, not a tail estimate for production archives. See [accuracy
+methodology](accuracy.md), [what counts](residents.md), [storage
+semantics](history.md) and the [integrated report](report.md).
+
+For the syscall investigation, start about 200 private sleeping children
+and compare `strace -c -e openat,read,readlinkat,newfstatat,close,statx`
+around each binary with `--headless --no-history --samples 5`, discarding
+stdout and using private XDG directories. Terminate and wait for only those
+children. Tracing changes syscall cost and can move a full disk probe across
+the four-second boundary. Use the counts to locate extra work, never to
+estimate untraced CPU percentages. Before the final optimization the two
+runs made 9,449 and 16,034 calls in these classes, including 625 extra
+`readlinkat` calls. The first single-record stat optimization by itself
+did not fix the CPU regression (2.06% then 2.08% GUI).
+
+The final version uses `O_PATH` for the process directory, handles short
+stat and I/O records without a redundant EOF read, and staggers the
+negative identity refresh for unchanged idle non-helpers. It still reads
+each visible stat, keeps the same disk probe policy and does not reduce
+the user's configured sampling frequency. The tradeoff is [documented
+identity lag](identity.md). `--watches` is separate from the main pair,
+not a concurrent stressor. The thread breakdown in `profile.py` reads
+per-thread counters independently; rounding to kernel ticks and start/end
+skew mean it need not sum to process CPU.
+
 ## Village refinement measurements
 
 The older measurements below are the initial implementation record. For the
@@ -81,9 +149,30 @@ python3 scripts/licenses.py
 cargo tree -d
 cargo tree -e features
 bash scripts/package.sh
+bash scripts/install.sh --destdir /tmp/stage --no-build
+bash scripts/install.sh --destdir /tmp/stage --uninstall
+python3 scripts/accuracy.py
+python3 scripts/scope.py
 xvfb-run -a -s '-screen 0 1440x900x24' python3 scripts/gui.py /tmp/shots
 xvfb-run -a -s '-screen 0 1280x720x24' python3 scripts/wayland.py /tmp/shots
 ```
+
+`scripts/qualify.py` is the machine-local hardware pass: it compares mochida
+against independent kernel interfaces (`/proc`, `sysfs`, `/proc/pressure`,
+`diskstats`, `smaps_rollup`) and against optional reference tools when they are
+installed, then writes a sanitised `qualification.json`/`qualification.md`.
+Groups with no local capability report `skipped`, never a pass. It requires no
+root and changes nothing on the host; `--notify` sends exactly one test
+notification and `--gpu-workload` runs one bounded child.
+
+`scripts/soak.py` is the bounded long-run pass with fixed ladders
+(`smoke` 15 min, `stability` 1 h, `long` 6 h, `release` 24 h). It records RSS,
+PSS, CPU, threads, frames, recorded breaks, database and WAL size and process
+population every five seconds into `soak.csv`, then writes `summary.md`. It
+churns only its own sleepers, navigates replay and pockets through keys, and
+inserts synthetic ordinal-only frames into its own isolated archive to prove
+conservative replay. It fails when resident memory grows after warmup, when the
+process exits early or when shutdown hangs.
 
 GUI tests send keys and clicks; **use an isolated display**. They exercise real processes in temporary XDG directories and capture real screens. They check shutdown and, on Wayland, protocol commits, not pixel-perfect golden images. Inspect captures manually. Don't publish unreviewed screenshots.
 

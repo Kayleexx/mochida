@@ -105,6 +105,10 @@ pub fn run() -> Result<()> {
             black_box(db.load(k)?);
             Ok(())
         })?;
+        measure("summary", 5, || {
+            black_box(db.summary()?);
+            Ok(())
+        })?;
         println!("archive {} bytes", db.bytes());
     }
     fs::remove_dir_all(path)?;

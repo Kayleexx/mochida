@@ -1,5 +1,11 @@
 # GPU attribution
 
+The Resources panel reports the busiest available NVML device and shows used
+VRAM per device when reported. Residents' DRM column is **milliseconds in
+the last probe interval**, not percent or memory. A counter regression resets
+the baseline, and cached NVML contexts are filtered against current lifetimes.
+The namespace check is deliberately conservative; a missing reading isn't zero.
+
 The optional provider uses Linux DRM client accounting in
 `/proc/<pid>/fdinfo/<fd>`. It does not load a driver library, invoke vendor
 utilities, open GPU devices or require elevated privileges. Set the GPU

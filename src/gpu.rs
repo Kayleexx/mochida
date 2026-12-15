@@ -18,12 +18,17 @@ struct Client {
 #[derive(Default)]
 struct Reading {
     owner: Option<Id>,
-    engines: HashMap<String, u64>,
+    engines: HashMap<String, Engine>,
+}
+
+struct Engine {
+    reported: u64,
+    peak: u64,
 }
 
 type Clients = HashMap<Client, Reading>;
 
-fn parse(text: &str) -> Option<(Client, HashMap<String, u64>)> {
+fn parse(text: &str) -> Option<(Client, HashMap<String, Engine>)> {
     let mut driver = None;
     let mut device = "";
     let mut number = None;
@@ -41,7 +46,13 @@ fn parse(text: &str) -> Option<(Client, HashMap<String, u64>)> {
                     && let Some(ns) = value.strip_suffix(" ns")
                     && let Ok(time) = ns.trim().parse()
                 {
-                    engines.insert(engine.to_owned(), time);
+                    engines.insert(
+                        engine.to_owned(),
+                        Engine {
+                            reported: time,
+                            peak: time,
+                        },
+                    );
                 }
             }
         }
@@ -166,13 +177,18 @@ impl Gpu {
 
     pub(crate) fn finish(&mut self) {
         self.deltas.clear();
-        for (key, reading) in &self.current {
+        for (key, reading) in &mut self.current {
             let Some(id) = reading.owner else { continue };
             let Some(old) = self.previous.get(key).filter(|r| r.owner == Some(id)) else {
                 continue;
             };
-            for (engine, time) in &reading.engines {
-                if let Some(delta) = old.engines.get(engine).and_then(|v| time.checked_sub(*v)) {
+            for (engine, time) in &mut reading.engines {
+                let Some(previous) = old.engines.get(engine) else {
+                    continue;
+                };
+                time.peak = time.reported.max(previous.peak);
+                if time.reported >= previous.peak || time.reported == previous.reported {
+                    let delta = time.peak - previous.peak;
                     let sum = self.deltas.entry(id).or_default();
                     *sum = sum.saturating_add(delta);
                 }
@@ -200,6 +216,17 @@ mod tests {
         format!(
             "drm-driver:\ti915\ndrm-client-id:\t9\ndrm-pdev: 0000:0{card}:00.0\ndrm-engine-render:\t{n} ns\ndrm-engine-capacity-render: 2\ndrm-engine-copy: 1 ms\n"
         )
+    }
+
+    #[test]
+    fn temporary_counter_dip_does_not_count_the_same_work_twice() {
+        let mut gpu = Gpu::new(1);
+        let id = Id { pid: 12, start: 10 };
+        for (reading, expected) in [(30, None), (20, None), (25, None), (33, Some(3))] {
+            gpu.record(&info(1, reading), id);
+            gpu.finish();
+            assert_eq!(gpu.delta(id), expected);
+        }
     }
 
     #[test]
