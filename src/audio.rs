@@ -137,8 +137,24 @@ impl Drop for Worker {
     }
 }
 
+/// The devices tried in turn: a plain ALSA default first, then the two sound
+/// servers a Linux desktop may route through. A machine whose `default` alias
+/// is broken still makes a sound instead of reporting silence.
+const DEVICES: [&std::ffi::CStr; 3] = [c"default", c"pipewire", c"pulse"];
+
 fn open() -> alsa::Result<PCM> {
-    let pcm = PCM::open(c"default", Direction::Playback, true)?;
+    let mut last = alsa::Error::unsupported("no audio device");
+    for device in DEVICES {
+        let opened = PCM::open(device, Direction::Playback, true).and_then(tune);
+        match opened {
+            Ok(pcm) => return Ok(pcm),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
+}
+
+fn tune(pcm: PCM) -> alsa::Result<PCM> {
     let params = HwParams::any(&pcm)?;
     params.set_access(Access::RWInterleaved)?;
     params.set_format(Format::s16())?;
