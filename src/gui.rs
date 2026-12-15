@@ -109,14 +109,23 @@ fn input_bypasses_ambient_guard_without_a_followup_frame() {
 
 #[test]
 fn the_ambient_rate_follows_the_measured_frame_cost() {
-    assert_eq!(ambient_frames(30, 300, true), 20, "6 ms of a second");
-    assert_eq!(ambient_frames(30, 800, true), 7);
-    assert_eq!(ambient_frames(30, 5_000, true), 4, "never below the floor");
-    assert_eq!(ambient_frames(12, 100, true), 12, "never above the ceiling");
+    assert_eq!(ambient_frames(30, 300, true, 30), 20, "6 ms of a second");
+    assert_eq!(ambient_frames(30, 800, true, 30), 7);
     assert_eq!(
-        ambient_frames(30, 100, false),
+        ambient_frames(30, 5_000, true, 30),
+        4,
+        "never below the floor"
+    );
+    assert_eq!(
+        ambient_frames(12, 100, true, 30),
+        12,
+        "never above the ceiling"
+    );
+    assert_eq!(ambient_frames(30, 100, true, 6), 6, "the measured cap wins");
+    assert_eq!(
+        ambient_frames(30, 100, false, 4),
         30,
-        "adaptive off means the ceiling"
+        "adaptive off means the ceiling, cap and all"
     );
 }
 
@@ -255,6 +264,9 @@ fn present_damage(frame: Frame<'_>, bands: &[(i32, i32, i32, i32)], whole: bool)
     surface.resize(w, h)?;
     let mut buf = surface.buffer_mut()?;
     window.pre_present_notify();
+    // A buffer that does not hold the previous frame cannot be patched in
+    // place, whatever the damage says.
+    let whole = whole || bands.is_empty() || buf.age() != 1;
     if whole || bands.is_empty() {
         canvas.expand(&mut buf, w.get() as usize, scale as usize);
         buf.present()?;
@@ -562,7 +574,7 @@ impl App {
             self.canvas = Canvas::new(cw, ch);
             self.painted = false
         }
-        self.canvas.clear_marks();
+        self.canvas.next_frame();
         let mut whole = !self.painted;
         if self.ui.resting {
             self.canvas.data.fill(MOSS);
@@ -1126,12 +1138,13 @@ const BURST: Duration = Duration::from_millis(1_200);
 
 /// Frames per second the measured frame cost can afford, never above the
 /// ceiling the user set and never below a visible floor.
-fn ambient_frames(ceiling: u32, frame_us: u64, adaptive: bool) -> u32 {
+fn ambient_frames(ceiling: u32, frame_us: u64, adaptive: bool, cap: u32) -> u32 {
     let ceiling = ceiling.max(RATE_FLOOR);
     if !adaptive {
         return ceiling;
     }
-    let affordable = AMBIENT_SHARE_US / frame_us.max(40);
+    let affordable = AMBIENT_SHARE_US / frame_us.clamp(40, AMBIENT_SHARE_US);
+    let affordable = affordable.min(u64::from(cap));
     u32::try_from(affordable)
         .unwrap_or(RATE_FLOOR)
         .clamp(RATE_FLOOR, ceiling)
@@ -1158,7 +1171,7 @@ impl App {
         Some(if self.compact {
             ceiling
         } else {
-            ambient_frames(ceiling.min(u.rate_cap), self.frame_us, u.cfg.adaptive)
+            ambient_frames(ceiling, self.frame_us, u.cfg.adaptive, u.rate_cap)
         })
     }
     /// Interaction keeps the full rate briefly, then the ambient guard resumes.
@@ -2640,10 +2653,8 @@ impl Stage {
                 if !self.silent {
                     self.sound = !self.sound;
                     self.sync_audio()
-                } else if self.sound {
-                    self.note(Note::Missing)
                 } else {
-                    self.alert("Sound disabled for this run")
+                    self.note(Note::Missing)
                 }
             }
             'c' if !self.historical() => {

@@ -18,17 +18,26 @@ pub struct Canvas {
     pub w: i32,
     pub h: i32,
     pub data: Vec<u32>,
+    /// One bit per 20-pixel column, one word per row of cells, for this frame
+    /// and for the previous one: a sprite that moves has to repaint both where
+    /// it was and where it went.
     marks: Vec<u64>,
-    cells: i32,
+    previous: Vec<u64>,
+    rows: i32,
+    wide: bool,
 }
 impl Canvas {
     pub fn new(w: i32, h: i32) -> Self {
+        let rows = (h.max(1) / CELL + 2).max(1);
+        let wide = w.max(1) / CELL + 2 > 64;
         Self {
             w,
             h,
             data: vec![0; (w * h) as usize],
-            marks: vec![0; (w.max(1) / CELL + 2) as usize],
-            cells: (w.max(1) / CELL + 2).max(1),
+            marks: vec![0; rows as usize],
+            previous: vec![0; rows as usize],
+            rows,
+            wide,
         }
     }
     /// Record the cells a draw touched, so the frame can present only them.
@@ -36,36 +45,49 @@ impl Canvas {
         if w <= 0 || h <= 0 {
             return;
         }
-        let x0 = (x.max(0) / CELL).min(self.cells - 1);
-        let x1 = ((x + w - 1).max(0) / CELL).min(self.cells - 1);
-        let y0 = (y.max(0) / CELL).min(self.h / CELL);
-        let y1 = ((y + h - 1).max(0) / CELL).min(self.h / CELL);
+        if self.wide {
+            // A canvas too wide for one word of columns presents whole frames
+            // rather than losing the right-hand side.
+            self.marks.fill(u64::MAX);
+            return;
+        }
+        let cells = self.w.max(1) / CELL + 2;
+        let x0 = (x.max(0) / CELL).clamp(0, cells - 1);
+        let x1 = ((x + w - 1).max(0) / CELL).clamp(0, cells - 1);
+        let y0 = (y.max(0) / CELL).clamp(0, self.rows - 1);
+        let y1 = ((y + h - 1).max(0) / CELL).clamp(0, self.rows - 1);
         let width = (x1 - x0 + 1).max(1) as u32;
-        let mask = if width >= 64 {
-            u64::MAX
-        } else {
-            ((1u64 << width) - 1) << (x0 as u32).min(63)
-        };
+        let mask = ((1u64 << width) - 1) << x0 as u32;
         for row in y0..=y1 {
             if let Some(slot) = self.marks.get_mut(row as usize) {
                 *slot |= mask;
             }
         }
     }
-    /// Forget the damage of the frame that is about to be drawn.
-    pub fn clear_marks(&mut self) {
+    /// Record damage for a region drawn straight into the pixels.
+    pub fn touch(&mut self, x: i32, y: i32, w: i32, h: i32) {
+        self.mark(x, y, w, h)
+    }
+    /// Start a frame: last frame's damage becomes the damage to repair.
+    pub fn next_frame(&mut self) {
+        std::mem::swap(&mut self.marks, &mut self.previous);
         self.marks.fill(0);
     }
     /// Damage as horizontal bands in canvas coordinates, one per touched row of
     /// cells, so a frame that only moved sprites presents a small region.
     pub fn bands(&self) -> Vec<(i32, i32, i32, i32)> {
+        if self.wide {
+            return vec![(0, 0, self.w, self.h)];
+        }
         let mut out: Vec<(i32, i32, i32, i32)> = Vec::with_capacity(8);
-        for (row, bits) in self.marks.iter().enumerate() {
-            if *bits == 0 {
+        let cells = self.w.max(1) / CELL + 2;
+        for (row, (now, was)) in self.marks.iter().zip(&self.previous).enumerate() {
+            let bits = now | was;
+            if bits == 0 {
                 continue;
             }
             let first = bits.trailing_zeros() as i32;
-            let last = 63 - bits.leading_zeros() as i32;
+            let last = (63 - bits.leading_zeros() as i32).min(cells - 1);
             let y0 = row as i32 * CELL;
             let band = (first * CELL, y0, (last + 1) * CELL, (y0 + CELL).min(self.h));
             match out.last_mut() {
@@ -402,13 +424,34 @@ mod tests {
     }
 
     #[test]
-    fn marks_report_only_what_was_drawn() {
+    fn marks_report_this_frame_and_the_one_before() {
         let mut c = Canvas::new(64, 64);
-        c.clear_marks();
         c.fill(10, 10, 4, 4, 1);
-        let bands = c.bands();
-        assert_eq!(bands, vec![(0, 0, 20, 20)], "one cell holds the mark");
-        c.clear_marks();
-        assert!(c.bands().is_empty());
+        assert_eq!(c.bands(), vec![(0, 0, 20, 20)], "one cell holds the mark");
+        c.next_frame();
+        assert_eq!(
+            c.bands(),
+            vec![(0, 0, 20, 20)],
+            "the frame after a move still repairs where the draw was"
+        );
+        c.next_frame();
+        assert!(
+            c.bands().is_empty(),
+            "two quiet frames leave nothing to send"
+        );
+    }
+
+    #[test]
+    fn a_tall_canvas_keeps_its_lower_rows() {
+        let mut c = Canvas::new(64, 900);
+        c.fill(10, 700, 4, 4, 1);
+        assert_eq!(c.bands(), vec![(0, 700, 20, 720)]);
+    }
+
+    #[test]
+    fn a_wide_canvas_presents_whole_frames_instead_of_dropping_columns() {
+        let mut c = Canvas::new(1400, 200);
+        c.fill(1300, 100, 10, 10, 1);
+        assert_eq!(c.bands(), vec![(0, 0, 1400, 200)]);
     }
 }

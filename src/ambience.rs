@@ -28,6 +28,7 @@ impl Field<'_> {
         }
         // One reciprocal per axis replaces a division per pixel, which is what
         // made a lantern heavy enough to show up in the frame budget.
+        self.canvas.touch(cx - rx, cy - ry, rx * 2, ry * 2);
         let (rx2, ry2) = ((rx * rx) as i64, (ry * ry) as i64);
         let (mx, my) = ((256i64 << 32) / rx2, (256i64 << 32) / ry2);
         let b = &mut self.canvas;

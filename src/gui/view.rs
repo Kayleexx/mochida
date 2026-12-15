@@ -513,13 +513,13 @@ impl Stage {
             } else if z == 1 && b.w <= 960 {
                 row.copy_from_slice(&source[ox as usize..ox as usize + b.w as usize])
             } else if z == 2 && mx == 0 {
-                for (pair, c) in row
-                    .as_chunks_mut::<2>()
-                    .0
-                    .iter_mut()
-                    .zip(&source[ox as usize..])
-                {
+                let (pairs, tail) = row.as_chunks_mut::<2>();
+                for (pair, c) in pairs.iter_mut().zip(&source[ox as usize..]) {
                     *pair = [*c; 2]
+                }
+                // An odd canvas width leaves one column past the pairs.
+                if let Some(last) = tail.first_mut() {
+                    *last = source[(pairs.len() + ox as usize).min(959)]
                 }
             } else if mx == 0 {
                 // Whole columns are visible: one pass per source column.
@@ -752,6 +752,7 @@ impl Stage {
             self.input.compact = self.pocket_target();
             let fg = if self.cfg.night { MILK } else { INK };
             b.data.fill(if self.cfg.night { INK } else { MILK });
+            b.touch(0, 0, b.w, b.h);
             if let Some(p) = self.sample.procs.iter().find(|p| Some(p.id) == self.pinned) {
                 let frame = if self.cfg.reduced_motion {
                     0
