@@ -617,3 +617,34 @@ fn bell_cooldown_and_aim_keep_care_inside_the_village() -> Result<()> {
     assert!(ui.village.motes.is_empty());
     Ok(())
 }
+
+#[test]
+fn the_mascot_greets_a_return_and_wakes_without_claiming_state() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Dex);
+    ui.left_village = Some(Instant::now() - Duration::from_secs(120));
+    ui.open(Tab::Field);
+    assert!(!ui.notice.is_empty(), "a return is greeted");
+    assert!(ui.left_village.is_none(), "the greeting is not repeated");
+    for note in [
+        Note::Friend,
+        Note::Return,
+        Note::Wake,
+        Note::Slow,
+        Note::Missing,
+    ] {
+        for key in 0..64u64 {
+            let line = mascot_line(key, "guest-7", note);
+            assert!(!line.is_empty());
+            assert!(!line.contains("{name}") || line.contains("guest-7"));
+            for claim in ["%", "MiB", "CPU", "RSS"] {
+                assert!(
+                    !line.contains(claim),
+                    "a line never states a number: {line}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

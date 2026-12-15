@@ -761,6 +761,9 @@ impl App {
 
     fn toggle_rest(&mut self) {
         self.ui.resting = !self.ui.resting;
+        if !self.ui.resting && !self.ui.historical() && self.ui.tab == Tab::Field {
+            self.ui.note(Note::Wake);
+        }
         self.ui.playing = false;
         if let Some(pocket) = &mut self.pocket {
             pocket.redraw.input();
@@ -1176,6 +1179,8 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         previous_land: None,
         sprites: std::collections::HashMap::new(),
         rate_cap: 8,
+        left_village: None,
+        noted_slow: None,
         own: None,
         own_cpu: 0.,
 
@@ -1351,18 +1356,74 @@ impl Hit {
 }
 /// Which pointer action the village expects. Inspection stays the default so a
 /// plain click never turns into an ambiguous cosmetic action.
+/// What the mascot talks about. Each kind draws from its own list, so a line
+/// never claims a state the observation does not show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Note {
+    /// A resident was greeted or petted.
+    Friend,
+    /// Arriving back at the village.
+    Return,
+    /// Coming back from resting or low power.
+    Wake,
+    /// The ambient guard lowered the frame rate to protect the budget.
+    Slow,
+    /// A capability the machine does not offer was asked for.
+    Missing,
+}
+
+/// How many lines each list holds, so the pick can avoid repeating the last.
+const NOTES: usize = 6;
+
+fn note_lines(note: Note) -> [&'static str; NOTES] {
+    match note {
+        Note::Friend => [
+            "henlo, {name}! that was nice.",
+            "{name} looks happy now.",
+            "taking a little note: {name} says thanks.",
+            "{name} wiggles back at you.",
+            "the village noticed your visit.",
+            "{name} has decided you are trustworthy.",
+        ],
+        Note::Return => [
+            "you are back! the meadow kept your seat.",
+            "welcome back. {name} was showing off again.",
+            "the lanterns stayed lit while you were away.",
+            "nothing was asked of you while you were gone.",
+            "the village is the same size. the residents disagree.",
+            "back again. the river never hurried.",
+        ],
+        Note::Wake => [
+            "waking up. the frames can come back now.",
+            "nap finished. nothing was missed.",
+            "resting is a feature, not a punishment.",
+            "awake, and the village did not mind waiting.",
+            "{name} heard you wake up.",
+            "the low power nap is over, gently.",
+        ],
+        Note::Slow => [
+            "drawing fewer frames so the machine stays yours.",
+            "the frame rate stepped down to hold the budget.",
+            "slow ticks, same observations.",
+            "the meadow is calm; so is the frame pacing.",
+            "fewer frames while things are busy.",
+            "the budget guard trimmed the animation, not the data.",
+        ],
+        Note::Missing => [
+            "this machine does not offer that; nothing was faked.",
+            "no reading for that capability here.",
+            "that part is unavailable on this machine.",
+            "the village cannot see that on this system.",
+            "unsupported here, and it says so.",
+            "that capability is absent; the panel shows it.",
+        ],
+    }
+}
+
 /// Short, deterministic mascot lines. Nothing here claims a system state.
-fn mascot_line(key: u64, name: &str, kind: u8) -> String {
-    const LINES: [&str; 6] = [
-        "henlo, {name}! that was nice.",
-        "just watching over the village with you.",
-        "{name} looks happy now.",
-        "the workshop is busy today!",
-        "taking a little note: {name} says thanks.",
-        "{name} wiggles back at you.",
-    ];
-    let pick = (key ^ u64::from(kind)) as usize % LINES.len();
-    LINES[pick].replace("{name}", name)
+fn mascot_line(key: u64, name: &str, note: Note) -> String {
+    let line = &note_lines(note)[(key ^ u64::from(note as u8)) as usize % NOTES];
+    line.replace("{name}", name)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1439,6 +1500,8 @@ struct Stage {
     previous_land: Option<(Vec<u32>, Instant)>,
     sprites: std::collections::HashMap<u64, [u32; 576]>,
     rate_cap: u32,
+    left_village: Option<Instant>,
+    noted_slow: Option<Instant>,
     own: Option<(u64, Instant)>,
     own_cpu: f32,
 
@@ -1526,9 +1589,9 @@ impl Stage {
             if elapsed >= 0.5 {
                 let load = 100. * (ticks.saturating_sub(last)) as f32 / 100. / elapsed;
                 self.own_cpu = self.own_cpu * 0.6 + load * 0.4;
-                self.rate_cap = if self.own_cpu >= 1.9 {
+                self.rate_cap = if self.own_cpu >= 1.95 {
                     self.rate_cap.saturating_sub(1).max(RATE_FLOOR)
-                } else if self.own_cpu <= 1.2 {
+                } else if self.own_cpu <= 1.8 {
                     self.rate_cap.saturating_add(1).min(30)
                 } else {
                     self.rate_cap
@@ -1594,7 +1657,25 @@ impl Stage {
             self.request(Job::Frame(key))
         }
     }
+    /// Say something in the mascot's voice, choosing a resident the person can
+    /// actually see so the line refers to the village in front of them.
+    fn note(&mut self, note: Note) {
+        let name = self
+            .world
+            .visible(self.ms(), self.cfg.reduced_motion)
+            .iter()
+            .find(|a| a.kind != 8)
+            .and_then(|a| self.sample.procs.iter().find(|p| p.id == a.id))
+            .map_or_else(
+                || "a resident".to_string(),
+                |p| p.display_name().to_string(),
+            );
+        let key = self.sample.time ^ self.village.next;
+        self.alert(mascot_line(key, &name, note));
+    }
+
     fn open(&mut self, t: Tab) {
+        let was = self.tab;
         self.invalidate();
         self.browser = Default::default();
         self.health_details = false;
@@ -1614,6 +1695,17 @@ impl Stage {
         self.story = None;
         self.selected = None;
         self.tab = t;
+        if t == Tab::Field && was != Tab::Field {
+            let away = self
+                .left_village
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+            if away && !self.resting && !self.historical() {
+                self.note(Note::Return);
+                self.left_village = None;
+            }
+        } else if t != Tab::Field && was == Tab::Field {
+            self.left_village = Some(Instant::now());
+        }
         self.row = 0;
         self.typing = false;
         self.members.clear();
@@ -1767,6 +1859,15 @@ impl Stage {
                             self.slow = true
                         } else if self.budget <= -5 {
                             self.slow = false
+                        }
+                    }
+                    if guard != self.slow && self.slow && self.tab == Tab::Field {
+                        let quiet = self
+                            .noted_slow
+                            .is_none_or(|at| at.elapsed() >= Duration::from_secs(300));
+                        if quiet {
+                            self.noted_slow = Some(Instant::now());
+                            self.note(Note::Slow);
                         }
                     }
                     if guard != self.slow && self.cfg.adaptive && !self.cfg.low_power {
@@ -2107,7 +2208,7 @@ impl Stage {
             .iter()
             .find(|p| p.id == id)
             .map_or("friend".to_string(), |p| p.display_name().to_string());
-        self.alert(mascot_line(key, &name, 0));
+        self.alert(mascot_line(key, &name, Note::Friend));
     }
 
     fn drop_treat(&mut self) {
@@ -2523,6 +2624,8 @@ impl Stage {
                 if !self.silent {
                     self.sound = !self.sound;
                     self.sync_audio()
+                } else if self.sound {
+                    self.note(Note::Missing)
                 } else {
                     self.alert("Sound disabled for this run")
                 }
