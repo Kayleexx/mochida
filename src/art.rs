@@ -1267,8 +1267,7 @@ impl Canvas<'_> {
 pub fn sprite(kind: u8, seed: u64, frame: u8, sleep: bool) -> [u32; 24 * 24] {
     let mut pixels = [0; 24 * 24];
     let kind = if kind <= SPIRIT { kind } else { MOCHI };
-    let hash = seed.wrapping_mul(0x9e3779b97f4a7c15);
-    let style = hash ^ (hash >> 47) ^ (hash >> 23);
+    let style = crate::world::sprite_style(seed);
     let mut c = Canvas {
         p: &mut pixels,
         width: 24,

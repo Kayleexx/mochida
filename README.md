@@ -2,7 +2,7 @@
 
 **your computer is alive.** A read-only Linux process monitor inside a tiny spring valley. Find a compiler in the workshop, follow a process back to its parent, or rewind to a recorded pressure event. No account, web runtime, remote assets or network service.
 
-![Running under native Wayland with 106 observed processes](docs/valley.png)
+![The running village under X11](docs/valley.png)
 
 ## Build & run
 
@@ -30,13 +30,14 @@ Ensure `~/.local/bin` is on your desktop session's PATH. Prefer a local build on
 
 ## Field guide
 
-- **1 World.** Click a creature, or a numbered group to list its exact members at selection. Drag or use arrows to pan, `+` / `-` or wheel to zoom, `0` for home. Pan down for the tunnels. Pale spirits are brief farewells; purple ghosts are observed zombies. Hover for names. The red-coated mascot opens the performance inspector.
-- **2 Tree.** `/` searches short names or PID. Arrows and Enter choose a result; Esc ends typing. `T` cycles tree/CPU/RSS order, `F` cycles species filters, `X` folds a branch in unfiltered tree view. In a profile use `B` for parent, `J` for first child, `D` to search a snapshot of descendants. `--` means unavailable; `!` marks stale rows. CPU is percent **of one logical core**, so it can exceed 100%. RSS includes shared memory. The CPU strip shows successive live samples, capped visually at 100%.
-- **3 Petdex.** Discoveries come from recorded process names, not verified app IDs. Select an entry to toggle its star. The strip shows known species or `?`. Milestones use observed process age or classification, not time spent watching.
-- **4 Diary.** UTC day summaries link to stored observations when retained. **R Rewind** opens the recent timeline. Click the rail, use left/right, Space for playback, `V` for 1/2/4 samples per second, `[` and `]` for marked events. Inspect and search the past like the present. `R` returns live. Layout is reconstructed, not a screen recording. The sampler keeps going.
-- **5 Packs.** Preview and toggle local packs. Import/export/remove via the [data-only pack CLI](docs/packs.md); restart after external changes. A pack can restyle matching representatives and guide placement, not run code or change measured values.
-- **6 Setup.** Toggle low power `L`, reduced motion `M`, night `N`, weather `W`, sound `S`, CPU guard `A`, recording `P`. Sound starts muted. **C Pocket** switches the same window to a small companion for the selection, otherwise the last pin or mascot. Click to restore. `H` rests the display and audio until H again. `Q` quits outside search. Esc dismisses transient views.
-- **7 Log.** Latest sample events and weather explanation. Pressure uses PSI where available, otherwise labeled proxies. An alert indicates a pattern, not a diagnosed leak. See [telemetry](docs/telemetry.md), [simulation](docs/world.md) and [audio](docs/audio.md).
+- **1 Village.** Hover for names or group sizes. Select a creature for a profile; **Details** (`I`) shows kernel data and the mascot's own performance. Click a group to list members, or the forest house, workshop or spirit gate to filter by habitat. Drag or use arrows to pan, `+` / `-` or wheel to zoom, `0` for home. Pan down for the tunnels. Pale spirits are brief farewells; purple ghosts are observed zombies.
+- **2 Residents.** `/` searches short names or PID. Arrows and Enter choose a result; Esc ends typing. `T` cycles tree/CPU/RSS order, `F` filters species, `X` folds a branch in unfiltered tree view. In a profile use `G` for family, `B` for parent, `J` for first child, `D` to search descendants. `--` means unavailable; `!` marks stale rows. CPU is percent **of one logical core** and can exceed 100%. RSS includes shared pages. The CPU strip scales to its observed peak; dots indicate missing data.
+- **3 Petdex.** Discoveries use observed short names, not verified application IDs. Select a family to favorite it. `Y` shows earned milestones; `5` previews and toggles local packs. Import/export/remove via the [pack CLI](docs/packs.md); restart after external changes. A pack can restyle representatives and guide placement, not run code or change readings.
+- **4 Journal.** Browse recent activity, `F` to filter, Enter for evidence and again to follow a link. `U` opens day summaries. New summaries use the local day, legacy summaries stay UTC. **Replay** (`R`) opens the recent timeline. Click the rail or use left/right; Space toggles playback, `V` cycles 1×/2×/4× recorded time, `[` and `]` jump to marked events. Time discontinuities and known gaps pause playback. Inspect and search the past like the present. `R` returns live. Layout is reconstructed; the sampler keeps going.
+
+**? / F1** opens the field guide. **Settings** (`6`) toggles low power `L`, reduced motion `M`, night `N`, weather `W`, sound `S`, CPU guard `A` and recording `P`. Sound starts muted. `7` opens raw diagnostics and the weather explanation. Pressure uses PSI where available, otherwise labeled proxies. See [telemetry](docs/telemetry.md), [simulation](docs/world.md) and [audio](docs/audio.md).
+
+**C Pocket** switches the same window to a small companion for the selected resident, otherwise the last pin or mascot. Click to restore. `H` rests the display and audio until H again. `Q` quits outside search. Esc dismisses transient views.
 
 ## Settings and privacy
 
@@ -45,7 +46,7 @@ Session controls don't overwrite your file. Run `mochida config defaults` for ve
 ```toml
 version = 1
 interval = 1       # seconds, 1..20; eco minimum 3, hidden/rest minimum 5
-fps = 30           # ceiling 1..30, not a fixed redraw rate
+fps = 30           # ambient ceiling 1..30; input can request up to 30 Hz
 companion_fps = 8  # 1..15
 scale = 0          # auto; 1..4 request integer scale, limited to fit
 gpu_interval = 5   # 0 off or 3..300 seconds
@@ -71,4 +72,4 @@ Other booleans: `floating`, `low_power`, `reduced_motion`, `night` default false
 
 On mixed desktops unset `WAYLAND_DISPLAY` to choose X11 or unset `DISPLAY` to test native Wayland. Occlusion depends on backend notification; H is the explicit fallback. The bitmap font is ASCII only; Unicode search works with typed key events but glyphs outside the font show `?`. No screen-reader tree or full IME support.
 
-See [reproduction and measurements](docs/reproduce.md), [delivery scope](docs/report.md), [design decisions](docs/decisions.md) and [contributing](CONTRIBUTING.md). Code and [original art](docs/art.md) MIT; pack-specific licenses are in each manifest. Glyphs via `font8x8` (MIT, public-domain bitmap data). Synthesized sounds are original.
+See [reproduction and measurements](docs/reproduce.md), [delivery scope](docs/report.md), [design decisions](docs/decisions.md), [Linux CI](docs/ci.md) and [contributing](CONTRIBUTING.md). Code, [original art](docs/art.md), original 6×8 text font and synthesized sounds MIT. Pack-specific licenses are in each manifest. Display glyphs via `font8x8` (MIT, public-domain bitmap data).

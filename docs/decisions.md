@@ -6,3 +6,9 @@ Target: an offline, read-only Linux process habitat, not a task killer. Ubuntu 2
 * [winit](https://docs.rs/winit/0.30/winit/application/trait.ApplicationHandler.html) redraw events and [softbuffer](https://docs.rs/softbuffer/0.4/softbuffer/) for X11 and Wayland without a GPU requirement. Integer pixels; deterministic art; use native windows rather than privileged desktop protocols. No pack scripts or archive extraction.
 * Acceptance sequence: test malformed counters and churn; stress 10k identities and deep families; exercise restart, retention and replay; validate data-only packs; integrate art, input and optional sound; inspect actual Xvfb and nested Weston output; measure release builds and optimize; run lint, test, audit and packaging checks. Report gaps rather than inferring hardware support.
 * Reference goals at ~300 processes, 1280×720: ≤10 MiB headless/40 MiB GUI RSS, ≤0.5% idle/2% active of one CPU, ≤10 MiB stripped, ≤300 ms warm start. Compare sampled CPU time against elapsed time, not machine capacity.
+
+## Refinement decisions
+
+* Aim below 25 MiB GUI RSS. Keep the existing software renderer. A 250 ms scheduling delay dominated a sub-millisecond median paint, so [input scheduling](render.md) changed instead of swapping graphics APIs.
+* Store typed evidence beside raw diagnostics. Never synthesize missing v1 evidence. Use jiff and the host zone database for calendar boundaries rather than hand-maintaining DST rules. Preserve old UTC day summaries.
+* Keep transitions cosmetic: reset the scene on a seek, honor discontinuities and retain exact observations. Use bounded recent/sample queries. No hierarchy or process action crosses a boot boundary.

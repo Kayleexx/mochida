@@ -1,4 +1,8 @@
 use font8x8::{BASIC_FONTS, UnicodeFonts};
+#[path = "letters.rs"]
+mod letters;
+use letters::{ADVANCE, ELLIPSIS, HEIGHT, LINE_STEP, glyph};
+
 pub const INK: u32 = 0x392f3c;
 pub const MILK: u32 = 0xfff4d7;
 pub const GOLD: u32 = 0xffcf77;
@@ -39,7 +43,70 @@ impl Canvas {
     pub fn text(&mut self, x: i32, y: i32, s: &str, c: u32) {
         self.label(x, y, s, c, 1, self.w - x)
     }
-    pub fn label(&mut self, mut x: i32, y: i32, s: &str, c: u32, k: i32, width: i32) {
+    pub fn bold(&mut self, x: i32, y: i32, s: &str, c: u32) {
+        self.scaled(x, y, s, c, 1, self.w - x)
+    }
+    pub fn label(&mut self, x: i32, y: i32, s: &str, c: u32, k: i32, width: i32) {
+        if k != 1 {
+            return self.scaled(x, y, s, c, k, width);
+        }
+        let columns = width.min(self.w - x) / ADVANCE;
+        let mut chars = s.chars().peekable();
+        for col in 0..columns {
+            let Some(ch) = chars.next() else {
+                break;
+            };
+            let rows = if col + 1 == columns && chars.peek().is_some() {
+                ELLIPSIS
+            } else {
+                glyph(ch)
+            };
+            for (dy, mut bits) in rows.into_iter().enumerate() {
+                let py = y + dy as i32;
+                if !(0..self.h).contains(&py) {
+                    continue;
+                }
+                while bits != 0 {
+                    let px = x + col * ADVANCE + 4 - bits.trailing_zeros() as i32;
+                    if px >= 0 {
+                        self.data[(py * self.w + px) as usize] = c;
+                    }
+                    bits &= bits - 1;
+                }
+            }
+        }
+    }
+    pub fn wrap(&mut self, x: i32, y: i32, s: &str, c: u32, width: i32, rows: usize) -> i32 {
+        let width = width.min(self.w - x);
+        if width < ADVANCE {
+            return y;
+        }
+        let columns = (width / ADVANCE) as usize;
+        let mut rest = s.trim();
+        let mut bottom = y;
+        for row in 0..rows {
+            if rest.is_empty() {
+                break;
+            }
+            let end = if row + 1 == rows {
+                rest.len()
+            } else if let Some((i, next)) = rest.char_indices().nth(columns) {
+                if next.is_whitespace() {
+                    i
+                } else {
+                    rest[..i].rfind(char::is_whitespace).unwrap_or(i)
+                }
+            } else {
+                rest.len()
+            };
+            let top = y + row as i32 * LINE_STEP;
+            self.label(x, top, rest[..end].trim_end(), c, 1, width);
+            bottom = top + HEIGHT;
+            rest = rest[end..].trim_start();
+        }
+        bottom
+    }
+    fn scaled(&mut self, mut x: i32, y: i32, s: &str, c: u32, k: i32, width: i32) {
         let edge = x + width;
         for ch in s.chars() {
             if x + 8 * k > edge {
@@ -82,14 +149,9 @@ impl Canvas {
             };
             match k {
                 1 => top.copy_from_slice(&src[..stride]),
-                2 => {
-                    for (d, c) in top.as_chunks_mut::<2>().0.iter_mut().zip(src) {
-                        d.copy_from_slice(&[*c, *c])
-                    }
-                    if stride % 2 == 1 {
-                        top[stride - 1] = src[stride / 2]
-                    }
-                }
+                2 => stretch::<2>(src, top),
+                3 => stretch::<3>(src, top),
+                4 => stretch::<4>(src, top),
                 _ => {
                     for (d, c) in top.chunks_mut(k).zip(src) {
                         d.fill(*c)
@@ -102,9 +164,104 @@ impl Canvas {
         }
     }
 }
+fn stretch<const K: usize>(src: &[u32], dest: &mut [u32]) {
+    let (groups, tail) = dest.as_chunks_mut::<K>();
+    for (group, pixel) in groups.iter_mut().zip(src) {
+        group.fill(*pixel);
+    }
+    if !tail.is_empty() {
+        tail.fill(src[groups.len()]);
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn complete_distinct_ascii() {
+        let mut seen = std::collections::HashSet::new();
+        for ch in ' '..='~' {
+            let rows = glyph(ch);
+            assert!(rows.iter().all(|&row| row < 32));
+            assert!(seen.insert(rows), "duplicate glyph {ch}");
+        }
+        assert_eq!(glyph(' '), [0; 8]);
+        assert_eq!(glyph('雪'), glyph('?'));
+        assert_eq!(glyph('\0'), glyph('?'));
+    }
+
+    #[test]
+    fn label_overflow_reserves_one_cell() {
+        let mut b = Canvas::new(24, 8);
+        b.label(0, 0, "é猫x", INK, 1, 13);
+        let mut expected = Canvas::new(24, 8);
+        expected.text(0, 0, "?", INK);
+        for x in [6, 8, 10] {
+            expected.fill(x, 6, 1, 1, INK);
+        }
+        assert_eq!(b.data, expected.data);
+        b.data.fill(0);
+        expected.data.fill(0);
+        b.label(0, 0, "01", INK, 1, 12);
+        expected.text(0, 0, "01", INK);
+        assert_eq!(b.data, expected.data);
+    }
+
+    #[test]
+    fn bold_preserves_eight_pixel_cells() {
+        let mut b = Canvas::new(16, 8);
+        b.bold(0, 0, "Ag", INK);
+        let mut large = Canvas::new(32, 16);
+        large.label(0, 0, "Ag", INK, 2, 32);
+        let mut scaled = [0; 32 * 16];
+        b.expand(&mut scaled, 32, 2);
+        assert_eq!(large.data, scaled);
+    }
+
+    #[test]
+    fn wrap_moves_words_and_splits_long_names() {
+        let mut b = Canvas::new(40, 40);
+        let bottom = b.wrap(3, 1, "  one  two 猫abcdXYZ  ", MOSS, 31, 3);
+        let mut expected = Canvas::new(40, 40);
+        expected.text(3, 1, "one", MOSS);
+        expected.text(3, 12, "two", MOSS);
+        expected.label(3, 23, "?abcdXYZ", MOSS, 1, 30);
+        assert_eq!(b.data, expected.data);
+        assert_eq!(bottom, 31);
+        b.data.fill(0);
+        expected.data.fill(0);
+        assert_eq!(b.wrap(0, 0, "a猫bc", INK, 12, 3), 19);
+        expected.text(0, 0, "a?", INK);
+        expected.text(0, 11, "bc", INK);
+        assert_eq!(b.data, expected.data);
+    }
+
+    #[test]
+    fn empty_wrap_does_not_advance() {
+        let mut b = Canvas::new(25, 25);
+        assert_eq!(b.wrap(0, 2, " ", MILK, 12, 1), 2);
+        assert_eq!(b.wrap(0, 2, "abc", MILK, 12, 0), 2);
+        assert_eq!(b.wrap(0, 2, "abc", MILK, 5, 1), 2);
+        assert!(b.data.iter().all(|&c| c == 0));
+    }
+
+    #[test]
+    fn expansion_matches_nearest_pixel_at_partial_edges() {
+        let mut b = Canvas::new(5, 3);
+        b.data = (1..=15).collect();
+        for k in 1..=4 {
+            for stride in 4 * k + 1..=5 * k {
+                for h in 2 * k + 1..=3 * k {
+                    let mut dst = vec![0; stride * h];
+                    b.expand(&mut dst, stride, k);
+                    for (i, &pixel) in dst.iter().enumerate() {
+                        assert_eq!(pixel, b.data[(i / stride / k) * 5 + i % stride / k]);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn odd_dimensions() {
         let mut c = Canvas::new(3, 2);

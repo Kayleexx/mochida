@@ -1,3 +1,6 @@
+pub mod activity;
+#[cfg(feature = "gui")]
+mod ambience;
 #[cfg(feature = "gui")]
 mod art;
 #[cfg(all(feature = "gui", feature = "audio"))]
