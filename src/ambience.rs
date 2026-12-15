@@ -23,15 +23,27 @@ impl Field<'_> {
         let cx = self.origin.0 + x * z + z / 2;
         let cy = self.origin.1 + y * z + z / 2;
         let (rx, ry) = (radii.0 * z, radii.1 * z);
+        if rx <= 0 || ry <= 0 {
+            return;
+        }
+        // One reciprocal per axis replaces a division per pixel, which is what
+        // made a lantern heavy enough to show up in the frame budget.
+        let (rx2, ry2) = ((rx * rx) as i64, (ry * ry) as i64);
+        let (mx, my) = ((256i64 << 32) / rx2, (256i64 << 32) / ry2);
         let b = &mut self.canvas;
         for j in (cy - ry).max(0)..(cy + ry).min(b.h) {
-            let row = 256 - 256 * (j - cy).pow(2) / (ry * ry);
+            let dy = (j - cy) as i64;
+            let row = 256 - ((dy * dy * my) >> 32) as i32;
+            if row <= 0 {
+                continue;
+            }
             for i in (cx - rx).max(0)..(cx + rx).min(b.w) {
-                let d = row - 256 * (i - cx).pow(2) / (rx * rx);
+                let dx = (i - cx) as i64;
+                let d = row - ((dx * dx * mx) >> 32) as i32;
                 if d <= 0 {
                     continue;
                 }
-                let t = (d * strength / 256) as u32;
+                let t = (d * strength / 256).clamp(0, 256) as u32;
                 let p = &mut b.data[(j * b.w + i) as usize];
                 let mix = |shift: u32| {
                     (((*p >> shift & 255) * (256 - t) + (color >> shift & 255) * t) >> 8) << shift

@@ -501,6 +501,8 @@ struct App {
     cover: (usize, i64),
     frame_us: u64,
     burst: Option<Instant>,
+    input_at: Option<Instant>,
+    latency: Option<u64>,
     hidden: bool,
     dirty: bool,
     redraw: Redraw,
@@ -608,6 +610,9 @@ impl App {
             )?;
         }
         self.painted = true;
+        if let Some(at) = self.input_at.take() {
+            self.latency = Some(at.elapsed().as_micros() as u64);
+        }
         let shown = start.elapsed().as_micros() as u64 - drawn;
         self.dirty = false;
         if self.frames == 0
@@ -620,33 +625,36 @@ impl App {
         self.frame_us = (self.frame_us * 7 + self.ui.draw_us).max(1) / 8;
         if let Some(times) = &mut self.timings {
             times.push(self.ui.draw_us);
-            if times.len() >= 100 {
+            if times.len() >= 32 {
                 times.sort_unstable();
                 let mut present = std::mem::take(&mut self.shows);
                 present.sort_unstable();
                 if let Some(parts) = &mut self.ui.parts {
                     eprintln!(
                         "parts us/frame: field {} (terrain {} walk {} ambience {}), book {}, bar {}, rows {}",
-                        parts[0] / 100,
-                        parts[6] / 100,
-                        parts[2] / 100,
-                        parts[7] / 100,
-                        parts[3] / 100,
-                        parts[4] / 100,
-                        parts[5] / 100
+                        parts[0] / 32,
+                        parts[6] / 32,
+                        parts[2] / 32,
+                        parts[7] / 32,
+                        parts[3] / 32,
+                        parts[4] / 32,
+                        parts[5] / 32
                     );
                     *parts = [0; 8];
+                }
+                if let Some(latency) = self.latency {
+                    eprintln!("input to present {latency} us");
                 }
                 eprintln!(
                     "damage bands {} covering {}% of the canvas",
                     self.cover.0, self.cover.1
                 );
                 eprintln!(
-                    "100 frames: p50 {} us p95 {} us (draw {} / present {}), {:.1} fps, queue {} dropped {}",
-                    times[50],
-                    times[95],
-                    times[50].saturating_sub(present[50]),
-                    present[50],
+                    "32 frames: p50 {} us p95 {} us (draw {} / present {}), {:.1} fps, queue {} dropped {}",
+                    times[times.len() / 2],
+                    times[times.len() * 95 / 100],
+                    times[times.len() / 2].saturating_sub(present[present.len() / 2]),
+                    present[present.len() / 2],
                     self.ui.fps,
                     self.ui.workers.stats.queued.load(Relaxed),
                     self.ui.workers.stats.lost.load(Relaxed)
@@ -756,7 +764,9 @@ impl App {
     /// Record that the person just acted, so the next second of frames runs at
     /// full rate before the ambient guard takes over again.
     fn touched(&mut self) {
-        self.burst = Some(Instant::now())
+        let now = Instant::now();
+        self.burst = Some(now);
+        self.input_at = Some(now)
     }
 
     fn toggle_rest(&mut self) {
@@ -1282,6 +1292,8 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         cover: (0, 0),
         frame_us: 800,
         burst: None,
+        input_at: None,
+        latency: None,
         hidden: false,
         dirty: true,
         redraw: Redraw::default(),
