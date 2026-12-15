@@ -669,6 +669,7 @@ impl Stage {
             b.panel(6, 3, b.w - 158, 25, PINK);
             b.wrap(12, 6, msg, INK, b.w - 170, 2);
         }
+        self.bind_rows();
     }
 }
 

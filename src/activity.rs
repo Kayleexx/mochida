@@ -167,7 +167,7 @@ impl Activity {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Story {
     pub time: u64,
     pub boot: String,

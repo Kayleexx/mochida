@@ -24,7 +24,10 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId, WindowLevel},
 };
+#[cfg(all(test, feature = "audio"))]
+mod audio_tests;
 mod explorer;
+mod input;
 mod journal;
 mod monitor;
 use crate::{
@@ -156,6 +159,8 @@ fn pocket_honors_power_and_user_ceilings() {
 }
 
 struct Pocket {
+    shown: Option<(String, Id)>,
+    pressed: Option<(String, Id)>,
     window: Arc<Window>,
     surface: Screen,
     canvas: Canvas,
@@ -202,6 +207,8 @@ impl Pocket {
         let context = Context::new(window.clone())?;
         let surface = Surface::new(&context, window.clone())?;
         Ok(Self {
+            shown: None,
+            pressed: None,
             window,
             surface,
             canvas: Canvas::new(1, 1),
@@ -242,6 +249,7 @@ impl Pocket {
             self.canvas = Canvas::new(cw, ch);
         }
         ui.draw_pocket(&mut self.canvas);
+        self.shown = ui.pocket_target();
         present(&self.window, &mut self.surface, &self.canvas, w, h, scale)?;
         self.last = Instant::now();
         self.redraw = Redraw::Idle;
@@ -251,6 +259,14 @@ impl Pocket {
 }
 
 impl Stage {
+    fn pocket_target(&self) -> Option<(String, Id)> {
+        let sample = if self.historical() {
+            self.trail.back()?
+        } else {
+            &self.sample
+        };
+        Some((sample.boot.clone(), self.pocket_resident()?.id))
+    }
     fn pocket_resident(&self) -> Option<&Proc> {
         let sample = if self.historical() {
             self.trail.back()?
@@ -506,6 +522,7 @@ impl App {
     fn navigate(&mut self, x: i32, y: i32) {
         let u = &mut self.ui;
         if u.tab != Tab::Field {
+            u.input.lost = false;
             u.row = u.row.saturating_add_signed(y as isize);
         } else if u.replay && x != 0 {
             u.playing = false;
@@ -527,6 +544,7 @@ impl App {
                 self.ui.activate()
             }
             Key::Named(NamedKey::Backspace) if self.ui.typing => {
+                self.ui.invalidate();
                 self.ui.query.pop();
                 self.ui.row = 0
             }
@@ -536,6 +554,7 @@ impl App {
             Key::Named(NamedKey::ArrowRight) => self.navigate(1, 0),
             Key::Named(NamedKey::Space) => {
                 if self.ui.typing {
+                    self.ui.invalidate();
                     if self.ui.query.len() < 48 {
                         self.ui.query.push(' ')
                     }
@@ -544,6 +563,7 @@ impl App {
                 }
             }
             Key::Character(c) if self.ui.typing => {
+                self.ui.invalidate();
                 if self.ui.query.len() < 48 {
                     self.ui.query.push_str(&c);
                     self.ui.row = 0
@@ -643,10 +663,24 @@ impl App {
                 }
             }
             WindowEvent::MouseInput {
-                state: ElementState::Pressed,
+                state,
                 button: MouseButton::Left,
                 ..
             } if !self.ui.resting => {
+                if state.is_pressed() {
+                    pocket.pressed = pocket.shown.clone();
+                    return;
+                }
+                let Some(target) = pocket.pressed.take() else {
+                    return;
+                };
+                if pocket.shown.as_ref() != Some(&target)
+                    || self.ui.pocket_target().as_ref() != Some(&target)
+                {
+                    self.ui.alert("Pocket resident changed. Select again.");
+                    self.redraw.input();
+                    return;
+                }
                 self.ui.companion = false;
                 self.resize();
                 self.ui.inspect_pocket();
@@ -808,6 +842,7 @@ impl ApplicationHandler for App {
                 ..
             } => {
                 if state == ElementState::Pressed {
+                    self.ui.press();
                     self.drag = Some((self.ui.cursor, self.ui.center));
                     self.moved = false;
                     return;
@@ -817,14 +852,8 @@ impl ApplicationHandler for App {
                         if let Some(id) = self.ui.pinned {
                             self.ui.select(id)
                         }
-                    } else if let Some(hit) = self
-                        .ui
-                        .hits
-                        .iter()
-                        .rev()
-                        .find(|h| h.contains(self.ui.cursor))
-                    {
-                        self.ui.action(hit.action)
+                    } else {
+                        self.ui.release()
                     }
                 }
             }
@@ -972,6 +1001,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         land: art::landscape(cfg.night),
         cfg,
         hits: vec![],
+        input: input::Input::default(),
         cursor: (-1, -1),
         notice: String::new(),
         until: boot,
@@ -983,6 +1013,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         budget: 0,
         #[cfg(feature = "audio")]
         audio: Default::default(),
+        audio_paused: false,
         sound: false,
         silent: silent || !cfg!(feature = "audio"),
     };
@@ -1046,8 +1077,10 @@ enum Tab {
     Feed,
     Awards,
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Idle,
+    Bound(u64, usize),
     Metric(Resource),
     Mode(Mode),
     Column(Sort),
@@ -1055,7 +1088,6 @@ enum Action {
     Save,
     Watch(bool),
     WatchPressure,
-    Unwatch(usize),
     Key(char),
     Select(Id),
     Group(Id),
@@ -1135,6 +1167,7 @@ struct Stage {
     cfg: Config,
     land: Vec<u32>,
     hits: Vec<Hit>,
+    input: input::Input,
     cursor: (i32, i32),
     notice: String,
     until: Instant,
@@ -1146,6 +1179,7 @@ struct Stage {
     budget: i8,
     #[cfg(feature = "audio")]
     audio: crate::audio::Audio,
+    audio_paused: bool,
     sound: bool,
     silent: bool,
 }
@@ -1165,6 +1199,7 @@ impl Stage {
         self.replay || self.pending.is_some()
     }
     fn seek(&mut self, n: usize) {
+        self.invalidate();
         if let Some(&(key, _, _)) = self.history.get(n) {
             self.at = n;
             self.pending = Some(key);
@@ -1172,6 +1207,8 @@ impl Stage {
         }
     }
     fn open(&mut self, t: Tab) {
+        self.invalidate();
+        self.input.lost = false;
         self.config_confirm = false;
         self.dirty_list = true;
         self.list.rows.clear();
@@ -1204,7 +1241,11 @@ impl Stage {
     }
     fn apply(&mut self, s: Arc<Sample>, reset: bool) {
         self.dirty_list = true;
+        self.input.group_changed = true;
         if reset || self.sample.boot != s.boot {
+            self.invalidate();
+            self.list.rows.clear();
+            self.input.lost = self.tab == Tab::Tree;
             self.world = World::default();
             self.selected = None;
             self.closed.clear();
@@ -1251,9 +1292,13 @@ impl Stage {
             self.apply(s.clone(), true)
         }
     }
-    fn audio_update(&mut self, hidden: bool) {
+    fn audio_update(&mut self, paused: bool) {
+        self.audio_paused = paused;
+        self.sync_audio()
+    }
+    fn sync_audio(&mut self) {
         #[cfg(feature = "audio")]
-        if self.sound && !hidden {
+        if self.sound && !self.audio_paused {
             self.audio.set(
                 self.cfg.ambient,
                 self.cfg.effects,
@@ -1262,8 +1307,6 @@ impl Stage {
         } else {
             self.audio.set(0, 0, false)
         }
-        #[cfg(not(feature = "audio"))]
-        let _ = hidden;
     }
     fn poll(&mut self, hidden: bool) -> bool {
         let mut dirty = false;
@@ -1492,9 +1535,11 @@ impl Stage {
         if self.dirty_list || self.query != self.list_query {
             self.list.cursor = self.row;
             if self.list_query != self.query {
+                self.input.lost = false;
                 self.list.rows.clear();
                 self.list_query.clone_from(&self.query)
             }
+            let previous = self.list.rows.get(self.row).map(|r| (r.id, r.key.clone()));
             self.list.refresh(
                 &self.sample,
                 &self.query,
@@ -1503,11 +1548,24 @@ impl Stage {
                 &self.closed,
             );
             self.row = self.list.cursor;
+            if let Some((id, key)) = previous
+                && !self
+                    .list
+                    .rows
+                    .get(self.row)
+                    .is_some_and(|r| r.id == id && r.key == key)
+            {
+                self.input.lost = true;
+            }
             self.dirty_list = false;
         }
         &self.list.rows
     }
     fn select(&mut self, id: Id) {
+        if self.pending.is_some() || !self.sample.procs.iter().any(|p| p.id == id && !p.stale) {
+            return self.alert("This resident is no longer observed.");
+        }
+        self.invalidate();
         self.advanced = false;
         self.past_cpu.clear();
         if self.replay
@@ -1532,74 +1590,8 @@ impl Stage {
             .filter_map(|(i, e)| (q.is_empty() || e.name.to_lowercase().contains(&q)).then_some(i))
             .collect()
     }
-    fn activate(&mut self) {
-        match self.tab {
-            Tab::Summary => {
-                if let Some(&(id, _)) = self.summary.get(self.row)
-                    && id > 0
-                {
-                    self.rewind(Some(Destination::Key(id)))
-                }
-            }
-            Tab::Overview | Tab::Diagnosis => {
-                if let Some(id) = self.links.get(self.row).and_then(|f| f.id) {
-                    if self.sample.procs.iter().any(|p| p.id == id) {
-                        self.select(id)
-                    } else {
-                        self.alert("Resident no longer observed")
-                    }
-                }
-            }
-            Tab::Preferences => self.preference(self.row),
-            Tab::Watches => self.remove_watch(self.row),
-            Tab::Tree => {
-                self.rows();
-                if let Some(row) = self.list.rows.get(self.row) {
-                    if let Some(id) = row.id {
-                        self.select(id)
-                    } else {
-                        self.fold()
-                    }
-                }
-            }
-            Tab::Dex => {
-                if let Some(e) = self
-                    .discoveries()
-                    .get(self.row)
-                    .and_then(|i| self.dex.get(*i))
-                {
-                    self.request(Job::Star(e.name.clone()))
-                }
-            }
-            Tab::Packs => {
-                if let Some(p) = self.packs.get(self.row) {
-                    self.request(Job::Activate(
-                        (self.active.as_ref() != Some(&p.id)).then(|| p.id.clone()),
-                    ))
-                }
-            }
-            Tab::Diary => {
-                if let Some(&(key, _)) = self.journal.get(self.row) {
-                    self.rewind(Some(Destination::Key(key)))
-                }
-            }
-            Tab::Feed => {
-                if self.story.is_some() {
-                    self.follow_story()
-                } else {
-                    let story = self.filtered().nth(self.row).cloned();
-                    self.story = story
-                }
-            }
-            Tab::Options => {
-                if let Some(&k) = view::OPTIONS.get(self.row) {
-                    self.key(k)
-                }
-            }
-            _ => (),
-        }
-    }
     fn escape(&mut self) {
+        self.invalidate();
         if self.companion {
             self.companion = false;
         } else if self.advanced {
@@ -1620,8 +1612,11 @@ impl Stage {
             self.audio.cue()
         }
         match a {
+            Action::Bound(..) => self.bound(a),
+            Action::Idle | Action::Row(_) => (),
             Action::Mode(m) => self.mode(m),
             Action::Column(sort) => {
+                self.invalidate();
                 self.list.sort = sort;
                 self.dirty_list = true;
                 self.typing = false
@@ -1634,16 +1629,19 @@ impl Stage {
             Action::Preference(i) => self.preference(i),
             Action::Watch(app) => self.toggle_watch(app),
             Action::WatchPressure => self.pressure_watch(),
-            Action::Unwatch(i) => self.remove_watch(i),
             Action::Key(k) => self.key(k),
             Action::Open(t) => self.open(t),
             Action::Filter(c) => {
+                self.invalidate();
                 self.category = c;
                 self.row = 0;
                 self.story = None
             }
             Action::Select(id) => self.select(id),
             Action::Group(id) => {
+                if self.input.group_changed {
+                    return self.alert("Group changed. Choose it again.");
+                }
                 let actors = self.world.visible(self.ms(), self.cfg.reduced_motion);
                 if let Some(actor) = actors.iter().find(|a| a.id == id && a.count > 1) {
                     self.open(Tab::Tree);
@@ -1652,10 +1650,6 @@ impl Stage {
                     self.list.mode = Mode::Processes;
                     self.list.sort = Sort::Tree;
                 }
-            }
-            Action::Row(i) => {
-                self.row = i;
-                self.activate()
             }
             Action::Close => {
                 self.typing = false;
@@ -1734,6 +1728,8 @@ impl Stage {
             '6' => self.open(Tab::Options),
             '7' => self.open(Tab::Events),
             '/' => {
+                self.invalidate();
+                self.input.lost = false;
                 if self.tab != Tab::Dex && self.tab != Tab::Tree {
                     self.mode(Mode::Processes)
                 }
@@ -1744,15 +1740,20 @@ impl Stage {
                 self.typing = true
             }
             't' => {
+                self.invalidate();
                 self.list.sort = explorer::next_sort(self.list.sort);
                 self.dirty_list = true
             }
             'f' if self.tab == Tab::Feed => {
+                self.invalidate();
                 self.category = (self.category + 1) % 6;
                 self.row = 0;
                 self.story = None;
             }
             'f' => {
+                self.invalidate();
+                self.input.lost = false;
+                self.list.rows.clear();
                 self.filter = (self.filter + 1) % 9;
                 self.dirty_list = true;
                 self.row = 0
@@ -1790,7 +1791,9 @@ impl Stage {
                 }
             }
             'p' if self.cfg.history => {
-                self.workers.stats.paused.fetch_xor(true, Relaxed);
+                if self.workers.stats.paused.swap(true, Relaxed) {
+                    self.request(Job::Resume)
+                }
             }
             'l' => {
                 self.cfg.session.power = None;
@@ -1813,7 +1816,7 @@ impl Stage {
             's' => {
                 if !self.silent {
                     self.sound = !self.sound;
-                    self.audio_update(false)
+                    self.sync_audio()
                 } else {
                     self.alert("Sound disabled for this run")
                 }

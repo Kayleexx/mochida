@@ -103,6 +103,19 @@ impl Stage {
     pub(super) fn preference(&mut self, i: usize) {
         self.config_confirm = false;
         let c = &mut self.cfg;
+        if matches!(i, 8 | 9) {
+            let level = if i == 8 {
+                &mut c.ambient
+            } else {
+                &mut c.effects
+            };
+            *level = if *level >= 100 {
+                0
+            } else {
+                (*level + 10).min(100)
+            };
+            return self.sync_audio();
+        }
         let mut r = c.watch.clone();
         match i {
             0 => {
@@ -162,20 +175,6 @@ impl Stage {
                     100 => 256,
                     256 => 32,
                     _ => 100,
-                }
-            }
-            8 => {
-                c.ambient = if c.ambient >= 100 {
-                    0
-                } else {
-                    (c.ambient + 10).min(100)
-                }
-            }
-            9 => {
-                c.effects = if c.effects >= 100 {
-                    0
-                } else {
-                    (c.effects + 10).min(100)
                 }
             }
             10 => r.notify = !r.notify,
@@ -449,7 +448,7 @@ impl Stage {
             let j = top + (i - start) as i32 * step;
             let action = match self.tab {
                 Tab::Preferences => Action::Preference(i),
-                Tab::Watches => Action::Unwatch(i),
+                Tab::Watches => Action::Row(i),
                 _ => Action::Row(i),
             };
             let hit = Hit {

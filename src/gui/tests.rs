@@ -34,6 +34,145 @@ fn scene(path: PathBuf) -> Result<Stage> {
     s.apply(Arc::new(sample(100)), true);
     Ok(s)
 }
+
+fn painted_row(ui: &Stage, n: usize) -> Result<Action> {
+    ui.hits
+        .iter()
+        .filter(|hit| hit.w > 350 && hit.j >= 100)
+        .nth(n)
+        .map(|h| h.action)
+        .ok_or_else(|| "missing painted row".into())
+}
+
+#[test]
+fn exit_between_paint_and_click_does_not_select_row_zero() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.mode(Mode::Processes);
+    ui.draw(&mut Canvas::new(640, 360));
+    let action = painted_row(&ui, 2)?;
+    assert_eq!(ui.list.rows[2].id.map(|i| i.pid), Some(3));
+    let mut next = sample(100);
+    next.procs.remove(2);
+    ui.apply(Arc::new(next), false);
+    ui.action(action);
+    assert_eq!(ui.selected, None);
+    assert!(ui.notice.contains("no longer"));
+    Ok(())
+}
+
+#[test]
+fn reuse_and_reboot_never_redirect_a_search_result() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    for reboot in [false, true] {
+        let mut ui = scene(tmp.path().into())?;
+        ui.key('/');
+        ui.query = "guest-78".into();
+        ui.draw(&mut Canvas::new(640, 360));
+        let action = painted_row(&ui, 0)?;
+        let mut next = sample(100);
+        if reboot {
+            next.boot = "other".into()
+        } else {
+            next.procs[77].id.start = 999
+        }
+        ui.apply(Arc::new(next), false);
+        ui.action(action);
+        assert_eq!(ui.selected, None);
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_contributors_keep_the_drawn_identity() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut s = sample(5);
+    s.procs[2].cpu = Some(150.);
+    let id = s.procs[2].id;
+    ui.apply(Arc::new(s.clone()), false);
+    ui.key('e');
+    ui.draw(&mut Canvas::new(640, 360));
+    let action = painted_row(&ui, 0)?;
+    s.procs[1].cpu = Some(200.);
+    ui.apply(Arc::new(s), false);
+    ui.action(action);
+    assert_eq!(ui.selected, Some(id));
+    Ok(())
+}
+#[test]
+fn stale_press_across_a_redraw_or_filter_is_cancelled() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let mut b = Canvas::new(640, 360);
+    ui.mode(Mode::Processes);
+    ui.list.sort = Sort::Cpu;
+    ui.draw(&mut b);
+    let old = painted_row(&ui, 2)?;
+    let hit = ui
+        .hits
+        .iter()
+        .find(|h| h.action == old)
+        .ok_or("missing hit")?;
+    ui.cursor = (hit.i + 3, hit.j + 3);
+    ui.press();
+    let mut next = sample(100);
+    next.procs[4].cpu = Some(140.);
+    ui.apply(Arc::new(next), false);
+    ui.draw(&mut b);
+    ui.release();
+    assert_eq!(ui.selected, None);
+    let old = painted_row(&ui, 2)?;
+    ui.key('f');
+    ui.action(old);
+    assert_eq!(ui.selected, None);
+    ui.draw(&mut b);
+    let old = painted_row(&ui, 1)?;
+    ui.key('4');
+    ui.action(old);
+    assert!(ui.tab == Tab::Feed && ui.story.is_none());
+    Ok(())
+}
+#[test]
+fn removing_a_family_never_expands_its_replacement() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let family = |key: &str| {
+        let mut s = sample(2);
+        for p in &mut s.procs {
+            p.app = Some(crate::identity::AppId {
+                key: key.into(),
+                label: "Browser".into(),
+                ..Default::default()
+            })
+        }
+        Arc::new(s)
+    };
+    ui.apply(family("a"), false);
+    ui.mode(Mode::Apps);
+    ui.draw(&mut Canvas::new(640, 360));
+    let old = painted_row(&ui, 0)?;
+    ui.apply(family("b"), false);
+    ui.action(old);
+    assert!(ui.notice.contains("family"));
+    assert_eq!(ui.rows().len(), 1);
+    assert!(!ui.list.rows[0].expanded);
+    assert!(ui.input.lost);
+    Ok(())
+}
+#[test]
+fn watch_removal_uses_the_painted_key() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.cfg.watch.families = vec!["foo".into(), "bar".into()];
+    ui.key('9');
+    ui.draw(&mut Canvas::new(640, 360));
+    let first = painted_row(&ui, 0)?;
+    ui.action(first);
+    ui.action(first);
+    assert_eq!(ui.cfg.watch.families, ["bar"]);
+    Ok(())
+}
 #[test]
 fn contextual_panels_fit_and_link_real_identities() -> Result<()> {
     let temp = tempfile::tempdir()?;
