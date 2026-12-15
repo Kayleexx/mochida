@@ -131,12 +131,19 @@ constant population, sampled every 15 s.
 | history off | 25,028 KiB | 24,796 KiB | 19,277 KiB |
 | history on | 27,088 KiB | 27,280 KiB | 21,079 KiB |
 
-Neither grows at a constant population over eight minutes, which is all an
-eight-minute control can show: the sprite cache, the frame buffers and the
-collector's own state are on a plateau for the second half of that window, and
-the archive costs 2,484 KiB at eight minutes. It does not rule out growth that
-needs a longer run, a larger database or churn to appear — the 60-minute soak
-above is exactly that case.
+The samples behind that table, every 15 s:
+
+| run | 15 s | 75 s | 136 s | 197 s | 258 s | 319 s | 380 s | 441 s | 486 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| history off | 21,760 | 24,036 | 25,028 | 24,796 | 24,796 | 24,796 | 24,796 | 24,796 | 24,796 |
+| history on | 23,536 | 26,780 | 27,088 | 27,120 | 27,128 | 27,280 | 27,280 | 27,280 | 27,280 |
+
+Each build settles and then repeats the same value for its last five samples
+(three minutes for history off, two and a half for history on); the residual
+movement before that is 192 KiB in one case and 232 KiB in the other. That is
+what an eight-minute control shows and no more: no growth at constant
+population, and nothing here rules out growth that needs a longer run, a larger
+database or churn — the 60-minute soak above is exactly that case.
 
 Against the 25 MiB (25,600 KiB) budget, the history-on figure is 27,280 KiB at
 eight minutes, so about 1,680 KiB over; without history 24,796 KiB is under it.
