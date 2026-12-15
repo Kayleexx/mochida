@@ -356,3 +356,28 @@ A 200-second run with continuous churn reports no unexplained appearances, no
 unexplained disappearances and no teleports; it still reports a few short
 standing overlaps between two creatures walking out on neighbouring rows. That
 residue is a known defect, not a pass.
+
+## measured on the reference desktop (native Wayland)
+
+| what | value |
+| --- | ---: |
+| legion 5, ryzen 7 260, radeon 780m, wayland session | 488 processes |
+| cpu while the village is open | 3.0% of one core |
+| resident memory | 31.1 MiB, steady across the run |
+| window | 1280x720 |
+| audio | opens through `default`, `pipewire` or `pulse`; bell measured at -5.9 dB peak against a -26.5 dB ambient bed |
+
+The audio numbers come from capturing the machine's own sink monitor while the
+village rang its bell, which is also how the fix for a broken ALSA `default`
+alias was found and verified.
+
+## standing-overlap residue on the release revision
+
+The 200 s churn recording on `ecaa93b` (release profile) reports 57 problems:
+56 pairs of bodies standing on each other for roughly a second, and one body
+that stopped walking out 393 ms into its exit. Unexplained appearances,
+disappearances and teleports are zero. Corridor ownership for exiting creatures
+was implemented three ways (row reservations, visible waiting queues, exact
+route booking with segment-distance checks) and measured: the first two left the
+count unchanged or worse, and the third raised it to 2,325 because the waiting
+queue itself became the pile. The class stays open and documented.

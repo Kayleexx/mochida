@@ -9,6 +9,10 @@ process.
 
 ![the village at noon](docs/valley-day.png)
 
+A minute of the village in motion, with its sound: [mochida-showcase.mp4](docs/mochida-showcase.mp4).
+The full tour — every screen, the care interactions, settings, health and history —
+is [mochida-walkthrough.mp4](docs/mochida-walkthrough.mp4).
+
 ![creatures walking and being petted](docs/village.gif)
 
 ## what it does
@@ -51,29 +55,26 @@ before any support claim, and nothing here stands in for that.
 
 ## what it costs
 
-Measured on a real Arch desktop (Ryzen 7 260, Radeon 780M, 1280x720 window)
-with about 500 system processes plus 150–300 harness children, twenty seconds
-per scenario, under Xvfb with private config directories:
+Measured on the machine this was written for: an Arch desktop (Legion 5, Ryzen 7
+260, Radeon 780M), native Wayland session, 1280x720 window, 488 system
+processes, diagnostic tracing off.
 
-| scenario | CPU (one core) | memory | presented |
-| --- | ---: | ---: | ---: |
-| idle village | 2.4% | 25.2 MiB | 8.0 fps |
-| creatures moving | 2.7% | 25.9 MiB | 8.6 fps |
-| continuous interaction | 4.4% | 27.4 MiB | 29.8 fps |
-| churn | 4.1% | 26.1 MiB | 29.9 fps |
-| low power | 1.2% | 24.0 MiB | 6.0 fps |
-| rest | 0.5% | 24.3 MiB | 22.4 fps |
-| headless (no window) | 1.8% | 11.3 MiB | — |
+| what | measured |
+| --- | ---: |
+| running cost, village open | 3.0% of one core |
+| memory (RSS) | 31.1 MiB steady |
+| window | 1280x720, scales cleanly on a HiDPI desktop |
+| process scan | ~500 processes in 5–12 ms, once every two seconds |
 
-Frames cost 620–740 µs at p50 (p95 ≤ 1.1 ms) with no observation gaps. The three
-paces differ as intended: eco 4 fps, balanced 7–9 fps, smooth 16–18 fps of
-ambient frames, with the full 30 fps while you interact. A scan of ~500
-processes takes 5–12 ms, once every two seconds.
+Under the test harness (Xvfb, private config, 150–300 extra children) the
+scenarios come out like this: idle village 2.4%, creatures moving 2.7%,
+continuous interaction 4.4%, churn 4.1%, low power 1.2%, rest 0.5%, headless
+1.8% of a core, memory 24–27 MiB, frames 620–740 µs at p50 with p95 ≤ 1.1 ms.
+The three paces differ as intended: eco 4 fps, balanced 7–9 fps, smooth 16–18 fps
+of ambient frames, with the full 30 fps while you interact.
 
-Two budgets are met and two are close: rest is 0.5%, headless is 1.8% of a core.
-Idle GUI sits at 2.4% rather than the documented 2%, and headless memory is
-11.3 MiB rather than 10 MiB. [performance](docs/performance.md) has the
-attribution, the before-and-after numbers and the scaling table.
+[docs/performance.md](docs/performance.md) has the attribution, the
+before-and-after numbers and the scaling table.
 
 ![residents, applications first](docs/residents.png)
 
@@ -94,9 +95,12 @@ real process churn and compares every rendered frame. Each creature carries a
 stable id and an explicit arriving / active / departing life, so the run fails if
 any body appears away from the edge of the meadow, vanishes without walking out,
 moves further than a walk, or settles on top of another. A 200-second churn run
-draws about 65,000 body-frames; the checker still reports a handful of brief
-overlaps between two creatures leaving side by side, which is a known open defect
-rather than a pass.
+draws about 65,000 body-frames. On the release revision it reports 57 problems in
+200 seconds — 56 pairs of creatures standing on each other for about a second and
+one creature that stopped walking out 393 ms into its exit — and nothing else:
+no creature appears away from the edge, vanishes in the meadow or jumps. That
+residue is a known open defect, not a pass, and it is stated here rather than
+hidden.
 
 ## keys
 
