@@ -142,13 +142,16 @@ struct Totals<'a> {
     rss: u64,
     missing_cpu: bool,
     missing_io: bool,
-    stale: bool,
+    partial: bool,
 }
 
 impl<'a> Totals<'a> {
     fn add(&mut self, p: &'a Proc, label: &'a str) {
+        if p.stale {
+            self.partial = true;
+            return;
+        }
         self.label.get_or_insert(label);
-        self.stale |= p.stale;
         self.rss = self.rss.saturating_add(p.rss);
         if let Some(cpu) = p.cpu.filter(|v| v.is_finite() && *v >= 0.0) {
             self.cpu += f64::from(cpu);
@@ -216,9 +219,9 @@ impl Track {
                 detail,
             });
         };
-        if totals.stale || totals.label.is_none() {
-            self.interrupt(!totals.stale);
-            if !totals.stale
+        let Some(name) = totals.label else {
+            self.interrupt(!totals.partial);
+            if !totals.partial
                 && let Some(label) = self.label.take()
                 && self
                     .lost_at
@@ -231,8 +234,8 @@ impl Track {
                 );
             }
             return;
-        }
-        let name = totals.label.map(safe_label).unwrap_or_default();
+        };
+        let name = safe_label(name);
         let label = self.label.insert(match id {
             Some(id) => format!("{name} PID {}", id.pid),
             None => format!("{name} family"),
@@ -241,8 +244,11 @@ impl Track {
         let cpu = f64::from(rules.cpu_percent);
         let io = (rules.io_mib * MIB) as f64;
         let rss = (rules.rss_mib * MIB) as f64;
-        let known_cpu = (!totals.missing_cpu || totals.cpu >= cpu).then_some(totals.cpu);
-        let known_io = (!totals.missing_io || totals.io as f64 >= io).then_some(totals.io as f64);
+        let reading = |value, floor, missing: bool| {
+            (value >= floor || !(totals.partial || missing)).then_some(value)
+        };
+        let known_cpu = reading(totals.cpu, cpu, totals.missing_cpu);
+        let known_io = reading(totals.io as f64, io, totals.missing_io);
         if self.cpu.check(known_cpu, cpu, n, now, rules) {
             emit(
                 "High CPU",
@@ -262,15 +268,20 @@ impl Track {
                 ),
             );
         }
-        if self.rss.check(Some(totals.rss as f64), rss, n, now, rules) {
+        let known_rss = reading(totals.rss as f64, rss, false);
+        if self.rss.check(known_rss, rss, n, now, rules) {
             emit(
                 "High RSS",
                 format!(
-                    "{label}: >= {} MiB for {n} scans, now {} MiB.",
+                    "{label}: >= {} MiB for {n} scans, now at least {} MiB.",
                     rules.rss_mib,
                     totals.rss / MIB
                 ),
             );
+        }
+        if totals.partial {
+            self.window.clear();
+            return;
         }
         if self.window.len() >= usize::from(n) {
             self.window.pop_front();
@@ -348,6 +359,17 @@ impl Engine {
                 gate.active = false;
             }
         }
+        if s.enumeration_incomplete || (s.identity_incomplete && s.procs.is_empty()) {
+            for track in &mut self.tracks {
+                track.interrupt(false);
+                track.label = None;
+            }
+            for gate in &mut self.pressure {
+                gate.count = 0;
+            }
+            self.time = Some(s.time);
+            return Vec::new();
+        }
         if self.time == Some(s.time) {
             return Vec::new();
         }
@@ -397,12 +419,10 @@ impl Engine {
             }
             self.tracks.resize_with(totals.len(), Track::default);
             for (target, track) in targets.zip(&mut self.tracks) {
-                if s.identity_incomplete && matches!(target, Target::Family(_)) {
-                    track.interrupt(true);
-                    track.label = None;
-                    continue;
-                }
-                if let Some(t) = totals.get(&target) {
+                if let Some(t) = totals.get_mut(&target) {
+                    if let Target::Family(key) = target {
+                        t.partial |= s.family_uncertain(key);
+                    }
                     track.observe(target, t, s.time, rules, &mut alerts);
                 }
             }
@@ -504,6 +524,104 @@ mod tests {
             procs: vec![process(17), process(42)],
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn partial_families_can_prove_high_subtotals_but_not_growth_or_recovery() {
+        let mut engine = Engine::default();
+        let rules = Rules {
+            cooldown_secs: 10,
+            ..family()
+        };
+        for time in 1..=24 {
+            let mut s = sample(time);
+            if time <= 16 {
+                s.identity_incomplete = true;
+                if time % 2 == 0 {
+                    s.procs.pop();
+                    s.uncertain_families.push("art".into());
+                } else {
+                    s.procs[1].stale = true;
+                    s.procs[1].cpu = Some(999.);
+                    s.procs[1].rss = 9999 * MIB;
+                    s.procs[1].io = Some(999 * MIB);
+                }
+            }
+            if matches!(time, 1..=4 | 10..=16) {
+                s.procs[0].cpu = Some(150.);
+                s.procs[0].io = Some(32 * MIB);
+                s.procs[0].rss = (1024 + 100 * time) * MIB;
+            }
+            if time == 17 {
+                s.procs.pop();
+            }
+            let alerts = engine.evaluate(&s, &rules);
+            if matches!(time, 4 | 21) {
+                assert_eq!(
+                    alerts.iter().map(|a| a.title.as_str()).collect::<Vec<_>>(),
+                    ["High CPU", "High storage I/O", "High RSS"]
+                );
+                if time == 4 {
+                    assert!(alerts[0].detail.contains("150.0%"));
+                }
+            } else {
+                assert!(alerts.is_empty(), "scan {time}: {alerts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn missing_family_breaks_growth_but_an_unrelated_failure_does_not() {
+        let mut engine = Engine::default();
+        let rules = family();
+        for time in 0..=6 {
+            let mut s = sample(time);
+            s.identity_incomplete = true;
+            s.uncertain_families
+                .push(if time == 2 { "art" } else { "other" }.into());
+            s.procs.pop();
+            s.procs[0].rss = 60 * time * MIB;
+            let alerts = engine.evaluate(&s, &rules);
+            if time == 6 {
+                assert_eq!(alerts.len(), 1);
+                assert_eq!(alerts[0].title, "RSS growth");
+            } else {
+                assert!(alerts.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn global_enumeration_failure_breaks_streaks_and_absence_baselines() {
+        let mut engine = Engine::default();
+        let rules = family();
+        for time in 0..=9 {
+            let mut s = sample(time);
+            s.enumeration_incomplete = matches!(time, 3 | 8);
+            if time == 9 {
+                s.procs.clear();
+            }
+            let alerts = engine.evaluate(&s, &rules);
+            assert_eq!(alerts.len(), if time == 7 { 3 } else { 0 }, "{time}");
+        }
+    }
+
+    #[test]
+    fn loss_of_one_family_does_not_mask_departure_of_another() {
+        let mut engine = Engine::default();
+        let rules = family();
+        engine.evaluate(&sample(0), &rules);
+        let mut s = sample(1);
+        s.identity_incomplete = true;
+        s.uncertain_families.push("other".into());
+        for p in &mut s.procs {
+            p.app = None;
+            p.stale = true;
+            p.id.pid += 500;
+        }
+        let alerts = engine.evaluate(&s, &rules);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].title, "No longer observed");
     }
 
     #[test]

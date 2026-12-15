@@ -981,13 +981,16 @@ impl Collector {
                 },
             );
         }
-        let identity_incomplete = scan.restricted > 0 || scan.malformed > 0;
+        let unreadable: Vec<_> = scan.missing.keys().copied().collect();
         let procs = self.reconcile(scan, clock, elapsed, &mut events);
         self.last = Some(clock);
         self.boot.clone_from(&boot);
         self.degraded = degraded;
         let mut sample = Sample {
-            identity_incomplete,
+            observed_at: Some(clock.now),
+            identity_incomplete: !unreadable.is_empty(),
+            enumeration_incomplete: false,
+            uncertain_families: Vec::new(),
             system: if self.root == Path::new("/proc") {
                 self.system.sample(elapsed.is_none())
             } else {
@@ -1009,7 +1012,8 @@ impl Collector {
             degraded,
             latency_us: 0,
         };
-        self.identity.resolve(&self.root, &mut sample);
+        self.identity
+            .resolve_scan(&self.root, &mut sample, &unreadable);
         sample.latency_us = clock
             .now
             .elapsed()
@@ -1550,6 +1554,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn unreadable_pid_keeps_only_scoped_family_evidence_until_disappearance() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut collector = Collector::new(0., 0);
+        collector.root = tmp.path().join("proc");
+        let root = collector.root.clone();
+        for (pid, exe) in [(8, "/usr/bin/firefox"), (9, "/usr/bin/chromium")] {
+            let dir = root.join(pid.to_string());
+            fs::create_dir_all(&dir)?;
+            fs::write(dir.join("stat"), stat(pid, 1, 'S', "worker"))?;
+            std::os::unix::fs::symlink(exe, dir.join("exe"))?;
+        }
+        let mut sample = collector.sample()?;
+        assert!(sample.observed_at.is_some());
+        let key = |p: &Proc| {
+            p.app
+                .as_ref()
+                .map(|a| a.key.clone())
+                .ok_or(io::ErrorKind::InvalidData)
+        };
+        let firefox = key(&sample.procs[0])?;
+        let chromium = key(&sample.procs[1])?;
+        let rules = crate::watch::Rules {
+            families: vec![firefox.clone()],
+            ..Default::default()
+        };
+        let mut engine = crate::watch::Engine::default();
+        sample.time = 0;
+        engine.evaluate(&sample, &rules);
+        fs::remove_file(root.join("8/stat"))?;
+        for time in 1..=10 {
+            sample = collector.sample()?;
+            sample.time = time;
+            assert!(sample.identity_incomplete && !sample.enumeration_incomplete);
+            assert!(sample.family_uncertain(&firefox));
+            assert!(!sample.family_uncertain(&chromium));
+            assert_eq!(sample.procs.len(), if time <= 3 { 2 } else { 1 });
+            assert!(engine.evaluate(&sample, &rules).is_empty());
+        }
+        fs::remove_dir_all(root.join("8"))?;
+        sample = collector.sample()?;
+        sample.time = 11;
+        assert!(!sample.family_uncertain(&firefox));
+        let alerts = engine.evaluate(&sample, &rules);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].title, "No longer observed");
+        Ok(())
     }
 
     #[test]

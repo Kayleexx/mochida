@@ -67,18 +67,26 @@ an anonymity boundary. They can be correlated or guessed and the hash
 algorithm may change between Rust versions. Protect exports as sensitive.
 
 At most 16,384 rows per scan are considered in rotating order. Skipped,
-stale, kernel-thread and zombie rows receive no attribution. Only the last
-scan's positive and negative lookups are cached, keyed by PID and start
-tick and checked against the current short name, UID and parent. Each
-scan refreshes one PID bucket out of four and any entry at least 12
-seconds old. The collector still checks `stat` every scan. A same-name
-exec, permission change or move between cgroups may leave an out-of-date
-association (or no association) for up to three scans in this tier.
-For a previously **unidentified**, sleeping or idle non-helper with zero
-measured CPU and unchanged stamp, the negative result instead expires
-after 8–12 seconds (staggered by PID), on the next scan. Inherited matches
-are recomputed from the current tree. Gaps, boot changes and a changed
-desktop index clear both kinds of cache entry.
+stale, kernel-thread and zombie rows receive no attribution. Positive
+matches and helper links are checked anew each scan, including same-name
+execs. A deleted executable link is not a match. Losing an executable
+that established identity cannot substitute a weaker scope match.
+
+Separate from displayed identity, the resolver remembers at most one
+prior key per listed PID (65,536 in the collector), guarded by boot and
+start tick. If the same lifetime loses attribution, the old key goes in
+`uncertain_families`, not `Proc.app`. This persists across repeated probe
+failures, skipped probes and desktop index changes, even after a listed
+but unreadable PID's stale row expires. A fresh match replaces that
+evidence; absence, PID reuse, gaps and boot changes discard it.
+
+Only complete negative lookups for previously unidentified non-helpers
+can be reused. They must match PID, start tick, short name, UID and parent.
+One PID bucket out of four refreshes each scan, and entries expire after
+12 seconds. Sleeping or idle rows with zero measured CPU instead refresh
+after 8–12 seconds (staggered by PID). These delays can postpone discovery,
+not keep a stale positive match. The collector checks `stat` every scan.
+Gaps, boot changes and changed desktop indexes clear negative entries.
 
 The resolver rebuilds its `/usr/share/applications` index no more often
 than once a minute, reading 16 directory entries per scan, up to 512
@@ -105,7 +113,8 @@ symlink and cgroup records (100 recognized browser executables and
 200 unrelated sleepers) in a temporary directory. It checks the attribution
 count on each pass. These are wall times on cached ordinary files, not
 live procfs, desktop index construction, total scan times or CPU percentages.
-On a four-vCPU x86-64 Ubuntu guest with Rust 1.100.1 and ext4, a release
-run measured **0.685 ms median / 0.960 ms p95**. The initial implementation
-that repeated metadata reads for every row measured 3.602 / 6.186 ms in
-the same fixture. Both runs include the first pass.
+On the same Ubuntu build guest, one release run at `80d380b` measured
+**0.758 ms median / 1.168 ms p95**. Rechecking every positive instead of
+reusing it for up to three scans measured **1.872 / 3.183 ms**. Both runs
+include the first pass. The extra filesystem reads prevent a cached positive
+from masquerading as fresh evidence.

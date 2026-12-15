@@ -5,7 +5,7 @@ use crate::{
 use rustix::fs::{Mode, OFlags, openat, readlinkat_raw};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     ffi::CStr,
     fs::{self, File, ReadDir},
     hash::{DefaultHasher, Hash, Hasher},
@@ -50,6 +50,7 @@ pub struct Resolver {
     phase: u32,
     boot: String,
     cache: HashMap<Id, Cached>,
+    members: HashMap<u32, Member>,
     desktop: Index,
     pending: Option<(ReadDir, Index, usize)>,
     refreshed: Option<Instant>,
@@ -58,8 +59,28 @@ pub struct Resolver {
 struct Cached {
     stamp: u64,
     at: Instant,
+}
+
+struct Member {
+    start: u64,
+    key: String,
+    executable: Option<u64>,
+    coverage: Coverage,
+}
+
+#[derive(Default)]
+enum Coverage {
+    #[default]
+    Absent,
+    Matched,
+    Uncertain,
+}
+
+struct Probe {
     app: Option<AppId>,
     helper: Option<&'static str>,
+    complete: bool,
+    executable: Option<u64>,
 }
 
 #[derive(Default, PartialEq)]
@@ -115,24 +136,30 @@ impl Resolver {
     }
 
     pub fn resolve(&mut self, root: &Path, s: &mut Sample) {
+        self.resolve_scan(root, s, &[]);
+    }
+
+    pub(crate) fn resolve_scan(&mut self, root: &Path, s: &mut Sample, unreadable: &[u32]) {
         self.refresh(root);
-        s.identity_incomplete |= s.procs.len() > PROBES;
+        s.uncertain_families.clear();
+        s.identity_incomplete =
+            s.enumeration_incomplete || !unreadable.is_empty() || s.procs.len() > PROBES;
         for p in &mut s.procs {
             s.identity_incomplete |= p.stale;
             p.app = None;
         }
         let n = s.procs.len();
-        if n == 0 {
-            self.cache.clear();
-            return;
-        }
         let mut helpers = Vec::new();
         let mut parents = HashMap::new();
         let mut buf = Vec::with_capacity(1024);
         let mut next = HashMap::with_capacity(self.cache.len());
-        if self.boot != s.boot || s.has_gap() {
+        if self.boot != s.boot || s.has_gap() || s.enumeration_incomplete || n == 0 {
             self.cache.clear();
+            self.members.clear();
             self.boot.clone_from(&s.boot);
+        }
+        if n == 0 || s.enumeration_incomplete {
+            return;
         }
         self.phase = (self.phase + 1) % 4;
         let now = Instant::now();
@@ -144,10 +171,7 @@ impl Resolver {
             }
             let stamp = fingerprint((&p.name, p.uid, p.parent));
             let cached = self.cache.remove(&p.id).filter(|entry| {
-                let sleeping_unknown = entry.app.is_none()
-                    && entry.helper.is_none()
-                    && matches!(p.state, 'S' | 'I')
-                    && p.cpu == Some(0.);
+                let sleeping_unknown = matches!(p.state, 'S' | 'I') && p.cpu == Some(0.);
                 entry.stamp == stamp
                     && (sleeping_unknown || p.id.pid % 4 != self.phase)
                     && now.duration_since(entry.at)
@@ -157,21 +181,28 @@ impl Resolver {
                             12
                         })
             });
-            let Some(entry) = cached.or_else(|| self.probe(root, p, stamp, now, &mut buf)) else {
+            if let Some(entry) = cached {
+                next.insert(p.id, entry);
+                continue;
+            }
+            let Some(entry) = self.probe(root, p, &mut buf) else {
                 s.identity_incomplete = true;
                 continue;
             };
-            if let Some(app) = &entry.app {
-                p.app = Some(app.clone());
+            s.identity_incomplete |= !entry.complete;
+            if let Some(app) = entry.app {
+                self.remember(p.id, &app, entry.executable);
+                p.app = Some(app);
                 parents.insert(p.id.pid, i);
             } else if let Some(browser) = entry.helper {
-                helpers.push((i, browser));
+                helpers.push((i, browser, entry.executable));
+            } else if entry.complete && !self.members.contains_key(&p.id.pid) {
+                next.insert(p.id, Cached { stamp, at: now });
             }
-            next.insert(p.id, entry);
         }
         self.cursor = (self.cursor + n.min(PROBES)) % n;
         self.cache = next;
-        for (i, browser) in helpers {
+        for (i, browser, executable) in helpers {
             let child = &s.procs[i];
             let Some(&j) = parents.get(&child.parent) else {
                 continue;
@@ -185,6 +216,7 @@ impl Resolver {
                 && app.service.is_none()
                 && app.key == builtin(browser).key
             {
+                self.remember(child.id, app, executable);
                 s.procs[i].app = Some(AppId {
                     evidence: "Helper executable + parent".into(),
                     verified: false,
@@ -192,29 +224,89 @@ impl Resolver {
                 });
             }
         }
+        self.coverage(s, unreadable);
     }
 
-    fn probe(
-        &self,
-        root: &Path,
-        p: &Proc,
-        stamp: u64,
-        at: Instant,
-        buf: &mut Vec<u8>,
-    ) -> Option<Cached> {
+    fn remember(&mut self, id: Id, app: &AppId, executable: Option<u64>) {
+        self.members
+            .entry(id.pid)
+            .and_modify(|member| {
+                member.start = id.start;
+                if member.key != app.key {
+                    member.key.clone_from(&app.key);
+                }
+                member.executable = executable;
+                member.coverage = Coverage::Matched;
+            })
+            .or_insert_with(|| Member {
+                start: id.start,
+                key: app.key.clone(),
+                executable,
+                coverage: Coverage::Matched,
+            });
+    }
+
+    fn coverage(&mut self, s: &mut Sample, unreadable: &[u32]) {
+        for p in &s.procs {
+            if p.app.is_none()
+                && let Some(member) = self.members.get_mut(&p.id.pid)
+                && member.start == p.id.start
+            {
+                member.coverage = Coverage::Uncertain;
+            }
+        }
+        for pid in unreadable {
+            if let Some(member) = self.members.get_mut(pid) {
+                member.coverage = Coverage::Uncertain;
+            }
+        }
+        let mut keys = HashSet::new();
+        self.members
+            .retain(|_, m| match std::mem::take(&mut m.coverage) {
+                Coverage::Absent => false,
+                Coverage::Matched => true,
+                Coverage::Uncertain => {
+                    if !keys.contains(&m.key) {
+                        keys.insert(m.key.clone());
+                    }
+                    true
+                }
+            });
+        s.uncertain_families.extend(keys);
+        s.identity_incomplete |= !s.uncertain_families.is_empty();
+        s.uncertain_families.sort_unstable();
+    }
+
+    fn probe(&self, root: &Path, p: &Proc, buf: &mut Vec<u8>) -> Option<Probe> {
         let dir = process_dir(&root.join(p.id.pid.to_string())).ok()?;
         let mut link = [0; 1024];
         let exe = readlinkat_raw(&dir, c"exe", &mut link[..])
             .ok()
             .filter(|&size| size < link.len())
             .and_then(|size| str::from_utf8(&link[..size]).ok());
+        if exe.is_some_and(|path| path.ends_with(" (deleted)")) {
+            return None;
+        }
+        let previous = self
+            .members
+            .get(&p.id.pid)
+            .filter(|m| m.start == p.id.start);
+        if exe.is_none() && previous.is_some_and(|m| m.executable.is_some()) {
+            return None;
+        }
+        let mut complete = true;
         let app = if let Some(label) = exe.and_then(known) {
             Some(builtin(label))
         } else {
             let unit = read(&dir, c"cgroup", buf)
                 .and_then(|bytes| str::from_utf8(bytes).ok())
                 .and_then(cgroup);
-            self.desktop.identify(exe, unit)
+            if unit.is_none() && previous.is_some_and(|m| m.executable.is_none()) {
+                return None;
+            }
+            let app = self.desktop.identify(exe, unit);
+            complete = app.is_some() || (exe.is_some() && unit.is_some());
+            app
         };
         let helper = match exe {
             Some("/usr/lib/firefox/plugin-container") => Some("Firefox"),
@@ -228,11 +320,25 @@ impl Resolver {
                 return None;
             }
         }
-        Some(Cached {
-            stamp,
-            at,
+        let executable = if let Some(a) = &app
+            && (!a.verified || a.service.is_some())
+        {
+            if a.service.is_some()
+                && previous
+                    .and_then(|m| m.executable)
+                    .is_some_and(|old| Some(old) == exe.map(fingerprint))
+            {
+                return None;
+            }
+            None
+        } else {
+            exe.map(fingerprint)
+        };
+        Some(Probe {
+            complete,
             app,
             helper,
+            executable,
         })
     }
 }
@@ -519,6 +625,140 @@ mod tests {
     }
 
     #[test]
+    fn family_coverage_unrelated_stale_row_preserves_firefox_alert() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = &tmp.path().join("proc");
+        let mut firefox = process(root, 7, 1, FIREFOX, "/")?;
+        firefox.cpu = Some(150.);
+        let mut s = Sample {
+            procs: vec![
+                firefox,
+                Proc {
+                    stale: true,
+                    ..Proc::default()
+                },
+            ],
+            ..Sample::default()
+        };
+        let rules = crate::watch::Rules {
+            families: vec![builtin("Firefox").key],
+            ..Default::default()
+        };
+        let mut engine = crate::watch::Engine::default();
+        let mut resolver = Resolver::default();
+        let mut alerts = Vec::new();
+        for time in 1..=6 {
+            s.time = time;
+            resolver.resolve(root, &mut s);
+            alerts.extend(engine.evaluate(&s, &rules));
+        }
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].title, "High CPU");
+        assert_eq!(alerts[0].time, 4);
+        Ok(())
+    }
+
+    #[test]
+    fn family_coverage_exe_loss_is_not_departure() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = &tmp.path().join("proc");
+        let mut s = Sample {
+            procs: vec![process(root, 2, 1, FIREFOX, "/")?],
+            ..Sample::default()
+        };
+        let rules = crate::watch::Rules {
+            families: vec![builtin("Firefox").key],
+            ..Default::default()
+        };
+        let mut engine = crate::watch::Engine::default();
+        let mut resolver = Resolver::default();
+        resolver.resolve(root, &mut s);
+        engine.evaluate(&s, &rules);
+        fs::remove_file(root.join("2/exe"))?;
+        for time in 1..=90 {
+            s.time = time;
+            resolver.resolve(root, &mut s);
+            let alerts = engine.evaluate(&s, &rules);
+            assert!(alerts.is_empty(), "{alerts:?}");
+            assert!(s.procs[0].app.is_none());
+            assert!(s.family_uncertain(&rules.families[0]));
+        }
+        symlink(FIREFOX, root.join("2/exe"))?;
+        s.time += 1;
+        resolver.resolve(root, &mut s);
+        assert_eq!(app(&s.procs[0])?.label, "Firefox");
+        assert!(!s.family_uncertain(&rules.families[0]));
+        assert!(engine.evaluate(&s, &rules).is_empty());
+        s.procs.clear();
+        s.time += 1;
+        resolver.resolve(root, &mut s);
+        let alerts = engine.evaluate(&s, &rules);
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].title, "No longer observed");
+        Ok(())
+    }
+
+    #[test]
+    fn lost_positive_evidence_never_survives_as_a_fresh_match() -> io::Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let root = &tmp.path().join("proc");
+        let mut s = Sample {
+            procs: vec![
+                process(root, 7, 1, FIREFOX, "/system.slice/private.service")?,
+                process(root, 8, 1, "", "/system.slice/pipewire.service")?,
+                process(root, 9, 7, HELPER, "/")?,
+                process(root, 10, 1, CHROME, "/")?,
+            ],
+            ..Sample::default()
+        };
+        let mut resolver = Resolver::default();
+        resolver.resolve(root, &mut s);
+        let firefox = app(&s.procs[0])?.key.clone();
+        let service = app(&s.procs[1])?.key.clone();
+        assert_eq!(app(&s.procs[2])?.key, firefox);
+        let exe = root.join("7/exe");
+        fs::remove_file(&exe)?;
+        fs::remove_file(root.join("8/cgroup"))?;
+        for target in [None, Some(format!("{FIREFOX} (deleted)"))] {
+            if let Some(link) = target {
+                symlink(link, &exe)?;
+            }
+            resolver.resolve(root, &mut s);
+            assert!(s.procs[..3].iter().all(|p| p.app.is_none()));
+            assert!(s.family_uncertain(&firefox));
+            assert!(s.family_uncertain(&service));
+            assert_eq!(s.uncertain_families.len(), 2);
+            assert!(!s.family_uncertain(&app(&s.procs[3])?.key));
+        }
+        fs::remove_file(&exe)?;
+        symlink(CHROME, &exe)?;
+        fs::write(root.join("8/cgroup"), "0::/system.slice/nginx.service\n")?;
+        s.procs[2].id.start += 1;
+        stat(root, &s.procs[2])?;
+        resolver.resolve(root, &mut s);
+        assert_eq!(app(&s.procs[0])?.label, "Google Chrome");
+        assert_eq!(app(&s.procs[1])?.label, "nginx");
+        assert!(s.procs[2].app.is_none());
+        assert!(s.uncertain_families.is_empty());
+        for discontinuity in ["gap", "boot"] {
+            resolver.resolve(root, &mut s);
+            s.procs[0].stale = true;
+            resolver.resolve(root, &mut s);
+            assert!(s.family_uncertain(&builtin("Google Chrome").key));
+            if discontinuity == "gap" {
+                s.gap = 1;
+            } else {
+                s.boot = "other".into();
+            }
+            resolver.resolve(root, &mut s);
+            assert!(s.uncertain_families.is_empty());
+            s.procs[0].stale = false;
+            s.gap = 0;
+        }
+        Ok(())
+    }
+
+    #[test]
     fn browser_children_require_executable_and_matching_parent() -> io::Result<()> {
         let tmp = tempfile::tempdir()?;
         let root = &tmp.path().join("proc");
@@ -567,7 +807,7 @@ mod tests {
         fs::remove_file(&exe)?;
         symlink(CHROME, &exe)?;
         resolver.resolve(root, &mut s);
-        assert_eq!(app(&s.procs[0])?.label, "Firefox");
+        assert_eq!(app(&s.procs[0])?.label, "Google Chrome");
         resolver.resolve(root, &mut s);
         assert_eq!(app(&s.procs[0])?.label, "Google Chrome");
         s.procs[0].id.start += 1;
@@ -694,13 +934,16 @@ mod tests {
         assert!(s.procs.iter().all(|p| p.app.is_none()));
         resolver.resolve(root, &mut s);
         assert_eq!(app(&s.procs[0])?.label, "Example Editor");
+        let editor = app(&s.procs[0])?.key.clone();
         assert!(s.procs[1..].iter().all(|p| p.app.is_none()));
         assert!(!resolver.desktop.labels.contains_key("oversize"));
+        fs::write(root.join("5/cgroup"), "0::/system.slice/fallback.service\n")?;
         add("duplicate", "Other Editor", "/usr/bin/editor")?;
         resolver.refreshed = None;
         resolver.resolve(root, &mut s);
         resolver.resolve(root, &mut s);
         assert!(s.procs.iter().all(|p| p.app.is_none()));
+        assert!(s.family_uncertain(&editor));
         Ok(())
     }
 
@@ -741,14 +984,7 @@ mod tests {
         resolver.resolve(root, &mut s);
         assert_eq!(app(&s.procs[0])?.label, "Google Chrome");
         resolver.resolve(root, &mut s);
-        let cached = resolver
-            .cache
-            .get_mut(&s.procs[0].id)
-            .ok_or(io::ErrorKind::NotFound)?;
-        cached.at = cached
-            .at
-            .checked_sub(Duration::from_secs(12))
-            .ok_or(io::ErrorKind::InvalidData)?;
+        assert!(!resolver.cache.contains_key(&s.procs[0].id));
         fs::remove_file(root.join("9/exe"))?;
         resolver.resolve(root, &mut s);
         assert!(s.procs[0].app.is_none());
@@ -805,6 +1041,11 @@ mod tests {
         resolver.resolve(root, &mut s);
         assert_eq!(app(&s.procs[PROBES])?.label, "Google Chrome");
         assert!(s.procs[PROBES - 1].app.is_none());
+        assert!(s.family_uncertain(&builtin("Firefox").key));
+        assert!(!s.family_uncertain(&builtin("Google Chrome").key));
+        resolver.resolve(root, &mut s);
+        assert_eq!(app(&s.procs[PROBES - 1])?.label, "Firefox");
+        assert!(s.uncertain_families.is_empty());
         s.procs.clear();
         resolver.resolve(root, &mut s);
         assert!(resolver.cache.is_empty());

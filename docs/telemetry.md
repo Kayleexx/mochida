@@ -3,9 +3,15 @@
 See [live comparisons](accuracy.md), [system providers](system.md),
 [application identification](identity.md) and [watch conditions](watch.md).
 Identity resolution runs on the sampling thread after process reconciliation.
-`identity_incomplete` marks lost coverage such as stale processes, failed
-probes or the rotating budget. Family watches and historical app trends skip
-these scans. It does not certify that every process has an application name.
+`identity_incomplete` is informational: an unrelated probe failure need not
+invalidate a known family. `uncertain_families` lists sorted unique opaque
+keys whose earlier members lost attribution while still listed. This includes
+PIDs whose stale rows have aged out. `Sample::family_uncertain` checks these
+keys or global `enumeration_incomplete`; older frames default to an empty
+list and false. No flag certifies that every process has an application name.
+An outright enumeration failure returns an error, not a partial sample;
+recovery starts a new baseline. `observed_at` is the local monotonic scan
+start and is not serialized.
 
 `telemetry::Collector::new(sensitivity, gpu_interval)` creates a synchronous,
 read-only collector. Call `sample()` on the sampling worker, not for each frame.
@@ -38,8 +44,9 @@ These reads still aren't atomic: state and counters can change during a scan.
 RSS is a kernel estimate of resident pages, converted with the runtime page
 size. It includes shared pages, so it isn't uniquely owned memory and summing
 rows doesn't measure physical RAM in use. Missing optional fields are `None`,
-not zero. The collector never reads command lines, executable paths or
-environments. Species are heuristics using the short comm, kernel thread flag,
+not zero. Only the identity resolver reads executable links. The collector
+never reads command lines or environments. Species are heuristics using
+the short comm, kernel thread flag,
 zombie state, self PID and confirmed DRM activity. A name match is not evidence
 of GPU use or of the identity of an executable.
 

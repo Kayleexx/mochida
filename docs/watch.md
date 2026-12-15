@@ -19,8 +19,8 @@ request to report evidence, not to stop, restart or reprioritize anything.
 Use **V** (one lifetime) or **Y** (its family) on an inspected process or
 selected row. **9** lists current watches. Select a watch to remove it.
 **8** offers presets and explicit Save. Edit `[watch]` in version 1 TOML
-for arbitrary thresholds. A partial identity scan interrupts family
-comparisons, so unprobed or stale rows don't create false disappearances.
+for arbitrary thresholds. Missing identity evidence affects the previously
+matched family, not all families.
 
 The same thresholds apply to every selected target. Up to 32 distinct
 `families` and 32 distinct `lifetimes` can be selected. Keys and boot IDs
@@ -51,13 +51,19 @@ decrease in the window, rise on at least `ceil(samples / 2)` transitions
 and gain at least `growth_mib`. A single jump is insufficient. Growth can
 mean normal caching or more workers, not necessarily a leak.
 
-A stale member interrupts the target's measurement streaks. Missing rates
-are not zeros: known rates in a family can still establish a lower bound
-above threshold, but a partial reading cannot establish recovery. A missing
-target triggers **No longer observed** once after a fresh sighting; for a
-family this requires the last member to disappear. Losing visibility or
-changing classification can look like a disappearance. This is not proof
-of exit, and polling can miss short lifetimes altogether.
+Stale rows never contribute measurements. Fresh members alone can prove
+the CPU, I/O or RSS threshold even when another member is stale, loses its
+identity evidence or has no rate. A partial subtotal below threshold breaks
+that metric's streak but cannot establish recovery. Uncertain membership
+also breaks the RSS growth window. Missing CPU or I/O alone does not
+invalidate RSS.
+
+**No longer observed** requires a fresh sighting followed by absence of
+the last member, with no unresolved earlier members. Losing an executable
+link while the PID remains listed is not absence. A later complete scan can
+establish a real disappearance, including PID reuse or a positive change of
+classification. This is not proof of exit, and polling can miss short lifetimes.
+An enumeration failure breaks streaks and clears disappearance baselines.
 
 The engine considers at most one scan per Unix second. A marked gap or
 more than 30 seconds between scans clears streaks and disappearance
