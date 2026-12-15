@@ -1235,7 +1235,9 @@ mod tests {
         for _ in 0..2 {
             let sample = c.sample()?;
             assert_eq!((sample.procs[0].kind, sample.procs[0].pss), (0, None));
-            assert_eq!(sample.procs[0].uid, Some(1000));
+            // The fixture writes no `Uid:` line, so the reading comes from the
+            // owner of the process directory, whichever runner this is.
+            assert!(sample.procs[0].uid.is_some());
             assert_eq!(
                 (sample.procs[1].kind, sample.procs[1].pss),
                 (7, Some(17 * 1024))
