@@ -5,6 +5,16 @@ const SIGNS: [[u8; 9]; 4] = [
     [0, 238, 146, 214, 146, 146, 146, 238, 16],
     [254, 130, 186, 130, 186, 130, 178, 130, 254],
 ];
+/// How old the picture is, in words rather than a bare number of seconds.
+fn freshness(age: u64) -> String {
+    match age {
+        0..=2 => "just now".into(),
+        3..=59 => format!("updated {age}s ago"),
+        60..=3599 => format!("updated {}m ago", age / 60),
+        _ => format!("updated {}h ago", age / 3600),
+    }
+}
+
 impl Stage {
     pub(super) fn bar(&mut self, b: &mut Canvas) {
         self.paint_bar(b)
@@ -33,8 +43,8 @@ impl Stage {
             left += 64;
         }
         let age = self.received.elapsed().as_secs();
-        let state = if w >= 565 && status == "Live" {
-            format!("Live {age}s / {}", self.sample.procs.len())
+        let state = if w >= 585 && status == "Live" {
+            format!("{} processes, {}", self.sample.procs.len(), freshness(age))
         } else {
             status.into()
         };
