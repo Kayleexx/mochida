@@ -248,6 +248,22 @@ With pocket: 1.32%, 20,304/15,805 KiB. Resting: 0.16%, 20,548/15,999 KiB.
 Shared-process RSS includes normal history and allocator growth, not just
 the second surface. [Actual pocket](everyday/pocket.png).
 
+## Final Linux refinement pass
+
+Root causes, repairs and the full scenario matrix are in
+[frame pacing](performance.md). In short: the frame path did a division per
+pixel and a fill call per sprite pixel, regenerated every sprite every frame,
+scanned all processes per resident, and uploaded the whole window each frame;
+the ambient rate was a fixed floor rather than a measured loop. All five are
+fixed, residents now ease into and out of a walk, and the rate follows the
+application's own CPU share instead of a constant.
+
+Ambient scenarios hold 1.33–2.13% of one core at 4–8 fps with 0.64–0.80 ms
+frames; interactions run at 29.7 fps for a bounded burst (4.2–4.4%); headless
+stays at 1.60% and 9,068 KiB. The mascot gained deterministic lines for
+returns, waking, the frame guard and unavailable capabilities, none of which
+state a number the observation does not back.
+
 ## Village refinement pass
 
 **Matched 90-second X11 runs:** 1.95% → 1.73% of one CPU, 19.46 → 19.71 MiB median RSS. The adaptive guard was at 4 FPS, not 30. Input-to-XDamage p50/p95 changed from 200.09/200.66 to 2.03/2.38 ms in a separate 4 FPS test. Headless RSS 7.78 MiB; rest CPU 0.40% with five-second intervals confirmed. The 10k synthetic grouping and storage tests got slower; see [measurements](reproduce.md). No 24-hour run.
