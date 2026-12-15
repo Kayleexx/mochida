@@ -178,31 +178,69 @@ impl Stage {
             b,
             x + width - 105,
             y + 6,
-            "Guide",
+            "Walkthrough",
             Action::Open(Tab::Guide),
             MINT,
         );
-        let rows = [
-            ("Village", "Drag or arrows to pan   +/- zoom   0 home"),
-            ("1  2  3  4", "Village, residents, Petdex, journal"),
-            ("/  T  F  X", "Search, sort, filter, fold branch"),
-            ("I  G  B  J", "Details, family, parent, first child"),
-            ("C  K  H", "Pocket, second window, rest / wake"),
-            ("E  Z  !", "Resources, system health (I), while away"),
-            ("8  9  V  Y", "Preferences, watches, watch PID / family"),
-            ("Space  O  J", "List: freeze, actions, recently absent"),
-            ("4  U  F", "Activity, daily entries, cycle category"),
-            ("R  Space  V", "Replay / live, play / pause, speed"),
-            ("[  ]", "Previous / next marked event"),
-            ("6  7  P", "Settings, diagnostics, pause recording"),
-            ("L  M  A", "Eco, reduced motion, CPU guard"),
-            ("N  W  S", "Night, weather, sound"),
-            ("Esc  Q", "Dismiss / quit outside search"),
+        // Shortcuts are optional: everything here also has a button or a click.
+        // The reference is grouped by what a reader is trying to do, so the one
+        // they want is findable instead of buried in a wall of fifteen rows.
+        const GROUPS: [(&str, &[(&str, &str)]); 5] = [
+            (
+                "Moving around",
+                &[
+                    ("1 2 3 4", "Village, residents, Petdex, journal"),
+                    ("Drag   +/-   0", "Pan the village, zoom, back to the middle"),
+                    ("/  Esc", "Search, then leave search"),
+                ],
+            ),
+            (
+                "Reading a resident",
+                &[
+                    ("Click", "Inspect what the pointer is over"),
+                    ("I  G  D  J", "Details, family tree, tree for one, first child"),
+                    ("T  F  X  B", "Sort, filter, fold, switch list mode"),
+                ],
+            ),
+            (
+                "Caring for the village",
+                &[
+                    ("O", "Pet, treat, ball, bell: the care menu"),
+                    ("Click", "Pet the resident under the pointer while the pet tool is on"),
+                    ("E  Z  !", "Resources, system health, while you were away"),
+                ],
+            ),
+            (
+                "Watching things over time",
+                &[
+                    ("V  Y", "Watch this process / its whole family"),
+                    ("9  U  8", "Watches, diary, preferences"),
+                    ("R  Space  V  [ ]", "Replay, play or pause, speed, previous or next event"),
+                ],
+            ),
+            (
+                "Looking after the machine",
+                &[
+                    ("L  M  A", "Eco, reduced motion, adaptive frame budget"),
+                    ("N  W  S", "Night, weather, sound"),
+                    ("H  C  K", "Rest or wake, pocket window, second window"),
+                ],
+            ),
         ];
-        for (i, (key, action)) in rows.iter().enumerate() {
-            let j = y + 31 + i as i32 * ((b.h - 111) / 15).clamp(11, 17);
-            b.text(x + 14, j, key, MOSS);
-            b.label(x + 113, j, action, INK, 1, width - 130);
+        let mut j = y + 30;
+        let line = ((b.h - 120) / 24).clamp(9, 13);
+        for (group, rows) in GROUPS.iter() {
+            if j + line * (rows.len() as i32 + 1) > b.h - 30 {
+                break;
+            }
+            b.bold(x + 14, j, group, MOSS);
+            j += line;
+            for (key, action) in rows.iter() {
+                b.text(x + 18, j, key, MOSS);
+                b.label(x + 124, j, action, INK, 1, width - 142);
+                j += line;
+            }
+            j += 3;
         }
     }
 }
