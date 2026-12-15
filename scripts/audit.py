@@ -17,6 +17,8 @@ import tempfile
 import time
 import tomllib
 
+from PIL import Image
+
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 size = sys.argv[2] if len(sys.argv) > 2 else "1440x900"
@@ -48,12 +50,35 @@ def type_text(text):
     time.sleep(0.4)
 
 
+previous_image = None
+
+
 def grab(tag):
+    """Photograph the window and report how much of it moved since the last stop."""
+    global previous_image
     time.sleep(0.4)
-    sp.run(["scrot", "-o", "-w", win, str(out / (tag + ".png"))], check=True)
+    path = out / (tag + ".png")
+    sp.run(["scrot", "-o", "-w", win, str(path)], check=True)
+    image = Image.open(path).convert("L").resize((320, 180))
+    moved = None
+    if previous_image is not None:
+        now, before = image.tobytes(), previous_image.tobytes()
+        moved = round(
+            100 * sum(1 for a, b in zip(now, before) if abs(a - b) > 12) / len(now), 1
+        )
+    previous_image = image
+    return moved
 
 
-def step(tag, what, action):
+def card_visible(tag):
+    """The resident card is a cream panel in the right half of the window."""
+    image = Image.open(out / (tag + ".png")).convert("L")
+    box = image.crop((820, 120, 1200, 320))
+    pixels = list(box.getdata())
+    return sum(pixels) / len(pixels) > 200
+
+
+def step(tag, what, action, expect_change=True, wants_card=False):
     ok = True
     note = ""
     try:
@@ -61,19 +86,24 @@ def step(tag, what, action):
     except sp.CalledProcessError as e:
         ok, note = False, f"input failed: {e}"
     alive = p.poll() is None
-    if alive:
-        grab(tag)
+    moved = grab(tag) if alive else None
+    if expect_change and moved is not None and moved < 0.05:
+        ok, note = False, (note + " screen unchanged").strip()
+    if wants_card and alive and not card_visible(tag):
+        ok, note = False, (note + " no resident card").strip()
     results.append(
         {
             "tag": tag,
             "what": what,
             "alive": alive,
+            "ok": ok and alive,
             "captured": alive,
+            "moved": moved,
             "note": note,
         }
     )
     print(f"{'ok ' if alive and ok else 'BAD'} {tag}: {what}", flush=True)
-    return alive
+    return alive and ok
 
 
 def config(d):
@@ -249,6 +279,6 @@ rows = [
 for r in results:
     rows.append(f"| {r['tag']} | {r['what']} | {'pass' if r['alive'] else 'FAIL'} {r['note']} |")
 (out / "matrix.md").write_text("\n".join(rows) + "\n")
-bad = [r for r in results if not r["alive"]]
+bad = [r for r in results if not r.get("ok", r["alive"])]
 print(f"\n{len(results)} stops, {len(bad)} failures")
 sys.exit(1 if bad else 0)
