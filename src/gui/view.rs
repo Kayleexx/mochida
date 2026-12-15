@@ -540,6 +540,14 @@ impl Stage {
                 }
             }
         }
+        // The landscape is written straight into the pixels, so a frame that
+        // rebakes it — a pan, a zoom, a night toggle or a twilight fade — has to
+        // present the whole canvas rather than the damage bands.
+        let key = (b.w, b.h, z, ox, oy, self.cfg.night);
+        if fade.is_some() || self.land_key != Some(key) {
+            self.land_key = Some(key);
+            b.touch(0, 0, b.w, b.h);
+        }
         self.part(6, started);
         let ms = self.ms();
         let fixed = self.cfg.reduced_motion || self.replay;

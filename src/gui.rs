@@ -1205,6 +1205,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         previous_land: None,
         sprites: std::collections::HashMap::new(),
         rate_cap: 8,
+        land_key: None,
         left_village: None,
         noted_slow: None,
         own: None,
@@ -1528,6 +1529,7 @@ struct Stage {
     previous_land: Option<(Vec<u32>, Instant)>,
     sprites: std::collections::HashMap<[u64; 5], [u32; 576]>,
     rate_cap: u32,
+    land_key: Option<(i32, i32, i32, i32, i32, bool)>,
     left_village: Option<Instant>,
     noted_slow: Option<Instant>,
     own: Option<(u64, Instant)>,
@@ -2653,6 +2655,8 @@ impl Stage {
                 if !self.silent {
                     self.sound = !self.sound;
                     self.sync_audio()
+                } else if cfg!(feature = "audio") {
+                    self.alert("Sound disabled for this run")
                 } else {
                     self.note(Note::Missing)
                 }

@@ -57,7 +57,11 @@ impl Canvas {
         let y0 = (y.max(0) / CELL).clamp(0, self.rows - 1);
         let y1 = ((y + h - 1).max(0) / CELL).clamp(0, self.rows - 1);
         let width = (x1 - x0 + 1).max(1) as u32;
-        let mask = ((1u64 << width) - 1) << x0 as u32;
+        let mask = if width >= 64 {
+            u64::MAX
+        } else {
+            ((1u64 << width) - 1) << x0 as u32
+        };
         for row in y0..=y1 {
             if let Some(slot) = self.marks.get_mut(row as usize) {
                 *slot |= mask;
@@ -89,6 +93,9 @@ impl Canvas {
             let first = bits.trailing_zeros() as i32;
             let last = (63 - bits.leading_zeros() as i32).min(cells - 1);
             let y0 = row as i32 * CELL;
+            if y0 >= self.h {
+                continue;
+            }
             let band = (first * CELL, y0, (last + 1) * CELL, (y0 + CELL).min(self.h));
             match out.last_mut() {
                 Some(open) if open.1 == band.1 && open.0 == band.0 && open.2 == band.2 => {
@@ -439,6 +446,24 @@ mod tests {
             c.bands().is_empty(),
             "two quiet frames leave nothing to send"
         );
+    }
+
+    #[test]
+    fn a_full_width_span_marks_the_whole_row() {
+        let mut c = Canvas::new(1250, 64);
+        c.fill(0, 10, 1250, 4, 1);
+        assert_eq!(
+            c.bands(),
+            vec![(0, 0, 1260, 20)],
+            "every 20-pixel column of the span is in the band"
+        );
+    }
+
+    #[test]
+    fn rows_past_the_canvas_do_not_skew_the_damage() {
+        let mut c = Canvas::new(64, 40);
+        c.fill(0, 60, 10, 10, 1);
+        assert!(c.bands().iter().all(|(_, y0, _, y1)| y1 > y0));
     }
 
     #[test]

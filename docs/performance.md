@@ -58,6 +58,22 @@ Composite effect on the same workload: frames went from ~820 µs to ~750 µs whi
 the presented rate went from 4.0 fps to 8.0 fps at the same total CPU (1.86%),
 because the guard no longer parks on a floor.
 
+### Before and after the present change
+
+Same capture harness (`scripts/gui.py`, isolated XDG directories, Xvfb
+1440×900), reading the present split the application reports:
+
+| step | draw | present | frame p50 |
+| --- | ---: | ---: | ---: |
+| whole-frame upload, no damage tracking | 510 µs | 328 µs | 838 µs |
+| damage bands, unmarked terrain | 509 µs | 313 µs | 822 µs |
+| damage bands, terrain and glow marked, two-frame union | 471 µs | 254 µs | 725 µs |
+
+The fallbacks added for buffer age and wide canvases cost nothing measurable:
+a whole-frame upload is what the earlier step did, and the wide path is only
+reachable above a 1,240-pixel canvas at scale 1. The two-frame union widens the
+average band from 51% to 62% of the canvas at ~300 processes.
+
 ## Qualification matrix
 
 `scripts/matrix.py`, 15 s per scenario, ~300 processes, median of per-second
