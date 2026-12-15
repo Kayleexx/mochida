@@ -27,6 +27,9 @@ struct Worker {
 struct Controls {
     levels: AtomicU32,
     cue: AtomicBool,
+    /// Which sound to strike: petting, a treat, the ball and the bell each have
+    /// their own note, so a reader can tell them apart with their eyes shut.
+    kind: AtomicU32,
     error: OnceLock<String>,
 }
 
@@ -69,13 +72,29 @@ impl Audio {
         }
     }
 
-    pub fn cue(&self) {
+    /// Strike the bell for one interaction. `kind` picks the note: 0 a pet,
+    /// 1 a treat, 2 the ball, 3 the village bell.
+    pub fn cue(&self, kind: u8) {
         if let Some(worker) = &self.worker
             && worker.controls.levels.load(Ordering::Acquire).to_le_bytes()[1] != 0
         {
+            worker
+                .controls
+                .kind
+                .store(u32::from(kind), Ordering::Release);
             worker.controls.cue.store(true, Ordering::Release);
             worker.handle.thread().unpark();
         }
+    }
+
+    /// Try to make a sound on the spot and say why if it cannot: the settings
+    /// panel offers this so an unavailable device is a sentence, not silence.
+    pub fn test(&mut self, kind: u8) -> Option<String> {
+        self.cue(kind);
+        if self.worker.is_none() && self.startup_error.is_none() {
+            return Some("Sound is off in the settings.".into());
+        }
+        self.error()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -162,6 +181,7 @@ fn play(pcm: &PCM, controls: &Controls) -> Result<(), Box<dyn std::error::Error>
         if effects == 0 {
             synth.cue_frame = None;
         } else if cue {
+            synth.cue_kind = controls.kind.load(Ordering::Acquire) as u8;
             synth.cue_frame = Some(0);
         }
         if ambient == 0 && synth.cue_frame.is_none() {
@@ -210,6 +230,7 @@ struct Synth {
     noise: u32,
     filtered: f64,
     cue_frame: Option<usize>,
+    cue_kind: u8,
 }
 
 impl Synth {
@@ -238,7 +259,13 @@ impl Synth {
         if let Some(frame) = self.cue_frame {
             let t = frame as f64 / RATE as f64;
             let strike = (t * 150.0).min(1.0) * (1.0 - t * 2.5).max(0.0).powi(3);
-            let bell = 0.24 * (TAU * 660.0 * t).sin() + 0.09 * (TAU * 990.0 * t).sin();
+            let (low, high) = match self.cue_kind {
+                0 => (520.0, 780.0),
+                1 => (620.0, 930.0),
+                2 => (740.0, 1_110.0),
+                _ => (660.0, 990.0),
+            };
+            let bell = 0.24 * (TAU * low * t).sin() + 0.09 * (TAU * high * t).sin();
             mix += bell * strike * effects as f64 / 100.0;
             self.cue_frame = (frame + 1 < CUE_FRAMES).then_some(frame + 1);
         }
@@ -253,7 +280,7 @@ mod tests {
     #[test]
     fn disabled_settings_and_cues_stay_dormant() {
         let mut audio = Audio::default();
-        audio.cue();
+        audio.cue(3);
         audio.set(0, 0, true);
         assert!(audio.worker.is_none());
         assert_eq!(audio.error(), None);

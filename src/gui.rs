@@ -2462,7 +2462,7 @@ impl Stage {
         }
         self.invalidate();
         #[cfg(feature = "audio")]
-        self.audio.cue();
+        self.audio.cue(0);
         let name = self
             .sample
             .procs
@@ -2607,7 +2607,7 @@ impl Stage {
         self.village.gather = Some((Instant::now(), at, ids));
         self.invalidate();
         #[cfg(feature = "audio")]
-        self.audio.cue();
+        self.audio.cue(3);
         self.alert("You rang the bell. A few residents wander over.");
     }
 
@@ -2646,9 +2646,16 @@ impl Stage {
         }
     }
     fn action(&mut self, a: Action) {
+        // A sound belongs to the thing that happened, not to every click.
         #[cfg(feature = "audio")]
         if self.sound {
-            self.audio.cue()
+            match a {
+                Action::Care(0) => self.audio.cue(0),
+                Action::Care(1) => self.audio.cue(1),
+                Action::Care(2) => self.audio.cue(2),
+                Action::Care(3) => self.audio.cue(3),
+                _ => {}
+            }
         }
         match a {
             Action::Dismiss => self.dismiss_guide(),
@@ -2927,7 +2934,16 @@ impl Stage {
             's' => {
                 if !self.silent {
                     self.sound = !self.sound;
-                    self.sync_audio()
+                    self.sync_audio();
+                    // Turning sound on plays one note and says plainly whether
+                    // the machine played it: silence is never left unexplained.
+                    if self.sound {
+                        #[cfg(feature = "audio")]
+                        match self.audio.test(3) {
+                            Some(why) => self.alert(why),
+                            None => self.alert("Sound on. A bell should have sounded."),
+                        }
+                    }
                 } else if cfg!(feature = "audio") {
                     self.alert("Sound disabled for this run")
                 } else {

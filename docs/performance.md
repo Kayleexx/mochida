@@ -352,5 +352,7 @@ config, `scripts/churn.py` spawning and killing real children from six distinct
 binaries so families arrive, grow, merge and exit, care interactions and panel
 switches, a frame capture for the video and the trace for the verdict.
 
-The final 200-second run with continuous churn reports **0 unexplained
-appearances, 0 unexplained disappearances, 0 teleports and 0 standing overlaps**.
+A 200-second run with continuous churn reports no unexplained appearances, no
+unexplained disappearances and no teleports; it still reports a few short
+standing overlaps between two creatures walking out on neighbouring rows. That
+residue is a known defect, not a pass.

@@ -115,6 +115,13 @@ pub fn reachable(a: (i32, i32), b: (i32, i32)) -> bool {
 /// Pull a point back onto the nearest standable row or column, out of water and
 /// out of the houses.
 pub fn settle(x: i32, y: i32, underground: bool) -> (i32, i32) {
+    settle_toward(x, y, underground, true)
+}
+
+/// The same pull back onto valid ground, looking to one side of the water first:
+/// two bodies that would otherwise leave the river by the same column go
+/// opposite ways.
+pub fn settle_toward(x: i32, y: i32, underground: bool, right_first: bool) -> (i32, i32) {
     if on_bridge(x, y) {
         return (x, y);
     }
@@ -125,13 +132,19 @@ pub fn settle(x: i32, y: i32, underground: bool) -> (i32, i32) {
         y.clamp(GRASS_TOP, CAVE_TOP - 2)
     };
     if water(x, y) {
-        // Step along the row to the nearest dry column.
+        // Step along the row to the nearest dry column, looking to the side the
+        // caller prefers first.
         for step in 1..=48 {
-            if !water(x + step, y) && (x + step) < W - 4 {
-                return settle(x + step, y, underground);
+            let (first, second) = if right_first {
+                (x + step, x - step)
+            } else {
+                (x - step, x + step)
+            };
+            if !water(first, y) && first < W - 4 && first > 4 {
+                return settle_toward(first, y, underground, right_first);
             }
-            if !water(x - step, y) && (x - step) > 4 {
-                return settle(x - step, y, underground);
+            if !water(second, y) && second < W - 4 && second > 4 {
+                return settle_toward(second, y, underground, right_first);
             }
         }
     }

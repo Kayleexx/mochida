@@ -236,6 +236,9 @@ impl Stage {
             b.text(x + 8, y + 19, "Click a creature to see what it is.", MOSS);
             b.text(x + 8, y + 31, "O opens pet, treat, ball and bell.", MOSS);
             b.text(x + 8, y + 43, "?  shows every shortcut, grouped.", MOSS);
+            // Anywhere on the card closes it; the two buttons below are pushed
+            // after this, so they still win their own corners.
+            self.hit(x, y, w, 62, Action::Dismiss);
             let got = self.button(b, x + w - 96, y + 38, "Got it", Action::Dismiss, MINT);
             self.button(b, got, y + 38, "Keys", Action::Open(Tab::Help), PAPER);
         }
