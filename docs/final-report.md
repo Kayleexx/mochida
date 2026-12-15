@@ -75,7 +75,7 @@ children with the archive enabled, sampled every 15 s:
 
 | window | screen | history | RSS settled | notes |
 | --- | --- | --- | ---: | --- |
-| 1,280x720 | 1,280x720 | on | 26,028 KiB | flat from 197 s to 365 s |
+| 1,280x720 | 1,280x720 | on | 26,028 KiB | first reached at 319 s, unchanged at 365 s |
 | 1,440x900 | 1,440x900 | on | 27,280 KiB | flat from 319 s to 486 s |
 | 1,280x720 | 1,280x720 | off | 24,796 KiB | flat from 197 s to 486 s |
 
