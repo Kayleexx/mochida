@@ -35,6 +35,39 @@ fn scene(path: PathBuf) -> Result<Stage> {
     Ok(s)
 }
 #[test]
+fn contextual_panels_fit_and_link_real_identities() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut ui = scene(temp.path().into())?;
+    let mut s = sample(4);
+    s.procs[2].cpu = Some(120.);
+    let id = s.procs[2].id;
+    s.procs[2].app = Some(crate::identity::AppId {
+        key: "editor".into(),
+        label: "Editor".into(),
+        ..Default::default()
+    });
+    ui.apply(Arc::new(s), true);
+    let mut b = Canvas::new(450, 285);
+    for key in ['2', 'b', 'b', '8', '9', 'e', 'z'] {
+        ui.key(key);
+        ui.draw(&mut b);
+        for hit in &ui.hits {
+            assert!(hit.i >= 0 && hit.j >= 0 && hit.i + hit.w <= b.w && hit.j + hit.h <= b.h);
+        }
+    }
+    ui.key('e');
+    ui.activate();
+    assert_eq!(ui.selected, Some(id));
+    ui.key('v');
+    ui.key('y');
+    assert_eq!(ui.cfg.watch.lifetimes, vec![("test".into(), id)]);
+    assert_eq!(ui.cfg.watch.families, ["editor"]);
+    ui.replay = true;
+    ui.key('v');
+    assert_eq!(ui.cfg.watch.lifetimes.len(), 1);
+    Ok(())
+}
+#[test]
 fn inspector_navigation_and_hit_testing() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let mut ui = scene(temp.path().into())?;

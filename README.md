@@ -31,17 +31,23 @@ Ensure `~/.local/bin` is on your desktop session's PATH. Prefer a local build on
 ## Field guide
 
 - **1 Village.** Hover for names or group sizes. Select a creature for a profile; **Details** (`I`) shows kernel data and the mascot's own performance. Click a group to list members, or the forest house, workshop or spirit gate to filter by habitat. Drag or use arrows to pan, `+` / `-` or wheel to zoom, `0` for home. Pan down for the tunnels. Pale spirits are brief farewells; purple ghosts are observed zombies.
-- **2 Residents.** `/` searches short names or PID. Arrows and Enter choose a result; Esc ends typing. `T` cycles tree/CPU/RSS order, `F` filters species, `X` folds a branch in unfiltered tree view. In a profile use `G` for family, `B` for parent, `J` for first child, `D` to search descendants. `--` means unavailable; `!` marks stale rows. CPU is percent **of one logical core** and can exceed 100%. RSS includes shared pages. The CPU strip scales to its observed peak; dots indicate missing data.
+- **2 Residents.** `B` cycles Apps, Processes and Services. `/` searches app labels, short names or PID. Arrows and Enter inspect or expand. Click headers or use `T` to sort, `F` to filter species and `X` to fold. In a profile use `G` for relatives, `B` for parent, `J` for first child, `D` to search descendants. `--` means unavailable; `!` marks stale rows. CPU is percent **of one logical core** and can exceed 100%. Group RSS counts shared pages more than once. See [Residents](docs/residents.md) and [identity evidence](docs/identity.md).
 - **3 Petdex.** Discoveries use observed short names, not verified application IDs. Select a family to favorite it. `Y` shows earned milestones; `5` previews and toggles local packs. Import/export/remove via the [pack CLI](docs/packs.md); restart after external changes. A pack can restyle representatives and guide placement, not run code or change readings.
 - **4 Journal.** Browse recent activity, `F` to filter, Enter for evidence and again to follow a link. `U` opens day summaries. New summaries use the local day, legacy summaries stay UTC. **Replay** (`R`) opens the recent timeline. Click the rail or use left/right; Space toggles playback, `V` cycles 1×/2×/4× recorded time, `[` and `]` jump to marked events. Time discontinuities and known gaps pause playback. Inspect and search the past like the present. `R` returns live. Layout is reconstructed; the sampler keeps going.
 
 **? / F1** opens the field guide. **Settings** (`6`) toggles low power `L`, reduced motion `M`, night `N`, weather `W`, sound `S`, CPU guard `A` and recording `P`. Sound starts muted. `7` opens raw diagnostics and the weather explanation. Pressure uses PSI where available, otherwise labeled proxies. See [telemetry](docs/telemetry.md), [simulation](docs/world.md) and [audio](docs/audio.md).
 
-**C Pocket** switches the same window to a small companion for the selected resident, otherwise the last pin or mascot. Click to restore. `H` rests the display and audio until H again. `Q` quits outside search. Esc dismisses transient views.
+**E Resources** or a village indicator opens a [system reading](docs/system.md), recent live graph and observed contributors where possible. System CPU covers **all cores combined**. `Z` or **Why?** checks evidence of pressure, paging and resource use. High usage alone is not proof of a fault. `mochida diagnose` runs two live scans without recording.
+
+**V** watches one lifetime; **Y** watches its application family from a profile or Residents. `9` lists [watches](docs/watch.md) and toggles pressure alerts. Click a rule to remove it. Alerts appear in Journal. Optional desktop delivery uses `notify-send` and starts off. **!** or Journal → Away opens a recorded summary; choose a linked row to replay it. `mochida history summary` prints the same evidence.
+
+**C Pocket** switches the same window to a companion for the selected resident, last pin or mascot. Click to restore. **K** toggles a [second native pocket](docs/pocket.md) sharing the same collector. `H` rests both displays and audio until H again. `Q` quits outside search. Esc dismisses transient views.
 
 ## Settings and privacy
 
-Session controls don't overwrite your file. Run `mochida config defaults` for version 1 TOML. Place overrides in `$XDG_CONFIG_HOME/mochida/config.toml` (default `~/.config/mochida/config.toml`) and run `mochida config validate`. Missing keys use defaults. Unknown fields or invalid bounds fail validation; launching with invalid config warns and falls back to defaults **without recording**.
+Changes are session-only until **8 Preferences → Save → Confirm**. This replaces the entire TOML file, including comments, with current preferences and window size. It does not persist launch flags or unmute sound. Retention changes apply on restart. Run `mochida config defaults` for version 1 TOML. Place overrides in `$XDG_CONFIG_HOME/mochida/config.toml` (default `~/.config/mochida/config.toml`) and run `mochida config validate`. Missing keys use defaults. Unknown fields or invalid bounds fail validation; launching with invalid config warns and falls back to defaults **without recording**.
+
+Choose `default_view` from `village`, `applications`, `residents` (processes), `services`, `petdex`, `journal`. `indicators` takes up to four of `cpu`, `ram`, `swap`, `disk`, `network`, `gpu`, `temp`, `battery`; `[]` hides them. `columns` takes one to five of `pid`, `state`, `cpu`, `rss`, `io`, `gpu`, `age`, `threads`. Only fitting columns and indicators appear. `auto_power = true` follows battery power; `L` returns to manual control.
 
 ```toml
 version = 1
@@ -58,7 +64,9 @@ days = 7           # 1..365
 mib = 100          # 16..512, soft main database budget
 ```
 
-Other booleans: `floating`, `low_power`, `reduced_motion`, `night` default false; `weather` and `adaptive` true. No control sends process signals. By default recorded names, IDs, timestamps and resource data stay in `$XDG_DATA_HOME/mochida/history.sqlite3` (default `~/.local/share/mochida`); **not encrypted**. No argv, exe paths or environment collection. Use `--no-history` to avoid telemetry persistence. `mochida history export FILE` creates a new JSONL file; `mochida history clear --yes` erases the archive **including favorites and diary**, not existing exports or packs. Close other instances before clearing. A byte limit can shorten retention considerably. See [storage, limits and recovery](docs/history.md).
+Other booleans: `floating`, `low_power`, `reduced_motion`, `night` default false; `weather` and `adaptive` true. No control signals residents. Recorded names, IDs, app labels and opaque keys, timestamps, alerts and resource data stay in `$XDG_DATA_HOME/mochida/history.sqlite3` (default `~/.local/share/mochida`); **not encrypted**. Identity uses executable links and cgroup evidence in memory, not argv or process environments. No executable paths are recorded. Use `--no-history` to avoid telemetry persistence. Saved watches are separate preferences.
+
+Close other instances before clearing. `mochida history export FILE` creates a new JSONL file. `mochida history clear --yes` removes frames and diary but **keeps favorites and discoveries**, including names and encounter dates. `mochida history reset-all --yes` also erases that collection. Neither removes exports, preferences or packs. A byte limit can shorten retention considerably. See [storage and recovery](docs/history.md).
 
 ## Compatibility and troubleshooting
 

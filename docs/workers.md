@@ -1,5 +1,12 @@
 # GUI workers
 
+The second native window shares the event loop and latest observation. Watch
+rule edits replace a single pending value without waiting on the sampler.
+The sampling worker evaluates watches before it publishes or records a frame.
+The archive worker handles preferences, optional notifications, onboarding
+and bounded summaries. These share the existing queue: slow storage or desktop
+services can delay delivery or cause drops, not block the event loop.
+
 The GUI owns the current view. Two threads do the expensive work: one scans
 procfs and one owns SQLite and local pack operations. The headless recorder
 uses neither thread.

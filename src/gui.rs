@@ -24,7 +24,13 @@ use winit::{
     keyboard::{Key, NamedKey},
     window::{Window, WindowId, WindowLevel},
 };
+mod explorer;
 mod journal;
+mod monitor;
+use crate::{
+    diagnostics::{Finding, RESOURCES, Resource},
+    residents::{Listing, Mode, Sort},
+};
 mod nav;
 mod profile;
 mod replay;
@@ -60,6 +66,23 @@ impl Redraw {
         };
         Some(last + Duration::from_micros(1_000_000 / u64::from(rate)))
     }
+
+    fn schedule(
+        &mut self,
+        window: &Window,
+        now: Instant,
+        deadline: Option<Instant>,
+        wake: &mut Instant,
+    ) {
+        if let Some(deadline) = deadline {
+            if now >= deadline {
+                *self = Self::Pending;
+                window.request_redraw();
+            } else {
+                *wake = (*wake).min(deadline);
+            }
+        }
+    }
 }
 
 #[test]
@@ -86,8 +109,271 @@ fn waiting_for_present_or_resize_never_arms_a_frame_timer() {
     }
 }
 
+fn resident(sample: &Sample, pinned: Option<Id>) -> Option<&Proc> {
+    sample.procs.iter().find(|p| match pinned {
+        Some(id) => p.id == id,
+        None => p.kind == 7,
+    })
+}
+
+fn pocket_rate(cfg: &Config, slow: bool) -> u32 {
+    if cfg.low_power {
+        cfg.companion_fps.min(3)
+    } else if cfg.adaptive && slow {
+        cfg.companion_fps.min(4)
+    } else {
+        cfg.companion_fps
+    }
+}
+
+#[test]
+fn detached_pin_never_follows_a_reused_pid() {
+    let old = Id { pid: 1, start: 10 };
+    let sample = Sample {
+        procs: vec![Proc {
+            id: Id { pid: 1, start: 11 },
+            kind: 7,
+            ..Proc::default()
+        }],
+        ..Sample::default()
+    };
+    assert!(resident(&sample, Some(old)).is_none());
+    assert_eq!(resident(&sample, None).map(|p| p.id.start), Some(11));
+}
+
+#[test]
+fn pocket_honors_power_and_user_ceilings() {
+    let mut cfg = Config {
+        companion_fps: 13,
+        ..Config::default()
+    };
+    assert_eq!(pocket_rate(&cfg, false), 13);
+    assert_eq!(pocket_rate(&cfg, true), 4);
+    cfg.low_power = true;
+    assert_eq!(pocket_rate(&cfg, false), 3);
+    cfg.companion_fps = 1;
+    assert_eq!(pocket_rate(&cfg, true), 1);
+}
+
+struct Pocket {
+    window: Arc<Window>,
+    surface: Screen,
+    canvas: Canvas,
+    last: Instant,
+    redraw: Redraw,
+    hidden: bool,
+    dirty: bool,
+    floating: bool,
+}
+
+fn level(floating: bool) -> WindowLevel {
+    if floating {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
+    }
+}
+
+fn present(
+    window: &Window,
+    surface: &mut Screen,
+    canvas: &Canvas,
+    w: NonZeroU32,
+    h: NonZeroU32,
+    scale: u32,
+) -> Result<()> {
+    surface.resize(w, h)?;
+    let mut buf = surface.buffer_mut()?;
+    canvas.expand(&mut buf, w.get() as usize, scale as usize);
+    window.pre_present_notify();
+    buf.present()?;
+    Ok(())
+}
+
+impl Pocket {
+    fn new(el: &ActiveEventLoop, floating: bool) -> Result<Self> {
+        let attrs = Window::default_attributes()
+            .with_title("mochida pocket")
+            .with_inner_size(PhysicalSize::new(336, 148))
+            .with_resizable(false)
+            .with_active(false)
+            .with_window_level(level(floating));
+        let window = Arc::new(el.create_window(attrs)?);
+        let context = Context::new(window.clone())?;
+        let surface = Surface::new(&context, window.clone())?;
+        Ok(Self {
+            window,
+            surface,
+            canvas: Canvas::new(1, 1),
+            last: Instant::now(),
+            redraw: Redraw::Input,
+            hidden: false,
+            dirty: true,
+            floating,
+        })
+    }
+
+    fn visible(&self) -> bool {
+        !self.hidden && self.redraw != Redraw::ZeroSize
+    }
+
+    fn schedule(&mut self, ui: &Stage, now: Instant, wake: &mut Instant) {
+        let animated = !ui.cfg.reduced_motion && !ui.historical();
+        let rate = (!ui.resting && (self.dirty || animated)).then(|| pocket_rate(&ui.cfg, ui.slow));
+        if self.visible() {
+            let deadline = self.redraw.deadline(self.last, rate);
+            self.redraw.schedule(&self.window, now, deadline, wake);
+        }
+    }
+
+    fn render(&mut self, ui: &Stage) -> Result<()> {
+        let size = self.window.inner_size();
+        let (Some(w), Some(h)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
+            self.redraw = Redraw::ZeroSize;
+            return Ok(());
+        };
+        if u64::from(size.width) * u64::from(size.height) > 40_000_000 {
+            return Err("pocket exceeds pixel budget".into());
+        }
+        let scale = (size.width / 168).min(size.height / 74).clamp(1, 4);
+        let cw = size.width.div_ceil(scale) as i32;
+        let ch = size.height.div_ceil(scale) as i32;
+        if self.canvas.w != cw || self.canvas.h != ch {
+            self.canvas = Canvas::new(cw, ch);
+        }
+        ui.draw_pocket(&mut self.canvas);
+        present(&self.window, &mut self.surface, &self.canvas, w, h, scale)?;
+        self.last = Instant::now();
+        self.redraw = Redraw::Idle;
+        self.dirty = false;
+        Ok(())
+    }
+}
+
+impl Stage {
+    fn pocket_resident(&self) -> Option<&Proc> {
+        let sample = if self.historical() {
+            self.trail.back()?
+        } else {
+            &self.sample
+        };
+        resident(sample, self.pinned)
+    }
+
+    fn inspect_pocket(&mut self) {
+        let id = self.pocket_resident().map(|p| p.id);
+        if self.historical() {
+            self.live();
+        }
+        if let Some(id) = id {
+            self.select(id);
+        }
+    }
+
+    fn draw_pocket(&self, b: &mut Canvas) {
+        let (x, y) = ((b.w - 168) / 2, (b.h - 74) / 2);
+        b.data.fill(MOSS);
+        if self.resting {
+            b.text(x + 24, y + 32, "Resting / H to wake", MILK);
+            return;
+        }
+        let (bg, fg) = if self.cfg.night {
+            (INK, MILK)
+        } else {
+            (MILK, INK)
+        };
+        b.panel(x + 2, y + 2, 164, 55, bg);
+        let Some(p) = self.pocket_resident() else {
+            b.stamp(x + 8, y + 9, 40, &art::sprite(8, 0, 0, false));
+            b.text(x + 51, y + 25, "No longer observed", fg);
+            b.text(x + 8, y + 62, "Click to return", MILK);
+            return;
+        };
+        let frame = if self.cfg.reduced_motion || self.historical() {
+            0
+        } else {
+            (self.ms() / 250 % 4) as u8
+        };
+        b.stamp(
+            x + 5,
+            y + 5,
+            48,
+            &self.pixels(p, p.id.start, frame, p.state == 'S'),
+        );
+        b.label(x + 56, y + 10, &p.name, fg, 1, 104);
+        if p.stale || self.stale {
+            b.text(x + 56, y + 31, "Stale reading", fg);
+        } else {
+            let cpu = p.cpu.map_or_else(|| "--".into(), |v| format!("{v:.1}%"));
+            b.label(x + 56, y + 25, &format!("CPU  {cpu}"), fg, 1, 104);
+            b.label(
+                x + 56,
+                y + 39,
+                &format!("RSS  {}", profile::memory(p.rss)),
+                fg,
+                1,
+                104,
+            );
+        }
+        b.text(
+            x + 8,
+            y + 62,
+            if self.historical() { "Live" } else { "Pinned" },
+            GOLD,
+        );
+        b.text(x + 62, y + 62, "Click to inspect", MILK);
+    }
+}
+
+#[test]
+fn pocket_stays_live_without_disturbing_replay() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let cfg = Config {
+        history: false,
+        reduced_motion: true,
+        ..Config::default()
+    };
+    let mut ui = initial_stage(cfg, dir.path().into(), false, true)?;
+    let id = Id { pid: 12, start: 9 };
+    let sample = |name: &str| {
+        Arc::new(Sample {
+            procs: vec![Proc {
+                id,
+                name: name.into(),
+                ..Proc::default()
+            }],
+            ..Sample::default()
+        })
+    };
+    ui.pinned = Some(id);
+    ui.replay = true;
+    ui.sample = sample("past");
+    ui.trail.push_back(sample("live"));
+    let mut canvas = Canvas::new(168, 74);
+    ui.draw_pocket(&mut canvas);
+    assert_eq!(ui.pocket_resident().map(|p| p.name.as_str()), Some("live"));
+    assert!(ui.replay && ui.selected.is_none() && !ui.companion);
+    let normal = canvas.data.clone();
+    ui.stale = true;
+    ui.draw_pocket(&mut canvas);
+    assert!(canvas.data != normal);
+    ui.resting = true;
+    ui.draw_pocket(&mut canvas);
+    let resting = canvas.data.clone();
+    ui.trail.clear();
+    ui.draw_pocket(&mut canvas);
+    assert!(canvas.data == resting);
+    ui.resting = false;
+    ui.trail.push_back(sample("live"));
+    ui.inspect_pocket();
+    assert!(!ui.replay && ui.selected == Some(id));
+    assert_eq!(ui.pocket_resident().map(|p| p.name.as_str()), Some("live"));
+    Ok(())
+}
+
 struct App {
     ui: Stage,
+    pocket: Option<Pocket>,
     window: Option<Arc<Window>>,
     surface: Option<Screen>,
     canvas: Canvas,
@@ -107,13 +393,17 @@ struct App {
     error: Option<String>,
 }
 impl App {
+    fn paused(&self) -> bool {
+        self.ui.resting || (self.hidden() && !self.pocket.as_ref().is_some_and(Pocket::visible))
+    }
+
     fn hidden(&self) -> bool {
         self.hidden || self.redraw == Redraw::ZeroSize
     }
 
     fn visibility_changed(&mut self) {
         self.next = Instant::now();
-        self.ui.audio_update(self.hidden() || self.ui.resting);
+        self.ui.audio_update(self.paused());
         self.drag = None;
     }
 
@@ -154,12 +444,7 @@ impl App {
         } else {
             self.ui.draw(&mut self.canvas);
         }
-        surface.resize(w, h)?;
-        let mut buf = surface.buffer_mut()?;
-        self.canvas
-            .expand(&mut buf, size.width as usize, self.scale as usize);
-        window.pre_present_notify();
-        buf.present()?;
+        present(window, surface, &self.canvas, w, h, self.scale)?;
         self.dirty = false;
         if self.frames == 0
             && self.stamp == self.ui.boot
@@ -215,11 +500,7 @@ impl App {
             } else {
                 self.restore_size
             });
-            w.set_window_level(if self.ui.cfg.floating && self.compact {
-                WindowLevel::AlwaysOnTop
-            } else {
-                WindowLevel::Normal
-            });
+            w.set_window_level(level(self.ui.cfg.floating && self.compact));
         }
     }
     fn navigate(&mut self, x: i32, y: i32) {
@@ -280,6 +561,104 @@ impl App {
         self.error = Some(e.to_string());
         el.exit()
     }
+
+    fn toggle_rest(&mut self) {
+        self.ui.resting = !self.ui.resting;
+        self.ui.playing = false;
+        if let Some(pocket) = &mut self.pocket {
+            pocket.redraw.input();
+        }
+        self.redraw.input();
+        self.visibility_changed();
+    }
+
+    fn close_pocket(&mut self) {
+        self.ui.detached = false;
+        self.pocket = None;
+        self.visibility_changed();
+        self.redraw.input();
+    }
+
+    fn sync_pocket(&mut self, el: &ActiveEventLoop) {
+        if self.ui.detached && self.pocket.is_none() {
+            match Pocket::new(el, self.ui.cfg.floating) {
+                Ok(pocket) => {
+                    self.pocket = Some(pocket);
+                    self.visibility_changed();
+                }
+                Err(_) => self.pocket_failed(),
+            }
+        } else if !self.ui.detached && self.pocket.is_some() {
+            self.close_pocket();
+        } else if let Some(pocket) = &mut self.pocket
+            && pocket.floating != self.ui.cfg.floating
+        {
+            pocket.floating = self.ui.cfg.floating;
+            pocket.window.set_window_level(level(pocket.floating));
+        }
+    }
+
+    fn pocket_failed(&mut self) {
+        self.close_pocket();
+        self.ui.alert("Pocket unavailable - try C for compact mode");
+    }
+
+    fn pocket_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let Some(pocket) = self.pocket.as_mut().filter(|p| p.window.id() == id) else {
+            return;
+        };
+        match event {
+            WindowEvent::CloseRequested | WindowEvent::Destroyed => self.close_pocket(),
+            WindowEvent::KeyboardInput { event, .. }
+                if event.state.is_pressed() && !event.repeat =>
+            {
+                match event.logical_key {
+                    Key::Named(NamedKey::Escape) => self.close_pocket(),
+                    Key::Character(k) if k.eq_ignore_ascii_case("k") => self.close_pocket(),
+                    Key::Character(k) if k.eq_ignore_ascii_case("h") => self.toggle_rest(),
+                    Key::Character(k) if k.eq_ignore_ascii_case("q") && !self.ui.resting => {
+                        el.exit()
+                    }
+                    _ => (),
+                }
+            }
+            WindowEvent::Occluded(hidden) => {
+                pocket.hidden = hidden;
+                if pocket.redraw != Redraw::ZeroSize {
+                    pocket.redraw = Redraw::Input;
+                }
+                self.visibility_changed();
+            }
+            WindowEvent::Resized(size) => {
+                pocket.redraw = if size.width == 0 || size.height == 0 {
+                    Redraw::ZeroSize
+                } else {
+                    Redraw::Input
+                };
+                self.visibility_changed();
+            }
+            WindowEvent::RedrawRequested if pocket.visible() => {
+                if pocket.render(&self.ui).is_err() {
+                    self.pocket_failed();
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } if !self.ui.resting => {
+                self.ui.companion = false;
+                self.resize();
+                self.ui.inspect_pocket();
+                if let Some(w) = &self.window {
+                    w.set_minimized(false);
+                    w.focus_window();
+                }
+                self.redraw.input();
+            }
+            _ => (),
+        }
+    }
 }
 impl ApplicationHandler for App {
     fn resumed(&mut self, el: &ActiveEventLoop) {
@@ -300,7 +679,7 @@ impl ApplicationHandler for App {
         let attr = Window::default_attributes()
             .with_window_icon(winit::window::Icon::from_rgba(rgba, 24, 24).ok())
             .with_title("mochida")
-            .with_inner_size(PhysicalSize::new(1280, 720))
+            .with_inner_size(self.restore_size)
             .with_min_inner_size(PhysicalSize::new(450, 285));
         let result = (|| -> Result<()> {
             let w = Arc::new(el.create_window(attr)?);
@@ -314,7 +693,11 @@ impl ApplicationHandler for App {
             self.fail(el, e)
         }
     }
-    fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if !self.window.as_ref().is_some_and(|w| w.id() == id) {
+            self.pocket_event(el, id, event);
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => el.exit(),
             WindowEvent::Occluded(b) => {
@@ -337,6 +720,18 @@ impl ApplicationHandler for App {
                     self.redraw = Redraw::Idle;
                     self.visibility_changed();
                 }
+                if !self.compact
+                    && size.width >= 450
+                    && size.height >= 285
+                    && self
+                        .window
+                        .as_ref()
+                        .is_some_and(|w| !w.is_maximized() && w.fullscreen().is_none())
+                {
+                    self.ui.cfg.width = size.width;
+                    self.ui.cfg.height = size.height;
+                    self.restore_size = size;
+                }
             }
             WindowEvent::ScaleFactorChanged { .. } => (),
             WindowEvent::RedrawRequested => {
@@ -352,14 +747,20 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. }
                 if event.state.is_pressed()
                     && !event.repeat
-                    && !self.ui.typing
+                    && (self.ui.resting || !self.ui.typing)
                     && event.logical_key == Key::Character("h".into()) =>
             {
-                self.ui.resting = !self.ui.resting;
-                self.ui.playing = false;
-                self.visibility_changed();
+                self.toggle_rest();
             }
             _ if self.ui.resting => return,
+            WindowEvent::KeyboardInput { event, .. }
+                if event.repeat
+                    && (matches!(&event.logical_key, Key::Named(NamedKey::Enter))
+                        || (!self.ui.typing
+                            && matches!(&event.logical_key, Key::Character(_)))) =>
+            {
+                return;
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 self.keyboard(el, event.logical_key)
             }
@@ -444,33 +845,35 @@ impl ApplicationHandler for App {
             _ => return,
         }
         self.resize();
+        self.sync_pocket(el);
         self.redraw.input();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
         if now >= self.next {
-            let changed = self.ui.poll(self.hidden() || self.ui.resting);
+            let changed = self.ui.poll(self.paused());
             self.dirty |= changed && !self.ui.resting;
+            if let Some(pocket) = &mut self.pocket {
+                pocket.dirty |= changed && !self.ui.resting;
+            }
             self.next = now
-                + Duration::from_millis(if self.hidden() || self.ui.resting {
+                + Duration::from_millis(if self.paused() {
                     500
-                } else if self.ui.focus.is_some() {
+                } else if !self.hidden() && self.ui.focus.is_some() {
                     30
                 } else {
                     120
                 });
         }
         let mut wake = self.next;
+        if let Some(pocket) = &mut self.pocket {
+            pocket.schedule(&self.ui, now, &mut wake);
+        }
         if !self.hidden()
             && let Some(w) = &self.window
-            && let Some(deadline) = self.redraw.deadline(self.last, self.ambient_rate())
         {
-            if now >= deadline {
-                self.redraw = Redraw::Pending;
-                w.request_redraw();
-            } else {
-                wake = wake.min(deadline);
-            }
+            let deadline = self.redraw.deadline(self.last, self.ambient_rate());
+            self.redraw.schedule(w, now, deadline, &mut wake);
         }
         el.set_control_flow(ControlFlow::WaitUntil(wake))
     }
@@ -487,7 +890,7 @@ impl App {
             return None;
         }
         Some(if self.compact {
-            u.cfg.companion_fps
+            pocket_rate(&u.cfg, u.slow)
         } else if u.cfg.low_power {
             u.cfg.fps.min(6)
         } else if u.cfg.adaptive && u.slow {
@@ -512,7 +915,8 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         workers.ask(Job::Dex);
     }
     let zone = jiff::tz::TimeZone::try_system().unwrap_or(jiff::tz::TimeZone::UTC);
-    Ok(Stage {
+    let start = cfg.default_view.clone();
+    let mut stage = Stage {
         world: World::default(),
         sample: Arc::default(),
         selected: None,
@@ -533,7 +937,15 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         query: String::new(),
         typing: false,
         row: 0,
-        sort: 0,
+        list: Listing::default(),
+        list_query: String::new(),
+        dirty_list: true,
+        resource: Resource::Cpu,
+        links: vec![],
+        summary: vec![],
+        detached: false,
+        welcome: false,
+        config_confirm: false,
         filter: 0,
         zoom: 1,
         center: (480, 270),
@@ -573,13 +985,24 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         audio: Default::default(),
         sound: false,
         silent: silent || !cfg!(feature = "audio"),
-    })
+    };
+    match start.as_str() {
+        "residents" => stage.mode(Mode::Processes),
+        "applications" => stage.mode(Mode::Apps),
+        "services" => stage.mode(Mode::Services),
+        "journal" => stage.open(Tab::Feed),
+        "petdex" => stage.open(Tab::Dex),
+        _ => (),
+    }
+    Ok(stage)
 }
 pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<()> {
     let ui = initial_stage(cfg, data, companion, silent)?;
     let boot = ui.boot;
     let el = EventLoop::new()?;
     let mut app = App {
+        restore_size: PhysicalSize::new(ui.cfg.width, ui.cfg.height),
+        pocket: None,
         ui,
         window: None,
         surface: None,
@@ -593,7 +1016,6 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         hidden: false,
         dirty: true,
         redraw: Redraw::default(),
-        restore_size: PhysicalSize::new(1280, 720),
         compact: false,
         drag: None,
         moved: false,
@@ -607,6 +1029,12 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
+    Overview,
+    Diagnosis,
+    Summary,
+    Preferences,
+    Watches,
+    Guide,
     Field,
     Tree,
     Dex,
@@ -620,6 +1048,14 @@ enum Tab {
 }
 #[derive(Clone, Copy)]
 enum Action {
+    Metric(Resource),
+    Mode(Mode),
+    Column(Sort),
+    Preference(usize),
+    Save,
+    Watch(bool),
+    WatchPressure,
+    Unwatch(usize),
     Key(char),
     Select(Id),
     Group(Id),
@@ -664,7 +1100,15 @@ struct Stage {
     query: String,
     typing: bool,
     row: usize,
-    sort: u8,
+    list: Listing,
+    list_query: String,
+    dirty_list: bool,
+    resource: Resource,
+    links: Vec<Finding>,
+    summary: Vec<(i64, String)>,
+    detached: bool,
+    welcome: bool,
+    config_confirm: bool,
     filter: u8,
     zoom: i32,
     center: (i32, i32),
@@ -728,6 +1172,10 @@ impl Stage {
         }
     }
     fn open(&mut self, t: Tab) {
+        self.config_confirm = false;
+        self.dirty_list = true;
+        self.list.rows.clear();
+        self.filter = 0;
         self.advanced = false;
         self.story = None;
         self.selected = None;
@@ -738,6 +1186,12 @@ impl Stage {
         self.query.clear();
         self.playing = false;
         match t {
+            Tab::Overview | Tab::Diagnosis => self.inspect_system(),
+            Tab::Summary => {
+                self.summary.clear();
+                self.request(Job::Summary)
+            }
+            Tab::Guide => self.dismiss_guide(),
             Tab::Dex => self.request(Job::Dex),
             Tab::Awards => self.request(Job::Awards),
             Tab::Diary => self.request(Job::Journal),
@@ -749,6 +1203,7 @@ impl Stage {
         self.boot.elapsed().as_millis() as u64
     }
     fn apply(&mut self, s: Arc<Sample>, reset: bool) {
+        self.dirty_list = true;
         if reset || self.sample.boot != s.boot {
             self.world = World::default();
             self.selected = None;
@@ -774,6 +1229,9 @@ impl Stage {
             }
         });
         self.sample = s;
+        if matches!(self.tab, Tab::Overview | Tab::Diagnosis) {
+            self.inspect_system()
+        }
         if let Some(id) = self.selected {
             self.branch = world::descendants(&self.sample, id)
         }
@@ -817,6 +1275,11 @@ impl Stage {
             dirty = true;
             match result {
                 Ok(s) => {
+                    if self.cfg.auto_power
+                        && let Some(value) = s.system.on_battery
+                    {
+                        self.cfg.low_power = value
+                    }
                     self.feed.push(&s);
                     self.stale = false;
                     self.received = Instant::now();
@@ -853,6 +1316,7 @@ impl Stage {
                         );
                     }
                     if self.trail.back().is_some_and(|last| last.boot != s.boot) {
+                        self.pinned = None;
                         self.trail.clear()
                     }
                     while self.trail.len() >= (24000 / s.procs.len().max(1)).clamp(2, 24) {
@@ -876,6 +1340,9 @@ impl Stage {
         while let Ok(r) = self.workers.replies.try_recv() {
             dirty = true;
             match r {
+                Reply::Message(msg) => self.alert(msg),
+                Reply::Summary(lines) => self.summary = lines,
+                Reply::Welcome => self.welcome = true,
                 Reply::Dex(v) => {
                     self.favorite = v
                         .iter()
@@ -929,7 +1396,7 @@ impl Stage {
                         if s.has_gap() {
                             self.playing = false;
                         }
-                        self.apply(Arc::new(s), true);
+                        self.apply(s, true);
                         self.replay = true;
                         if let Some(Destination::Story(story)) = self.jump.take() {
                             if self.sample.boot == story.boot
@@ -1021,38 +1488,24 @@ impl Stage {
         }
         dirty
     }
-    fn rows(&self) -> Vec<usize> {
-        let s = &self.sample;
-        let mut rows: Vec<usize> =
-            if self.sort == 0 && self.query.is_empty() && self.members.is_empty() {
-                world::tree(s, &self.closed)
-                    .into_iter()
-                    .map(|p| p.0)
-                    .collect()
-            } else {
-                (0..s.procs.len()).collect()
-            };
-        let group: HashSet<Id> = self.members.iter().copied().collect();
-        let q = self.query.to_lowercase();
-        rows.retain(|i| {
-            let p = &s.procs[*i];
-            (group.is_empty() || group.contains(&p.id))
-                && (self.filter == 0 || self.filter == p.kind.saturating_add(1))
-                && (q.is_empty()
-                    || p.name.to_lowercase().contains(&q)
-                    || p.id.pid.to_string().contains(&q))
-        });
-        match self.sort {
-            1 => rows.sort_by(|a, b| {
-                s.procs[*b]
-                    .cpu
-                    .partial_cmp(&s.procs[*a].cpu)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            }),
-            2 => rows.sort_by_key(|i| std::cmp::Reverse(s.procs[*i].rss)),
-            _ => (),
+    fn rows(&mut self) -> &[crate::residents::Row] {
+        if self.dirty_list || self.query != self.list_query {
+            self.list.cursor = self.row;
+            if self.list_query != self.query {
+                self.list.rows.clear();
+                self.list_query.clone_from(&self.query)
+            }
+            self.list.refresh(
+                &self.sample,
+                &self.query,
+                &self.members,
+                self.filter,
+                &self.closed,
+            );
+            self.row = self.list.cursor;
+            self.dirty_list = false;
         }
-        rows
+        &self.list.rows
     }
     fn select(&mut self, id: Id) {
         self.advanced = false;
@@ -1071,15 +1524,50 @@ impl Stage {
             self.focus = Some((x + 130 / self.zoom, y))
         }
     }
+    fn discoveries(&self) -> Vec<usize> {
+        let q = self.query.to_lowercase();
+        self.dex
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| (q.is_empty() || e.name.to_lowercase().contains(&q)).then_some(i))
+            .collect()
+    }
     fn activate(&mut self) {
         match self.tab {
+            Tab::Summary => {
+                if let Some(&(id, _)) = self.summary.get(self.row)
+                    && id > 0
+                {
+                    self.rewind(Some(Destination::Key(id)))
+                }
+            }
+            Tab::Overview | Tab::Diagnosis => {
+                if let Some(id) = self.links.get(self.row).and_then(|f| f.id) {
+                    if self.sample.procs.iter().any(|p| p.id == id) {
+                        self.select(id)
+                    } else {
+                        self.alert("Resident no longer observed")
+                    }
+                }
+            }
+            Tab::Preferences => self.preference(self.row),
+            Tab::Watches => self.remove_watch(self.row),
             Tab::Tree => {
-                if let Some(&i) = self.rows().get(self.row) {
-                    self.select(self.sample.procs[i].id)
+                self.rows();
+                if let Some(row) = self.list.rows.get(self.row) {
+                    if let Some(id) = row.id {
+                        self.select(id)
+                    } else {
+                        self.fold()
+                    }
                 }
             }
             Tab::Dex => {
-                if let Some(e) = self.dex.get(self.row) {
+                if let Some(e) = self
+                    .discoveries()
+                    .get(self.row)
+                    .and_then(|i| self.dex.get(*i))
+                {
                     self.request(Job::Star(e.name.clone()))
                 }
             }
@@ -1132,6 +1620,21 @@ impl Stage {
             self.audio.cue()
         }
         match a {
+            Action::Mode(m) => self.mode(m),
+            Action::Column(sort) => {
+                self.list.sort = sort;
+                self.dirty_list = true;
+                self.typing = false
+            }
+            Action::Metric(r) => {
+                self.resource = r;
+                self.open(Tab::Overview)
+            }
+            Action::Save => self.save_preferences(),
+            Action::Preference(i) => self.preference(i),
+            Action::Watch(app) => self.toggle_watch(app),
+            Action::WatchPressure => self.pressure_watch(),
+            Action::Unwatch(i) => self.remove_watch(i),
             Action::Key(k) => self.key(k),
             Action::Open(t) => self.open(t),
             Action::Filter(c) => {
@@ -1146,7 +1649,8 @@ impl Stage {
                     self.open(Tab::Tree);
                     self.members = actor.members.clone();
                     self.filter = 0;
-                    self.sort = 0;
+                    self.list.mode = Mode::Processes;
+                    self.list.sort = Sort::Tree;
                 }
             }
             Action::Row(i) => {
@@ -1160,7 +1664,8 @@ impl Stage {
             }
             Action::Landmark(k) => {
                 self.open(Tab::Tree);
-                self.sort = 0;
+                self.list.mode = Mode::Processes;
+                self.list.sort = Sort::Tree;
                 self.filter = k + 1;
                 self.closed.clear();
             }
@@ -1173,6 +1678,23 @@ impl Stage {
     }
     fn key(&mut self, k: char) {
         match k {
+            'k' if !self.historical() => {
+                self.pinned = self.selected.or(self.pinned);
+                self.detached = !self.detached
+            }
+            'z' => self.open(Tab::Diagnosis),
+            'e' => self.open(Tab::Overview),
+            '9' => self.open(Tab::Watches),
+            '8' => self.open(Tab::Preferences),
+            '!' => self.open(Tab::Summary),
+            '0' if self.tab == Tab::Preferences => self.save_preferences(),
+            'b' if self.tab == Tab::Tree => self.mode(match self.list.mode {
+                Mode::Apps => Mode::Processes,
+                Mode::Processes => Mode::Services,
+                Mode::Services => Mode::Apps,
+            }),
+            'v' if self.tab == Tab::Tree || self.selected.is_some() => self.toggle_watch(false),
+            'y' if self.tab == Tab::Tree || self.selected.is_some() => self.toggle_watch(true),
             '?' => self.open(Tab::Help),
             'i' if self.selected.is_some() => self.advanced = !self.advanced,
             'g' if self.selected.is_some() => {
@@ -1188,7 +1710,8 @@ impl Stage {
                     self.members = std::mem::take(&mut self.branch);
                     self.members.push(id);
                     self.members.extend(parent);
-                    self.sort = 0;
+                    self.list.mode = Mode::Processes;
+                    self.list.sort = Sort::Tree;
                     self.filter = 0;
                     self.closed.clear();
                 }
@@ -1198,6 +1721,7 @@ impl Stage {
             'y' => self.open(Tab::Awards),
             'd' if self.selected.is_some() && !self.branch.is_empty() => {
                 self.open(Tab::Tree);
+                self.list.mode = Mode::Processes;
                 self.filter = 0;
                 self.members = std::mem::take(&mut self.branch);
                 self.typing = true;
@@ -1210,13 +1734,18 @@ impl Stage {
             '6' => self.open(Tab::Options),
             '7' => self.open(Tab::Events),
             '/' => {
-                self.open(Tab::Tree);
+                if self.tab != Tab::Dex && self.tab != Tab::Tree {
+                    self.mode(Mode::Processes)
+                }
+                self.query.clear();
+                self.row = 0;
                 self.filter = 0;
+                self.dirty_list = true;
                 self.typing = true
             }
             't' => {
-                self.sort = (self.sort + 1) % 3;
-                self.row = 0
+                self.list.sort = explorer::next_sort(self.list.sort);
+                self.dirty_list = true
             }
             'f' if self.tab == Tab::Feed => {
                 self.category = (self.category + 1) % 6;
@@ -1225,16 +1754,10 @@ impl Stage {
             }
             'f' => {
                 self.filter = (self.filter + 1) % 9;
+                self.dirty_list = true;
                 self.row = 0
             }
-            'x' if self.tab == Tab::Tree => {
-                if let Some(&i) = self.rows().get(self.row) {
-                    let id = self.sample.procs[i].id;
-                    if !self.closed.remove(&id) {
-                        self.closed.insert(id);
-                    }
-                }
-            }
+            'x' if self.tab == Tab::Tree => self.fold(),
             'r' => {
                 if self.historical() {
                     self.live()
@@ -1269,8 +1792,15 @@ impl Stage {
             'p' if self.cfg.history => {
                 self.workers.stats.paused.fetch_xor(true, Relaxed);
             }
-            'l' => self.cfg.low_power = !self.cfg.low_power,
-            'm' => self.cfg.reduced_motion = !self.cfg.reduced_motion,
+            'l' => {
+                self.cfg.session.power = None;
+                self.cfg.auto_power = false;
+                self.cfg.low_power = !self.cfg.low_power
+            }
+            'm' => {
+                self.cfg.session.motion = None;
+                self.cfg.reduced_motion = !self.cfg.reduced_motion
+            }
             'n' => {
                 self.cfg.night = !self.cfg.night;
                 let old = std::mem::replace(&mut self.land, art::landscape(self.cfg.night));

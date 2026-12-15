@@ -5,6 +5,7 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+import tomllib
 
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
@@ -31,10 +32,35 @@ with tempfile.TemporaryDirectory() as d:
         x("mousemove", "16", "160")
         time.sleep(2)
         grab("world")
+        x("mousemove","--window",win,116,628)
+        x("click",1)
+        grab("guide")
+        assert (Path(d)/"mochida/guide-seen").exists()
+        key("Escape")
+        x("mousemove","--window",win,320,86)
+        x("click",1)
+        grab("cpu")
+        key("Escape")
+        for k,name in [("2","applications"),("b","processes"),("b","services"),("e","resources"),("z","why"),("8","preferences"),("9","watches"),("exclam","away")]:
+            key(k)
+            grab(name)
+        key("1")
         key("slash","m","o","c","h","i","d","a")
         grab("search")
         key("Return")
         grab("inspector")
+        key("v","9")
+        grab("lifetime")
+        key("8","0","0")
+        config = Path(d)/"cfg/mochida/config.toml"
+        for _ in range(30):
+            if config.exists():
+                break
+            time.sleep(.1)
+        settings = tomllib.loads(config.read_text())
+        assert settings["watch"]["lifetimes"][0][1]["pid"] == p.pid
+        assert settings["width"] == 1280 and settings["height"] == 720
+        key("1","slash","m","o","c","h","i","d","a","Return")
         key("i")
         grab("details")
         key("i")
@@ -69,7 +95,7 @@ with tempfile.TemporaryDirectory() as d:
         grab("companion")
         key("Escape","1")
         x("windowsize",win,450,285)
-        for k in ["2","3","4","6","F1"]:
+        for k in ["2","3","4","6","F1","e","z","8","9"]:
             key(k)
             grab("narrow-"+k)
         key("1","q")

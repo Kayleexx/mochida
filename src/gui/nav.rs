@@ -104,6 +104,35 @@ impl Stage {
             self.button(b, 7, 35, "-", Action::Key('-'), MILK);
             self.button(b, 29, 35, "+", Action::Key('+'), MILK);
             self.button(b, 51, 35, "Home", Action::Key('0'), MILK);
+            let mut next = self.button(b, 96, 35, "Why?", Action::Open(Tab::Diagnosis), MINT);
+            for index in 0..self.cfg.indicators.len() {
+                if let Some(r) = Resource::parse(&self.cfg.indicators[index]) {
+                    let v = r.value(&self.sample);
+                    let label = format!(
+                        "{} {}",
+                        r.name(),
+                        if v.is_none() {
+                            "--".into()
+                        } else {
+                            r.format(v)
+                        }
+                    );
+                    if next + label.len() as i32 * 6 + 14 > w - 67 {
+                        break;
+                    }
+                    next = self.button(b, next, 35, &label, Action::Metric(r), MILK)
+                }
+            }
+            if self.welcome {
+                self.button(
+                    b,
+                    7,
+                    h - 54,
+                    "New here?  Field notes",
+                    Action::Open(Tab::Guide),
+                    GOLD,
+                );
+            }
             self.button(b, w - 61, 35, "Pocket", Action::Key('c'), MILK);
             if self.cfg.low_power || self.slow && self.cfg.adaptive {
                 self.button(

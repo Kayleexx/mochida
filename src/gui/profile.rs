@@ -85,7 +85,11 @@ impl Stage {
         b.stamp(x + 5, y + 1, 43, &tile);
         let species = SPECIES.get(p.kind as usize).copied().unwrap_or("Resident");
         b.bold(x + 52, y + 9, species, MOSS);
-        b.label(x + 52, y + 25, &p.name, INK, 1, 175);
+        let label = p
+            .app
+            .as_ref()
+            .map_or_else(|| p.name.clone(), |a| format!("{} / {}", a.label, p.name));
+        b.label(x + 52, y + 25, &label, INK, 1, 175);
         let left = x + 11;
         if self.advanced {
             let mut lines = Vec::with_capacity(16);
@@ -139,6 +143,16 @@ impl Stage {
             } else {
                 lines.push(format!("{} descendants", self.branch.len()));
                 lines.push(format!("Start tick: {}", p.id.start));
+                if let Some(a) = &p.app {
+                    lines.push(format!(
+                        "{}: {}",
+                        if a.verified { "Verified" } else { "Likely" },
+                        a.evidence
+                    ));
+                    lines.push(format!("Process: {}", p.name));
+                } else {
+                    lines.push("Application unknown".into())
+                }
                 for dev in &self.sample.devices {
                     for (context, rows) in [("compute", &dev.compute), ("graphics", &dev.graphics)]
                     {
@@ -223,7 +237,8 @@ impl Stage {
         );
         let a = self.button(b, a, bottom, "Family", Action::Key('g'), PAPER);
         if !self.historical() {
-            self.button(b, a, bottom, "Pin", Action::Key('c'), PAPER);
+            let a = self.button(b, a, bottom, "Pin", Action::Key('c'), PAPER);
+            self.button(b, a, bottom, "Watch", Action::Watch(false), MINT);
         }
     }
 }
