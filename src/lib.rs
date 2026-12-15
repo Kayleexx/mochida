@@ -9,6 +9,8 @@ mod gpu;
 pub mod gui;
 pub mod history;
 pub mod model;
+#[cfg(feature = "nvml")]
+mod nvml;
 pub mod packs;
 #[cfg(feature = "gui")]
 mod paint;

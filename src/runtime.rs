@@ -211,3 +211,35 @@ impl Drop for Workers {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn stalled_queue_never_grows() {
+        let m = Metrics::default();
+        let (tx, rx) = mpsc::sync_channel(6);
+        for n in 0..10000 {
+            assert_eq!(submit(&tx, Job::Timeline, &m), n < 6)
+        }
+        assert_eq!(m.queued.load(Relaxed), 6);
+        assert_eq!(rx.try_iter().count(), 6);
+    }
+    #[test]
+    fn shutdown_with_full_response_buffer() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cfg = Config {
+            history: false,
+            ..Config::default()
+        };
+        let w = Workers::new(&cfg, dir.path().into())?;
+        for _ in 0..50 {
+            w.ask(Job::Packs);
+            thread::sleep(Duration::from_millis(1))
+        }
+        let start = Instant::now();
+        drop(w);
+        assert!(start.elapsed() < Duration::from_secs(3));
+        Ok(())
+    }
+}

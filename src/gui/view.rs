@@ -657,8 +657,14 @@ impl Stage {
         }
     }
     fn inspector(&mut self, b: &mut Canvas, id: Id) {
-        self.hits.clear();
-        let x = b.w - 250;
+        self.hits.retain(|h| h.j >= b.h - 27 || h.j < 26);
+        let span = b.w / self.zoom;
+        let origin = (self.center.0 - span / 2).clamp(0, (960 - span).max(0));
+        let right = self
+            .world
+            .position(id)
+            .is_some_and(|(x, _)| (x - origin) * self.zoom > b.w - 268);
+        let x = if right { 6 } else { b.w - 250 };
         let y = 31;
         b.panel(x, y, 244, b.h - 64, MILK);
         self.button(b, x + 216, y + 5, "X", Action::Close, PINK);
@@ -731,7 +737,30 @@ impl Stage {
                 ),
             ])
         }
-        let step = ((b.h - 145) / lines.len() as i32).clamp(9, 13);
+        if p.kind != 7 {
+            for device in &self.sample.devices {
+                for (task, records) in
+                    [("compute", &device.compute), ("graphics", &device.graphics)]
+                {
+                    if let Some((_, bytes)) = records
+                        .as_ref()
+                        .and_then(|rows| rows.iter().find(|(key, _)| *key == p.id))
+                    {
+                        lines.push(format!(
+                            "NV{} {task} {} MiB",
+                            device.index,
+                            bytes.map_or_else(|| "--".into(), |v| format!("{:.1}", mb(v)))
+                        ));
+                    }
+                }
+            }
+            lines.push(format!("D descendants: {}", self.branch.len()));
+            if lines.len() > 14 {
+                lines.truncate(13);
+                lines.push("More in JSON output".into())
+            }
+        }
+        let step = ((b.h - 161) / lines.len() as i32).clamp(9, 13);
         for (i, line) in lines.iter().enumerate() {
             b.label(x + 9, y + 41 + i as i32 * step, line, INK, 1, 228)
         }
@@ -792,5 +821,16 @@ impl Stage {
             b.panel(8, 30, b.w - 16, 18, PINK);
             b.label(14, 35, msg, INK, 1, b.w - 28)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn utc_and_leap_day() {
+        assert_eq!(date(0), "1970-01-01 00:00:00");
+        assert_eq!(date(951782400), "2000-02-29 00:00:00");
+        assert_eq!(date(1709251199), "2024-02-29 23:59:59");
     }
 }

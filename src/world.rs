@@ -431,6 +431,20 @@ pub fn tree(s: &Sample, collapsed: &HashSet<Id>) -> Vec<(usize, usize)> {
     order
 }
 
+pub fn descendants(s: &Sample, id: Id) -> Vec<Id> {
+    let ordered = tree(s, &HashSet::new());
+    let mut branch = ordered
+        .into_iter()
+        .skip_while(|&(i, _)| s.procs[i].id != id);
+    let Some((_, root)) = branch.next() else {
+        return Vec::new();
+    };
+    branch
+        .take_while(|&(_, depth)| depth > root)
+        .map(|(i, _)| s.procs[i].id)
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

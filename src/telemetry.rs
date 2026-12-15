@@ -731,6 +731,8 @@ pub struct Collector {
     weather: Weather,
     churn: Churn,
     gpu: Gpu,
+    #[cfg(feature = "nvml")]
+    nvml: crate::nvml::Provider,
 }
 
 impl Collector {
@@ -752,6 +754,8 @@ impl Collector {
             weather: Weather::default(),
             churn: Churn::default(),
             gpu: Gpu::new(gpu_interval),
+            #[cfg(feature = "nvml")]
+            nvml: Default::default(),
         }
     }
 
@@ -829,6 +833,10 @@ impl Collector {
         self.boot.clone_from(&boot);
         self.degraded = degraded;
         Ok(Sample {
+            #[cfg(feature = "nvml")]
+            devices: self.nvml.sample(due, &procs),
+            #[cfg(not(feature = "nvml"))]
+            devices: vec![],
             boot,
             time: wall.as_secs(),
             procs,

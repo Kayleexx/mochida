@@ -28,6 +28,8 @@ pub struct Proc {
 }
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Sample {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<Device>,
     pub boot: String,
     pub time: u64,
     pub procs: Vec<Proc>,
@@ -36,4 +38,12 @@ pub struct Sample {
     pub events: Vec<String>,
     pub degraded: bool,
     pub latency_us: u64,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Device {
+    pub index: u32,
+    pub busy_percent: Option<u32>,
+    pub used_bytes: Option<u64>,
+    pub compute: Option<Vec<(Id, Option<u64>)>>,
+    pub graphics: Option<Vec<(Id, Option<u64>)>>,
 }

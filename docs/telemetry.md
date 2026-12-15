@@ -9,6 +9,12 @@ parser benchmarks and fixtures; it does not supply deltas or age.
 
 ## Reading a process
 
+Tiering: every scan reads stat. A sleeping/idle process with unchanged identity,
+name, state and ticks, without recent disk activity, can reuse its last UID for
+up to four seconds between full probes. A stat-only scan uses one direct file
+read and reports no disk rate; the next full probe divides by the actual
+interval between disk counter reads. Gaps and DRM probes bypass this shortcut.
+
 The collector opens each numeric `/proc` directory once, then opens files
 relative to that descriptor. An exit can invalidate a read, but a later process
 with the same PID cannot supply the missing files through the old descriptor.

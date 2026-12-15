@@ -44,7 +44,20 @@ fn run() -> Result<()> {
         _ => (),
     }
     let path = xdg("XDG_CONFIG_HOME", ".config")?.join("config.toml");
-    let mut c = Config::load(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut c = match Config::load(&path) {
+        Ok(c) => c,
+        Err(e) if a.first().is_none_or(|s| s.starts_with('-')) => {
+            eprintln!(
+                "{}: {e}; using safe defaults with history disabled",
+                path.display()
+            );
+            Config {
+                history: false,
+                ..Config::default()
+            }
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+    };
     let data = xdg("XDG_DATA_HOME", ".local/share")?;
     let dir = data.join("packs");
     match a.as_slice() {
@@ -92,6 +105,17 @@ fn run() -> Result<()> {
         ["history", "clear", "--yes"] => return Store::open(&data, c.days, c.mib)?.clear(),
         ["status"] | ["doctor"] => {
             let s = Collector::new(c.sensitivity, c.gpu_interval).sample()?;
+            println!(
+                "NVML compiled: {} / devices: {}",
+                cfg!(feature = "nvml"),
+                s.devices.len()
+            );
+            for device in &s.devices {
+                println!(
+                    "NVIDIA {}: busy {:?}% / used {:?} bytes",
+                    device.index, device.busy_percent, device.used_bytes
+                );
+            }
             println!(
                 "{} processes / {} us / {}: {}",
                 s.procs.len(),

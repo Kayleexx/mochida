@@ -201,7 +201,19 @@ impl ApplicationHandler for App {
         if self.window.is_some() {
             return;
         }
+        let rgba = art::sprite(7, 0, 0, false)
+            .into_iter()
+            .flat_map(|rgb| {
+                [
+                    (rgb >> 16) as u8,
+                    (rgb >> 8) as u8,
+                    rgb as u8,
+                    if rgb == 0 { 0 } else { 255 },
+                ]
+            })
+            .collect();
         let attr = Window::default_attributes()
+            .with_window_icon(winit::window::Icon::from_rgba(rgba, 24, 24).ok())
             .with_title("mochida")
             .with_inner_size(PhysicalSize::new(1280, 720))
             .with_min_inner_size(PhysicalSize::new(450, 285));
@@ -368,6 +380,7 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         world: World::default(),
         sample: Arc::default(),
         selected: None,
+        branch: Vec::new(),
         members: vec![],
         closed: HashSet::new(),
         tab: Tab::Field,
@@ -475,6 +488,7 @@ struct Stage {
     world: World,
     sample: Arc<Sample>,
     selected: Option<Id>,
+    branch: Vec<Id>,
     members: Vec<Id>,
     closed: HashSet<Id>,
     tab: Tab,
@@ -587,6 +601,9 @@ impl Stage {
             }
         });
         self.sample = s;
+        if let Some(id) = self.selected {
+            self.branch = world::descendants(&self.sample, id)
+        }
         if self.companion && self.pinned.is_none() {
             self.pinned = self.sample.procs.iter().find(|p| p.kind == 7).map(|p| p.id)
         }
@@ -770,12 +787,13 @@ impl Stage {
         rows
     }
     fn select(&mut self, id: Id) {
+        self.branch = world::descendants(&self.sample, id);
         self.playing = false;
         self.selected = Some(id);
         self.typing = false;
         self.tab = Tab::Field;
         if let Some((x, y)) = self.world.position(id) {
-            self.focus = Some((x + 85 / self.zoom, y))
+            self.focus = Some((x + 130 / self.zoom, y))
         }
     }
     fn activate(&mut self) {
@@ -857,6 +875,12 @@ impl Stage {
     }
     fn key(&mut self, k: char) {
         match k {
+            'd' if self.selected.is_some() && !self.branch.is_empty() => {
+                self.open(Tab::Tree);
+                self.filter = 0;
+                self.members = std::mem::take(&mut self.branch);
+                self.typing = true;
+            }
             '1' => self.open(Tab::Field),
             '2' => self.open(Tab::Tree),
             '3' => self.open(Tab::Dex),
