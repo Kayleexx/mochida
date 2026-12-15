@@ -47,7 +47,7 @@ if [ "$uninstall" = 1 ]; then
 fi
 
 if [ "$build" = 1 ]; then
-  cargo build --release --locked
+  cargo build --release --locked ${MOCHIDA_FEATURES:+--features "$MOCHIDA_FEATURES"}
 fi
 [ -x "$binary" ] || { echo "missing binary: $binary" >&2; exit 1; }
 
