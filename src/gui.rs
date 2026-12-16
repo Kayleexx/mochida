@@ -564,7 +564,11 @@ struct App {
     shows: Vec<u64>,
     painted: bool,
     cover: (usize, i64),
-    frame_us: u64,
+    pace: FramePace,
+    slot: Option<(Instant, Duration)>,
+    requested: Option<(Instant, Duration)>,
+    detailed_timing: bool,
+    last_poll_us: u64,
     burst: Option<Instant>,
     input_at: Option<Instant>,
     latency: Option<u64>,
@@ -593,6 +597,8 @@ impl App {
         // A window that was unmapped may come back with undefined contents, so
         // the next frame is uploaded whole rather than as a band.
         self.painted = false;
+        self.slot = None;
+        self.requested = None;
     }
 
     fn render(&mut self) -> Result<()> {
@@ -627,6 +633,13 @@ impl App {
             self.canvas = Canvas::new(cw, ch);
             self.painted = false
         }
+        let sim_start = Instant::now();
+        let scene_ms = self.ui.ms();
+        if !self.compact && !self.ui.resting && !self.ui.cfg.reduced_motion && !self.ui.historical()
+        {
+            self.ui.world.simulate(scene_ms);
+        }
+        let simulation = sim_start.elapsed().as_micros();
         self.canvas.next_frame();
         let mut whole = !self.painted;
         if self.ui.resting {
@@ -634,7 +647,7 @@ impl App {
             self.canvas.text(8, 9, "Resting / H to wake", MILK);
             whole = true;
         } else {
-            self.ui.draw(&mut self.canvas);
+            self.ui.draw_scene(&mut self.canvas, scene_ms);
         }
         let drawn = start.elapsed().as_micros() as u64;
         let bands = self.canvas.bands();
@@ -678,10 +691,36 @@ impl App {
             )?;
         }
         self.painted = true;
-        if let Some(at) = self.input_at.take() {
-            self.latency = Some(at.elapsed().as_micros() as u64);
+        let submitted = Instant::now();
+        let input = self
+            .input_at
+            .take()
+            .map(|at| submitted.duration_since(at).as_micros());
+        if let Some(latency) = input {
+            self.latency = Some(latency as u64);
         }
-        let shown = start.elapsed().as_micros() as u64 - drawn;
+        let work = submitted.duration_since(start).as_micros() as u64;
+        let shown = work.saturating_sub(drawn);
+        let mut late = 0;
+        let mut missed = 0;
+        self.slot = self.requested.take().map(|(due, period)| {
+            let elapsed = start.saturating_duration_since(due);
+            late = elapsed.as_micros();
+            missed = late / period.as_micros();
+            let remaining = period.as_micros() - late % period.as_micros();
+            (start + Duration::from_micros(remaining as u64), period)
+        });
+        self.pace.observe(work, self.ui.cfg.pace.share_us());
+        if self.detailed_timing {
+            eprintln!(
+                "frame us t={} interval={} work={work} sim={simulation} draw={} submit={shown} late={late} missed={missed} input={} poll={}",
+                crate::diagnostics::monotonic_us(),
+                start.saturating_duration_since(self.last).as_micros(),
+                drawn.saturating_sub(simulation as u64),
+                input.map_or(-1, |at| at as i64),
+                std::mem::take(&mut self.last_poll_us)
+            );
+        }
         self.dirty = false;
         if let Some(line) = self.ui.mem_line.take() {
             eprintln!("{line}");
@@ -692,10 +731,10 @@ impl App {
         {
             eprintln!("first present {} us", self.ui.boot.elapsed().as_micros())
         }
-        self.ui.draw_us = start.elapsed().as_micros() as u64;
-        self.frame_us = (self.frame_us * 7 + self.ui.draw_us).max(1) / 8;
+        self.ui.draw_us = work;
         if let Some(times) = &mut self.timings {
             times.push(self.ui.draw_us);
+            self.shows.push(shown);
             if times.len() >= 32 {
                 times.sort_unstable();
                 let mut present = std::mem::take(&mut self.shows);
@@ -731,8 +770,9 @@ impl App {
                     self.ui.workers.stats.lost.load(Relaxed)
                 );
                 times.clear();
+                present.clear();
+                self.shows = present;
             }
-            self.shows.push(shown);
         }
         self.frames += 1;
         if self.stamp.elapsed() >= Duration::from_secs(1) {
@@ -1179,8 +1219,11 @@ impl ApplicationHandler for App {
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
-        if now >= self.next {
+        let frame_due = self.frame_deadline(now).is_some_and(|(at, _)| now >= at);
+        if now >= self.next && !frame_due {
+            let begin = Instant::now();
             let changed = self.ui.poll(self.paused());
+            self.last_poll_us = begin.elapsed().as_micros() as u64;
             self.dirty |= changed && !self.ui.resting;
             if let Some(pocket) = &mut self.pocket {
                 pocket.dirty |= changed && !self.ui.resting;
@@ -1201,13 +1244,15 @@ impl ApplicationHandler for App {
         if let Some(pocket) = &mut self.pocket {
             pocket.schedule(&self.ui, now, &mut wake);
         }
-        if !self.hidden()
-            && let Some(w) = &self.window
-        {
-            let deadline = self
-                .redraw
-                .deadline(self.last, self.ambient_rate(), self.bursting(now));
-            self.redraw.schedule(w, now, deadline, &mut wake);
+        if let Some(w) = &self.window {
+            let deadline = self.frame_deadline(now);
+            if let Some((at, period)) = deadline
+                && now >= at
+            {
+                self.requested = Some((at, period));
+            }
+            self.redraw
+                .schedule(w, now, deadline.map(|(at, _)| at), &mut wake);
         }
         el.set_control_flow(ControlFlow::WaitUntil(wake))
     }
@@ -1228,27 +1273,75 @@ fn ambient_frames(ceiling: u32, frame_us: u64, adaptive: bool, cap: u32, share: 
 }
 const RATE_FLOOR: u32 = 4;
 
-/// One adaptive step of the ambient frame cap. Drawing is throttled for its own
-/// cost, not for the sampler's: on a busy machine the per-process walk is the
-/// expensive part, and letting it halve the animation makes the village stutter
-/// for work that was never the frame's.
-fn rate_step(cap: u32, draw_percent: f32, own_cpu: f32) -> u32 {
-    if draw_percent > 1.2 {
-        cap.saturating_sub(1).max(RATE_FLOOR)
-    } else if draw_percent < 1.0 || own_cpu < 1.95 {
-        cap.saturating_add(1).min(30)
-    } else {
-        cap
+/// A frame budget is per second of rendering work. Changes require sustained
+/// pressure or headroom, so one expensive frame cannot move the cadence.
+struct FramePace {
+    cost: u64,
+    share: u64,
+    rate: u32,
+    pressure: i8,
+}
+
+impl FramePace {
+    fn new(share: u64) -> Self {
+        Self {
+            cost: 800,
+            share,
+            rate: ambient_frames(30, 800, true, 30, share),
+            pressure: 0,
+        }
+    }
+
+    fn observe(&mut self, work: u64, share: u64) {
+        self.cost = (self.cost * 15 + work.clamp(1, 16_000)) / 16;
+        if share != self.share {
+            self.share = share;
+            self.rate = ambient_frames(30, self.cost, true, 30, share);
+            self.pressure = 0;
+        }
+        let cost = self.cost.max(40);
+        let load = cost * u64::from(self.rate);
+        let next = cost * u64::from((self.rate + 1).min(30));
+        if load * 10 > share * 11 {
+            self.pressure = self.pressure.max(0) + 1;
+        } else if self.rate < 30 && next * 10 <= share * 9 {
+            self.pressure = self.pressure.min(0) - 1;
+        } else {
+            self.pressure = 0;
+        }
+        if self.pressure >= 16 {
+            self.rate = ambient_frames(30, cost, true, 30, share).min(self.rate);
+            self.pressure = 0;
+        } else if self.pressure <= -32 {
+            self.rate = ambient_frames(30, cost, true, 30, share * 9 / 10).max(self.rate);
+            self.pressure = 0;
+        }
     }
 }
 
 impl App {
+    fn frame_deadline(&self, now: Instant) -> Option<(Instant, Duration)> {
+        if self.hidden() || self.window.is_none() {
+            return None;
+        }
+        let last = self.last;
+        let nominal = self
+            .redraw
+            .deadline(last, self.ambient_rate(), self.bursting(now))?;
+        let period = nominal.duration_since(last);
+        let at = self
+            .slot
+            .filter(|(_, previous)| *previous == period)
+            .map_or(nominal, |(at, _)| at);
+        Some((at, period))
+    }
+
     fn ambient_rate(&self) -> Option<u32> {
         let u = &self.ui;
         let active = !u.resting
             && (self.compact || u.tab == Tab::Field)
             && !u.cfg.reduced_motion
-            && !u.replay;
+            && (!u.replay || u.playing);
         if self.redraw != Redraw::Idle || !(active || self.dirty) {
             return None;
         }
@@ -1262,13 +1355,11 @@ impl App {
         Some(if self.compact {
             ceiling
         } else {
-            ambient_frames(
-                ceiling,
-                self.frame_us,
-                u.cfg.adaptive,
-                u.rate_cap,
-                u.cfg.pace.share_us(),
-            )
+            if u.cfg.adaptive {
+                self.pace.rate.min(ceiling)
+            } else {
+                ceiling
+            }
         })
     }
     /// Interaction keeps the full rate briefly, then the ambient guard resumes.
@@ -1302,12 +1393,9 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         past_cpu: vec![],
         previous_land: None,
         sprites: std::collections::HashMap::new(),
-        rate_cap: 8,
         land_key: None,
         left_village: None,
         noted_slow: None,
-        own: None,
-        own_cpu: 0.,
 
         parts: std::env::var_os("MOCHIDA_TIMING").map(|_| [0; 8]),
         lookup: std::collections::HashMap::new(),
@@ -1395,6 +1483,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
 pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<()> {
     let ui = initial_stage(cfg, data, companion, silent)?;
     let boot = ui.boot;
+    let pace = FramePace::new(ui.cfg.pace.share_us());
     let el = EventLoop::new()?;
     let mut app = App {
         restore_size: PhysicalSize::new(ui.cfg.width, ui.cfg.height),
@@ -1412,7 +1501,11 @@ pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<
         shows: Vec::with_capacity(100),
         painted: false,
         cover: (0, 0),
-        frame_us: 800,
+        pace,
+        slot: None,
+        requested: None,
+        detailed_timing: std::env::var_os("MOCHIDA_FRAME_TIMING").is_some(),
+        last_poll_us: 0,
         burst: None,
         input_at: None,
         latency: None,
@@ -1636,12 +1729,9 @@ struct Stage {
     past_cpu: Vec<Option<f32>>,
     previous_land: Option<(Vec<u32>, Instant)>,
     sprites: std::collections::HashMap<[u64; 5], [u32; 576]>,
-    rate_cap: u32,
     land_key: Option<(i32, i32, i32, i32, i32, bool)>,
     left_village: Option<Instant>,
     noted_slow: Option<Instant>,
-    own: Option<(u64, Instant)>,
-    own_cpu: f32,
 
     parts: Option<[u64; 8]>,
     lookup: std::collections::HashMap<Id, u32>,
@@ -1717,33 +1807,6 @@ struct Stage {
     view: (i32, i32, i32, i32, i32),
 }
 impl Stage {
-    /// Our own share of one core, read once per sample, so the frame rate can
-    /// hold the budget on this machine instead of a rate assumed at build time.
-    fn observe_own(&mut self) {
-        let ticks = std::fs::read("/proc/self/stat").ok().and_then(|data| {
-            let text = std::str::from_utf8(&data).ok()?;
-            let rest = text.rsplit_once(')')?.1;
-            let mut fields = rest.split_whitespace();
-            let utime: u64 = fields.nth(11)?.parse().ok()?;
-            let stime: u64 = fields.next()?.parse().ok()?;
-            Some(utime + stime)
-        });
-        let now = Instant::now();
-        if let (Some(ticks), Some((last, at))) = (ticks, self.own) {
-            let elapsed = now.saturating_duration_since(at).as_secs_f32();
-            if elapsed >= 0.5 {
-                let hz = rustix::param::clock_ticks_per_second() as f32;
-                let load = 100. * (ticks.saturating_sub(last)) as f32 / hz / elapsed;
-                self.own_cpu = self.own_cpu * 0.6 + load * 0.4;
-                let draw = self.draw_us as f32 * self.fps / 10_000.;
-                self.rate_cap = rate_step(self.rate_cap, draw, self.own_cpu);
-                self.own = Some((ticks, now));
-            }
-        } else if let Some(ticks) = ticks {
-            self.own = Some((ticks, now));
-        }
-    }
-
     /// Section timers for `MOCHIDA_TIMING`, so a slow frame can be attributed
     /// to the layer that caused it instead of guessed at.
     pub(super) fn part(&mut self, slot: usize, started: std::time::Instant) {
@@ -2095,7 +2158,6 @@ impl Stage {
                     self.feed.push(&s);
                     self.stale = false;
                     self.received = Instant::now();
-                    self.observe_own();
                     let guard = self.slow;
                     if let Some(cpu) = s.procs.iter().find(|p| p.kind == 7).and_then(|p| p.cpu) {
                         self.budget = (self.budget
@@ -2113,7 +2175,7 @@ impl Stage {
                             self.slow = false
                         }
                     }
-                    if guard != self.slow && self.slow && self.tab == Tab::Field {
+                    if guard != self.slow && self.slow && self.companion {
                         let quiet = self
                             .noted_slow
                             .is_none_or(|at| at.elapsed() >= Duration::from_secs(300));
@@ -2122,7 +2184,11 @@ impl Stage {
                             self.note(Note::Slow);
                         }
                     }
-                    if guard != self.slow && self.cfg.adaptive && !self.cfg.low_power {
+                    if guard != self.slow
+                        && (self.companion || self.detached)
+                        && self.cfg.adaptive
+                        && !self.cfg.low_power
+                    {
                         self.feed.diagnostic(
                             s.time,
                             if self.slow {

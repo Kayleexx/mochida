@@ -682,6 +682,28 @@ fn the_pace_preference_cycles_and_changes_the_budget() -> Result<()> {
 }
 
 #[test]
+fn petting_keeps_the_resident_picked_on_press() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    let id = ui.sample.procs[0].id;
+    ui.open(Tab::Field);
+    ui.care(Tool::Pet);
+    ui.cursor = (20, 30);
+    ui.hits.push(Hit {
+        i: 15,
+        j: 25,
+        w: 12,
+        h: 12,
+        action: Action::Group(id),
+    });
+    ui.press();
+    ui.hits.clear();
+    ui.release();
+    assert!(ui.village.pets.contains_key(&crate::behaviour::key(id)));
+    Ok(())
+}
+
+#[test]
 fn care_lives_in_a_popover_and_notices_never_cover_the_header() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut ui = scene(tmp.path().into())?;
@@ -956,19 +978,19 @@ fn counts_read_as_sentences() {
 }
 
 #[test]
-fn the_ambient_cap_follows_the_cost_of_drawing_not_of_sampling() {
-    assert_eq!(
-        rate_step(4, 0.4, 8.0),
-        5,
-        "a busy sampler is no reason to hold frames back when drawing is cheap"
-    );
-    assert_eq!(rate_step(30, 0.4, 9.0), 30);
-    assert_eq!(
-        rate_step(12, 2.5, 0.4),
-        11,
-        "expensive frames are throttled"
-    );
-    assert_eq!(rate_step(4, 2.5, 0.4), 4, "never below the visible floor");
+fn the_frame_budget_reacts_to_sustained_rendering_cost() {
+    let mut pace = FramePace::new(32_000);
+    assert_eq!(pace.rate, 30);
+    pace.observe(16_000, 32_000);
+    assert_eq!(pace.rate, 30);
+    for _ in 0..48 {
+        pace.observe(3_000, 32_000);
+    }
+    assert!(pace.rate < 20);
+    for _ in 0..96 {
+        pace.observe(650, 32_000);
+    }
+    assert_eq!(pace.rate, 30);
 }
 
 #[test]

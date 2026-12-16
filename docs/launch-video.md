@@ -1,0 +1,72 @@
+# Native showcase production
+
+The 0.1.1 showcase was cut from individual Mochida window takes on Arch
+Linux. KWin supplied the PipeWire window stream directly. GStreamer passed
+the buffers and their timestamps to the RTX 5050's H.264 encoder. The
+finished edit uses timestamp-preserving variable-frame-rate video and the
+original instrumental *Meadow at Dusk*. Window audio was disabled during
+capture, so there is no live sound synchronization in the soundtrack.
+
+## Capture
+
+1. Use a clean Mochida profile with `pace = "smooth"`, adaptive rendering
+   enabled and history enabled. Set the window size before recording. Let
+   live data accumulate before recording replay and start the capture after
+   the welcome card has been dismissed.
+2. In OBS on Wayland, choose Window Capture (PipeWire) and select only
+   Mochida. Disable global desktop audio and microphone capture. For NVENC,
+   test that encoding works before recording. Use separate takes with
+   pre-roll and post-roll. Start a separate stream for a resized Pocket.
+3. Record the same scene with and without capture. Log application frame
+   timestamps with `MOCHIDA_FRAME_TIMING=1` and sample application and
+   recorder CPU separately through `/proc/<pid>/stat`. Use compositor
+   capture timestamps to measure the result in addition to app submits.
+
+```sh
+ffmpeg -v error -f lavfi -i color=s=1280x720:r=30 -t 2 -c:v h264_nvenc -f null -
+gst-launch-1.0 -e pipewiresrc path="$node" do-timestamp=false ! queue \
+  ! videoconvert ! video/x-raw,format=NV12 ! nvh264enc preset=p4 zerolatency=true \
+  ! h264parse ! matroskamux ! filesink location=take.mkv
+python3 scripts/pacing.py --log frames.log --capture take.mkv
+```
+
+Here `node` comes from the window capture session. The KDE native workflow
+used its window UUID to open a screencast node. OBS can select the same
+window through the portal. [KDE window screencasting](https://api.kde.org/legacy/plasma/plasma-workspace/html/classScreencastingRequest.html)
+
+## Edit and inspect
+
+| Take | Visible outcome |
+| --- | --- |
+| Village | The process count changes as owned children start and stop, and the village changes with it |
+| Care | A pet earns a reaction, followed by a placed treat and a ball |
+| Residents | An app group changes to processes, search finds a fixture process, details show its live measurements, and Family reveals its parent and child |
+| Resources | CPU and RAM selections change the resource chart and consumer list; System Health shows measured pressure and evidence |
+| Petdex, Watches and Journal | A star marks a favourite, the watch list contains the selected process lifetime, and Journal filters recorded arrivals |
+| Replay | The timeline advances through real observations from the capture session |
+| Night, weather, Pocket and Zen | The palette changes, weather can be toggled, Pocket shows changing readings, and Zen clears the full-window controls |
+
+Trim takes with FFmpeg's `trim` and `setpts=PTS-STARTPTS` filters. Crop the
+one extra edge row from the full-window capture and preserve source pixels.
+For Pocket, use an integer nearest-neighbour enlargement on a dark matte.
+Concatenate the takes, use `-fps_mode vfr`, and verify duration and audio after
+export. Record edits as take names and time ranges so retakes are replaceable.
+
+```sh
+ffprobe -v error -show_streams -show_format -of json mochida-launch.mp4
+ffmpeg -v error -i mochida-launch.mp4 -fps_mode passthrough -enc_time_base 1:16000 -f null -
+ffmpeg -hide_banner -i mochida-launch.mp4 -vf freezedetect -an -f null -
+ffmpeg -hide_banner -i mochida-launch.mp4 -vn -af ebur128=peak=true -f null -
+```
+
+Inspect each action and its outcome in the encoded video. Compare long
+intervals against the shot list. A static resource panel changes at sample
+time and Pocket has its own lower cadence. Moving close-ups should be checked
+against the captured timestamps rather than the container's nominal rate.
+
+The export runs 88.599 seconds at 1288×760 with 2,526 video frames and a
+48 kHz stereo AAC soundtrack. Motion takes measured 33 / 34 / 34 ms
+(p50 / p95 / p99) with zero intervals over 50 ms. Pocket retains its
+approximately 8 fps update cadence. The soundtrack measured −20.8 LUFS
+integrated and −9.5 dBTP. Both the selected and alternate raw takes were
+retained locally under `launch-assets/0.1.1/raw`.

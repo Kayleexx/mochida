@@ -1,6 +1,6 @@
 # Building Mochida with Capy
 
-I am a Capy Ambassador. Capy was used to build Mochida. This account is based on
+I am a Capy Ambassador and receive Capy Max free. Capy was used to build Mochida. This account is based on
 the Capy worktree, its implementation notes and the Git history.
 
 ## Capy implementation
@@ -56,6 +56,20 @@ On Arch, the Balanced pacing change raised median ambient presentation from
 7.75 to 12.0 fps in a paired Wayland test. Process CPU moved from 2.56% to 2.84%
 of one core. The release benchmark scanned 550 live processes in 7.60 ms at
 p50. [Measurement setup and results](performance.md)
+
+## Smooth pacing and the second showcase
+
+Review of the first release showed that Smooth still missed the intended
+cadence. Codex separated the simulation step from painting, paced redraws
+against absolute deadlines and let sustained rendering cost govern changes
+in frame rate. The collector and history writer continued to run on their
+workers. Navigation now checks the ground along movement segments, and the
+header reserves the controls before drawing notices. Petting keeps the process
+identity picked at button-down while the resident moves.
+
+The new production used short KWin PipeWire window takes and an RTX 5050
+NVENC H.264 capture. The edit keeps the captured timestamps, genuine history
+playback and original music. [Capture and verification](launch-video.md)
 
 ## Reproduce locally
 

@@ -1080,11 +1080,27 @@ impl World {
                     crate::terrain::settle_toward(p.0, p.1, underground, p.0 >= old_x)
                 }
             };
-            let next = ground(next);
-            let next = if stands(next) {
-                next
+            let clear_step = |from: (i32, i32), to: (i32, i32)| {
+                let dx = to.0 - from.0;
+                let dy = to.1 - from.1;
+                let distance = dx.abs().max(dy.abs());
+                stands(to)
+                    && (1..distance)
+                        .all(|i| stands((from.0 + dx * i / distance, from.1 + dy * i / distance)))
+            };
+            let landed = ground(next);
+            let next = if let Some(old) = resident.at {
+                let dx = landed.0 - old.0;
+                let dy = landed.1 - old.1;
+                let distance = dx.abs().max(dy.abs()).max(step);
+                let x = old.0 + dx * step / distance;
+                let y = old.1 + dy * step / distance;
+                [(x, y), (x, old.1), (old.0, y)]
+                    .into_iter()
+                    .find(|&position| position != old && clear_step(old, position))
+                    .unwrap_or(old)
             } else {
-                resident.at.unwrap_or(next)
+                landed
             };
             let next = if !exiting[slot]
                 && let Some(old) = resident.at
@@ -1134,7 +1150,7 @@ impl World {
                             continue;
                         }
                         let score = penalty(p);
-                        if score < lowest && stands(p) {
+                        if score < lowest && clear_step(old, p) {
                             best = p;
                             lowest = score;
                         }

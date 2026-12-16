@@ -1123,15 +1123,9 @@ impl Collector {
             degraded,
             latency_us: 0,
         };
-        if std::env::var_os("MOCHIDA_TIMING").is_some() {
-            eprintln!(
-                "sample: {} procs, collect {} us, identity {} us, total {} us",
-                sample.procs.len(),
-                collected,
-                clock.now.elapsed().as_micros() - collected,
-                clock.now.elapsed().as_micros()
-            );
-        }
+        let identity_start = std::env::var_os("MOCHIDA_TIMING")
+            .is_some()
+            .then(Instant::now);
         self.identity
             .resolve_scan(&self.root, &mut sample, &unreadable);
         sample.unreadable_pids = unreadable;
@@ -1141,6 +1135,22 @@ impl Collector {
             .as_micros()
             .try_into()
             .unwrap_or(u64::MAX);
+        if let Some(start) = identity_start {
+            eprintln!(
+                "sample: {} procs, collect {} us, identity {} us, total {} us",
+                sample.procs.len(),
+                collected,
+                start.elapsed().as_micros(),
+                sample.latency_us
+            );
+        }
+        if std::env::var_os("MOCHIDA_FRAME_TIMING").is_some() {
+            eprintln!(
+                "collector us end={} work={}",
+                crate::diagnostics::monotonic_us(),
+                sample.latency_us
+            );
+        }
         Ok(sample)
     }
 

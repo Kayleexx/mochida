@@ -32,7 +32,7 @@ impl Pace {
         match self {
             Self::Eco => 3_000,
             Self::Balanced => 9_000,
-            Self::Smooth => 12_000,
+            Self::Smooth => 32_000,
         }
     }
     /// How long an interaction keeps the full frame rate afterwards.

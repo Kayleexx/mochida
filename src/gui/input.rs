@@ -4,6 +4,7 @@ use super::*;
 pub(super) enum Target {
     Past(Id),
     Process(Id),
+    Pet(Id),
     Family(String),
     Frame(i64),
     Favorite(String),
@@ -85,6 +86,11 @@ impl Stage {
     }
     pub(super) fn target(&self, a: Action) -> Option<Target> {
         match a {
+            Action::Select(id) | Action::Group(id)
+                if self.tab == Tab::Field && self.village.tool == Tool::Pet =>
+            {
+                Some(Target::Pet(id))
+            }
             Action::Bound(version, slot) if version == self.input.version => {
                 Some(self.input.bindings.get(slot)?.1.clone())
             }
@@ -110,6 +116,19 @@ impl Stage {
         let Some((pressed, selection)) = self.input.pressed.take() else {
             return;
         };
+        if let Target::Pet(id) = pressed {
+            if self.selected == selection
+                && self.tab == Tab::Field
+                && self.village.tool == Tool::Pet
+                && self
+                    .world
+                    .cosmetic(self.ms(), self.cfg.reduced_motion, id)
+                    .is_some()
+            {
+                self.pet(id);
+            }
+            return;
+        }
         if let Some(a) = self.hit_action()
             && self.selected == selection
             && self.target(a).as_ref() == Some(&pressed)
@@ -134,6 +153,7 @@ impl Stage {
             Target::Past(id) => self.past_profile(id),
             Target::Control(a) => self.action(a),
             Target::Process(id) => self.select(id),
+            Target::Pet(id) => self.pet(id),
             Target::Family(key) => {
                 if !self
                     .sample

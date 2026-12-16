@@ -412,3 +412,49 @@ effects at −18.3 to −14.2 dBFS peak. The background segment had no silent
 20 ms blocks. The ALSA default alias failed to open on this desktop, so the
 test exercised the PipeWire fallback. X11 and native Wayland walkthroughs
 passed. NVML and battery power transitions were outside this verification.
+
+## Smooth pacing follow-up on Arch
+
+The 0.1.0 schedule ran the next timer from the start of the previous draw.
+It also combined an immediate frame-cost division with an adaptive cap
+updated on telemetry delivery. The new schedule carries a deadline forward
+and skips elapsed slots. A render-only budget uses an averaged cost and
+requires sustained pressure or headroom before changing rates. Eco and
+Balanced retain 3 and 9 ms per second. Smooth now has 32 ms per second and
+remains capped at 30 fps. The low-power, minimized and Pocket paths keep
+their existing limits and sampling rules.
+
+The compositor-level comparison used a 1288×761 Mochida window on KDE
+Wayland, on the same Ryzen 7 260 machine. The two releases were sampled
+without capture for 14 seconds and with the same PipeWire and NVENC setup
+for 13 seconds. The window-capture intervals below omit the first five
+seconds of each encoded take. CPU is a share of one core.
+
+| Smooth, same capture setup | 0.1.0 | 0.1.1 |
+| --- | ---: | ---: |
+| Capture delivery | 14.89 fps | 30.00 fps |
+| Capture interval p50 / p95 / p99 | 67 / 83 / 84 ms | 33 / 34 / 34 ms |
+| Capture gaps over 50 ms | 130 | 0 |
+| App work p50 / p95 / p99, whole measurement log | 0.758 / 1.290 / 2.055 ms | 0.699 / 0.978 / 1.708 ms |
+| App CPU without capture | 2.64% | 4.36% |
+| App RSS at end without capture | 26.91 MiB | 27.16 MiB |
+| App CPU with capture | 3.00% | 4.23% |
+| Recorder CPU with capture | 5.00% | 9.69% |
+
+In a separate nested Wayland idle comparison at 1280×720, the new build
+submitted 600 frames in 20 seconds with zero missed scheduling slots.
+Application submit intervals were 33.334 / 33.369 / 33.385 ms at
+p50 / p95 / p99. App CPU was 4.65% of a core and median RSS was 26.03 MiB.
+The preceding nested run used 2.85% of a core and 25.97 MiB.
+
+On native KDE, 53 app intervals overlapped collection. Their p95 was
+38.45 ms, compared with 38.42 ms outside collection. User-input latency
+from the app's event handler to submission was 12.77 / 31.26 / 32.76 ms
+at p50 / p95 / p99 across 12 events. That small sample covers the app
+pipeline. The renderer submitted asynchronously, and the capture table
+uses PipeWire buffer timestamps to report compositor-side cadence.
+
+Collect per-frame and sampler timing with `MOCHIDA_FRAME_TIMING=1`.
+Summarize the log and window capture with `python3 scripts/pacing.py --log
+frames.log --capture take.mkv`. Each motion take is retained separately.
+Static panels and Pocket have different update cadences by design.

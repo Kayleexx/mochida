@@ -548,7 +548,7 @@ impl Stage {
         art::sprite(p.kind, seed, frame, sleep, mood)
     }
 
-    fn field(&mut self, b: &mut Canvas) {
+    fn field(&mut self, b: &mut Canvas, ms: u64) {
         self.refresh_lookup();
         let z = self.zoom;
         let span = (b.w / z, b.h / z);
@@ -623,7 +623,6 @@ impl Stage {
             b.touch(0, 0, b.w, b.h);
         }
         self.part(6, started);
-        let ms = self.ms();
         let fixed = self.cfg.reduced_motion || self.replay;
         let ambient = std::time::Instant::now();
         if !fixed && !self.cfg.low_power {
@@ -639,9 +638,6 @@ impl Stage {
         self.part(7, ambient);
         self.landmarks(b, (mx - ox * z, my - oy * z), z);
         let walk = std::time::Instant::now();
-        if !fixed && !self.historical() {
-            self.world.simulate(ms);
-        }
         let actors = self.world.display(ms, fixed);
         crate::world::trace_frame(ms, &actors, self.historical());
         self.part(2, walk);
@@ -844,7 +840,12 @@ impl Stage {
             b.text(l + 6, y + 5, &s, INK)
         }
     }
+    #[cfg(test)]
     pub(super) fn draw(&mut self, b: &mut Canvas) {
+        self.draw_scene(b, self.ms());
+    }
+
+    pub(super) fn draw_scene(&mut self, b: &mut Canvas, ms: u64) {
         self.hits.clear();
         if self.companion {
             self.input.compact = self.pocket_target();
@@ -879,7 +880,7 @@ impl Stage {
             return;
         }
         let started = std::time::Instant::now();
-        self.field(b);
+        self.field(b, ms);
         self.part(0, started);
         if self.zen {
             // Zen keeps the village and drops everything else; one small,

@@ -378,6 +378,12 @@ pub fn explain(s: &Sample, recent: &[&Sample]) -> Vec<Finding> {
     result
 }
 
+/// Shared clock for correlating frame diagnostics with the collector.
+pub(crate) fn monotonic_us() -> i64 {
+    let at = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    at.tv_sec * 1_000_000 + at.tv_nsec / 1_000
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
