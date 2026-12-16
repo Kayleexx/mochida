@@ -16,6 +16,11 @@ fn preference_levels_reach_the_same_worker_immediately() -> Result<()> {
     Arc::make_mut(&mut ui.sample).weather = "Rain".into();
     ui.key('s');
     assert_eq!(levels(), [30, 50, 1, 0]);
+    ui.open(Tab::Options);
+    ui.key('w');
+    assert_eq!(levels(), [30, 50, 0, 0]);
+    ui.key('w');
+    assert_eq!(levels(), [30, 50, 1, 0]);
     ui.open(Tab::Preferences);
     ui.row = 8;
     ui.activate();

@@ -1,8 +1,8 @@
 # Frame pacing and the final Linux pass
 
-This is the measurement and root-cause record for the last refinement before the
-cross-platform port. Everything below is from this VM (4 vCPU, Ubuntu 24.04,
-Xvfb, ~300 owned `sleep` children) unless a row says otherwise.
+The first measurements use a 4 vCPU Ubuntu 24.04 VM with Xvfb and about 300
+harness-owned `sleep` children. Later sections identify the Arch desktop and
+the exact workload where the setup differs.
 
 ## What was actually slow
 
@@ -352,10 +352,8 @@ config, `scripts/churn.py` spawning and killing real children from six distinct
 binaries so families arrive, grow, merge and exit, care interactions and panel
 switches, a frame capture for the video and the trace for the verdict.
 
-A 200-second run with continuous churn reports no unexplained appearances, no
-unexplained disappearances and no teleports; it still reports a few short
-standing overlaps between two creatures walking out on neighbouring rows. That
-residue is a known defect, not a pass.
+The earlier churn run found standing overlaps between bodies walking out on
+neighbouring rows. The launch measurements below give the updated result.
 
 ## measured on the reference desktop (native Wayland)
 
@@ -371,7 +369,7 @@ The audio numbers come from capturing the machine's own sink monitor while the
 village rang its bell, which is also how the fix for a broken ALSA `default`
 alias was found and verified.
 
-## standing-overlap residue on the release revision
+## standing overlaps before launch
 
 The 200 s churn recording on `ecaa93b` (release profile) reports 57 problems:
 56 pairs of bodies standing on each other for roughly a second, and one body
@@ -381,3 +379,36 @@ was implemented three ways (row reservations, visible waiting queues, exact
 route booking with segment-distance checks) and measured: the first two left the
 count unchanged or worse, and the third raised it to 2,325 because the waiting
 queue itself became the pile. The class stays open and documented.
+
+
+## Launch qualification on Arch
+
+The Ryzen 7 260 / Radeon 780M desktop ran locked release builds with Rust
+1.96.1. For the frame-pacing comparison, the two candidates ran for 25 s each
+in the same nested native Wayland session at 1280×720 with sound off. A separate
+Xvfb harness was churning owned children on the same machine. CPU is a share
+of one logical core. Frame time is the median of the steady 32-frame blocks'
+p50 values.
+
+| build | live processes | ambient fps | frame time | CPU | median RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| before the pacing change | 554 | 7.75 | 724 µs | 2.56% | 26.97 MiB |
+| launch | 557 | 12.0 | 689 µs | 2.84% | 27.12 MiB |
+
+Balanced now allocates 9 ms of one core per second to ambient frames,
+up from 6 ms. Eco and Smooth keep their existing budgets. The release
+benchmark at 550 live processes measured procfs and lifecycle collection at
+7.60 ms p50 and 55.77 ms p95. Stage timing showed ordinary single-digit
+millisecond samples and intermittent identity and collection spikes.
+
+The initial launch candidate's 200 s trace checked 1,139 rendered frames and
+54,113 body-frames across 989 identities with zero continuity defects. The
+seeded churn test and the six intentional-failure checker fixtures passed.
+The private-display audit passed all 57 stops.
+
+The default hardware sink showed an active PipeWire ALSA stream. The isolated
+PipeWire capture measured the ambient bed at −32.5 dBFS peak and the four care
+effects at −18.3 to −14.2 dBFS peak. The background segment had no silent
+20 ms blocks. The ALSA default alias failed to open on this desktop, so the
+test exercised the PipeWire fallback. X11 and native Wayland walkthroughs
+passed. NVML and battery power transitions were outside this verification.

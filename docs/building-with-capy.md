@@ -1,0 +1,87 @@
+# Building Mochida with Capy
+
+I am a Capy Ambassador. Capy was used to build Mochida. This account is based on
+the Capy worktree, its implementation notes and the Git history.
+
+## Capy implementation
+
+Capy worked in a repository checkout with a Linux cloud environment for builds
+and test harnesses and a paired Arch desktop for native Wayland and PipeWire
+checks. The work moved through pull requests. The final warm-audio and
+departure prototype was recovered from the Capy worktree at `99309d2`.
+
+The recovered notes record these prompt excerpts.
+
+- “Make the village feel alive: arrivals and departures should be visible, not
+  popping in and out.”
+- “The rain sound and the beeps are repetitive and unpleasant. Replace them with
+  short warm effects, make rain depend on weather, and keep music, ambience and
+  effects separate.”
+- “Resolve the remaining exit overlaps, using simple serialized departures if
+  necessary, then verify on my actual Arch machine.”
+- “Record the real workflow. Do not reconstruct or stage fake development.”
+
+Capy gave each body a stable identity and tracked arrivals, active residents and
+departures in rendered frames. Early checks missed bodies deleted to make space.
+The trace checker eventually required visible walks to the edge and exposed
+the remaining overlap. One attempt to reserve whole routes produced 2,325
+failures because waiting bodies bunched together.
+
+The desktop measurements also caught an expensive proportional-memory scan.
+Moving those reads to their own cadence brought ordinary scans from roughly
+85–93 ms to 5–12 ms on the reference machine. Capy captured the output sink and
+found an ALSA default that failed. The worker now tries ALSA default, PipeWire
+and PulseAudio. [Historical measurements](performance.md)
+
+## Codex launch pass
+
+Codex recovered Capy’s warm synthesis and ALSA fallback, then tightened the
+release behavior. Departing bodies stay where they were last drawn while
+waiting for an exit. Moving exits reserve rows through the edge of the picture.
+Terrain detours use their side of the village exclusively. Arrivals wait for a
+clear entrance and share a limit of 48 bodies with the creatures already in the
+field. Slow panel redraws advance up to three walking steps and keep a visible
+edge frame for departures. Codex also finished the rain fade,
+corrected when care actions play a sound, polished the first-run controls and verified sound on the Arch machine’s
+PipeWire output. A further listening and animation pass lowered the rain bed,
+removed the automatic sound preview, gave the audio buffer to ALSA’s device
+clock and increased Balanced’s frame budget. Care movements now begin from the
+position a reader actually sees.
+
+The showcase was captured from a release candidate in an isolated
+native Wayland session on Arch. It shows app use and carries the original
+instrumental *Meadow at Dusk*, added during editing.
+
+On Arch, the Balanced pacing change raised median ambient presentation from
+7.75 to 12.0 fps in a paired Wayland test. Process CPU moved from 2.56% to 2.84%
+of one core. The release benchmark scanned 550 live processes in 7.60 ms at
+p50. [Measurement setup and results](performance.md)
+
+## Reproduce locally
+
+Install the Linux build prerequisites from the README. Add `--offline` to
+the Cargo commands after fetching the locked dependencies.
+
+```sh
+cargo build --release --locked
+cargo build --no-default-features --locked
+MOCHIDA_STRESS=1 cargo test --locked churn_never_breaks
+python3 scripts/continuity_fixtures.py
+CAPTURE_FRAMES=0 bash scripts/record.sh /tmp/mochida-churn 200
+target/release/mochida benchmark
+python3 scripts/profile.py --wayland --mode gui --seconds 30 --target 0
+bash scripts/install.sh --no-build --prefix "$HOME/.local"
+```
+
+For PipeWire, monitor the default sink with `parec` while running the optional
+hardware test. The fixture plays each effect into the normal ALSA device
+selection and checks for playback errors.
+
+```sh
+parec --device="$(pactl get-default-sink).monitor" --format=s16le \
+  --rate=48000 --channels=2 --raw > mochida-audio.raw
+```
+
+```sh
+MOCHIDA_AUDIO_HARDWARE_TEST=1 cargo test --locked every_effect_reaches_the_device
+```
