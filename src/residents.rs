@@ -237,7 +237,7 @@ impl Listing {
         let mut groups = Vec::new();
         let mut index = HashMap::new();
         for p in procs {
-            if self.mode == Mode::Services && !p.app.as_ref().is_some_and(|a| a.service.is_some()) {
+            if self.mode == Mode::Services && p.app.as_ref().is_none_or(|a| a.service.is_none()) {
                 if p.kind == 5 {
                     let mut header = Row::process(p, 0);
                     header.scope = Some("Kernel".into());

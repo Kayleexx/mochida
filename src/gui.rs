@@ -110,8 +110,8 @@ fn input_bypasses_ambient_guard_without_a_followup_frame() {
 #[test]
 fn the_ambient_rate_follows_the_measured_frame_cost() {
     let balanced = crate::config::Pace::Balanced.share_us();
-    assert_eq!(ambient_frames(30, 300, true, 30, balanced), 20);
-    assert_eq!(ambient_frames(30, 800, true, 30, balanced), 7);
+    assert_eq!(ambient_frames(30, 300, true, 30, balanced), 30);
+    assert_eq!(ambient_frames(30, 800, true, 30, balanced), 11);
     assert_eq!(
         ambient_frames(30, 5_000, true, 30, balanced),
         4,
@@ -1011,7 +1011,7 @@ impl ApplicationHandler for App {
         }
     }
     fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
-        if !self.window.as_ref().is_some_and(|w| w.id() == id) {
+        if self.window.as_ref().is_none_or(|w| w.id() != id) {
             self.pocket_event(el, id, event);
             return;
         }
@@ -1938,7 +1938,7 @@ impl Stage {
                 self.summary.clear();
                 self.request(Job::Summary)
             }
-            Tab::Guide => self.dismiss_guide(),
+            Tab::Guide | Tab::Help => self.dismiss_guide(),
             Tab::Dex => self.request(Job::Dex),
             Tab::Awards => self.request(Job::Awards),
             Tab::Diary => self.request(Job::Journal),
@@ -2071,7 +2071,7 @@ impl Stage {
             self.audio.set(
                 self.cfg.ambient,
                 self.cfg.effects,
-                self.trail.back().unwrap_or(&self.sample).weather == "Rain",
+                self.cfg.weather && self.trail.back().unwrap_or(&self.sample).weather == "Rain",
             )
         } else {
             self.audio.set(0, 0, false)
@@ -2514,6 +2514,8 @@ impl Stage {
         // They walk to the treat and eat it where it lies.
         self.world.gather(&near, (x, y), ms);
         self.invalidate();
+        #[cfg(feature = "audio")]
+        self.audio.cue(1);
         self.alert("Placed a treat. Residents may nibble it.");
     }
 
@@ -2532,6 +2534,8 @@ impl Stage {
             toy.y = at.1;
             toy.until = ms + crate::behaviour::TOY_MS;
             self.invalidate();
+            #[cfg(feature = "audio")]
+            self.audio.cue(2);
             return self.alert("Moved the ball.");
         }
         let id = self.village.next;
@@ -2563,6 +2567,8 @@ impl Stage {
         }
         self.world.gather(&playful, at, ms);
         self.invalidate();
+        #[cfg(feature = "audio")]
+        self.audio.cue(2);
         self.alert("Put down the ball.");
     }
 
@@ -2643,20 +2649,11 @@ impl Stage {
             self.village.tool = Tool::Inspect;
         } else if self.historical() {
             self.live()
+        } else {
+            self.dismiss_guide()
         }
     }
     fn action(&mut self, a: Action) {
-        // A sound belongs to the thing that happened, not to every click.
-        #[cfg(feature = "audio")]
-        if self.sound {
-            match a {
-                Action::Care(0) => self.audio.cue(0),
-                Action::Care(1) => self.audio.cue(1),
-                Action::Care(2) => self.audio.cue(2),
-                Action::Care(3) => self.audio.cue(3),
-                _ => {}
-            }
-        }
         match a {
             Action::Dismiss => self.dismiss_guide(),
             Action::Menu(k) => self.menu_key(k),
@@ -2929,20 +2926,17 @@ impl Stage {
                     (!self.cfg.reduced_motion && !self.cfg.low_power && !self.replay)
                         .then(|| (old, Instant::now()))
             }
-            'w' => self.cfg.weather = !self.cfg.weather,
+            'w' => {
+                self.cfg.weather = !self.cfg.weather;
+                self.sync_audio();
+            }
             'a' => self.cfg.adaptive = !self.cfg.adaptive,
             's' => {
                 if !self.silent {
                     self.sound = !self.sound;
                     self.sync_audio();
-                    // Turning sound on plays one note and says plainly whether
-                    // the machine played it: silence is never left unexplained.
                     if self.sound {
-                        #[cfg(feature = "audio")]
-                        match self.audio.test(3) {
-                            Some(why) => self.alert(why),
-                            None => self.alert("Sound on. A bell should have sounded."),
-                        }
+                        self.alert("Sound on. Use Preferences to adjust the levels.");
                     }
                 } else if cfg!(feature = "audio") {
                     self.alert("Sound disabled for this run")

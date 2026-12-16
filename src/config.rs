@@ -31,7 +31,7 @@ impl Pace {
     pub fn share_us(self) -> u64 {
         match self {
             Self::Eco => 3_000,
-            Self::Balanced => 6_000,
+            Self::Balanced => 9_000,
             Self::Smooth => 12_000,
         }
     }

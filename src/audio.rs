@@ -2,14 +2,14 @@ use alsa::pcm::{Access, Format, HwParams, PCM};
 use alsa::{Direction, ValueOr};
 use std::f64::consts::TAU;
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 const RATE: usize = 48_000;
 const FRAMES: usize = RATE / 100;
-const BLOCK: Duration = Duration::from_millis(10);
+const WAIT_MS: u32 = 20;
 /// How long each effect rings, in samples: a plucked note is short, the village
 /// bell is allowed to die away slowly.
 fn cue_len(kind: u8) -> usize {
@@ -39,10 +39,8 @@ struct Worker {
 #[derive(Default)]
 struct Controls {
     levels: AtomicU32,
-    cue: AtomicBool,
-    /// Which sound to strike: petting, a treat, the ball and the bell each have
-    /// their own note, so a reader can tell them apart with their eyes shut.
-    kind: AtomicU32,
+    /// Zero is idle. Other values encode one pending cue and its kind.
+    cue: AtomicU32,
     error: OnceLock<String>,
 }
 
@@ -64,7 +62,9 @@ impl Audio {
             startup_error: None,
         };
         (audio, move || {
-            controls.levels.load(Ordering::Acquire).to_le_bytes()
+            let mut levels = controls.levels.load(Ordering::Acquire).to_le_bytes();
+            levels[3] = controls.cue.load(Ordering::Acquire) as u8;
+            levels
         })
     }
 
@@ -93,21 +93,10 @@ impl Audio {
         {
             worker
                 .controls
-                .kind
-                .store(u32::from(kind), Ordering::Release);
-            worker.controls.cue.store(true, Ordering::Release);
+                .cue
+                .store(u32::from(kind) + 1, Ordering::Release);
             worker.handle.thread().unpark();
         }
-    }
-
-    /// Try to make a sound on the spot and say why if it cannot: the settings
-    /// panel offers this so an unavailable device is a sentence, not silence.
-    pub fn test(&mut self, kind: u8) -> Option<String> {
-        self.cue(kind);
-        if self.worker.is_none() && self.startup_error.is_none() {
-            return Some("Sound is off in the settings.".into());
-        }
-        self.error()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -176,7 +165,13 @@ fn tune(pcm: PCM) -> alsa::Result<PCM> {
     params.set_period_size_near(FRAMES as _, ValueOr::Nearest)?;
     params.set_buffer_size_near((4 * FRAMES) as _)?;
     pcm.hw_params(&params)?;
+    let buffer = params.get_buffer_size()?;
     drop(params);
+    let software = pcm.sw_params_current()?;
+    software.set_avail_min(FRAMES as _)?;
+    software.set_start_threshold(buffer.min((3 * FRAMES) as _))?;
+    pcm.sw_params(&software)?;
+    drop(software);
     Ok(pcm)
 }
 
@@ -186,7 +181,7 @@ fn run(controls: &Controls) -> Result<(), Box<dyn std::error::Error>> {
         if levels == 0 {
             return Ok(());
         }
-        if levels.to_le_bytes()[0] == 0 && !controls.cue.load(Ordering::Acquire) {
+        if levels.to_le_bytes()[0] == 0 && controls.cue.load(Ordering::Acquire) == 0 {
             thread::park();
             continue;
         }
@@ -200,56 +195,58 @@ fn play(pcm: &PCM, controls: &Controls) -> Result<(), Box<dyn std::error::Error>
     let io = pcm.io_i16()?;
     let mut synth = Synth::default();
     let mut samples = [0_i16; FRAMES * 2];
-    let mut deadline = Instant::now();
+    let buffer_frames = pcm.hw_params_current()?.get_buffer_size()?;
+    let mut tail_frames = 0;
     loop {
         let [ambient, effects, rain, _] = controls.levels.load(Ordering::Acquire).to_le_bytes();
         if ambient == 0 && effects == 0 {
             return Ok(());
         }
-        // A cue is taken even when only the bed is audible, so pressing a
-        // creature with effects muted does not leave a note waiting to fire
-        // the moment the effects are turned up again.
-        let cue = controls.cue.swap(false, Ordering::AcqRel);
-        if cue && effects != 0 {
-            synth.cue(controls.kind.load(Ordering::Acquire) as u8);
+        let cue = controls.cue.swap(0, Ordering::AcqRel);
+        if effects == 0 {
+            synth.voices.fill(Voice::default());
+        } else if cue != 0 {
+            synth.cue((cue - 1) as u8);
         }
-        if ambient == 0 && !synth.ringing() {
+        if ambient != 0 || synth.ringing() {
+            tail_frames = buffer_frames;
+        } else if tail_frames > 0 {
+            tail_frames -= FRAMES as alsa::pcm::Frames;
+        } else {
             return Ok(());
         }
         for frame in samples.as_chunks_mut::<2>().0 {
             frame.fill(synth.next(ambient, effects, rain != 0));
         }
         let mut remaining = samples.as_slice();
+        let deadline = Instant::now() + Duration::from_secs(2);
         while !remaining.is_empty() {
             if controls.levels.load(Ordering::Acquire) == 0 {
                 return Ok(());
             }
             match io.writei(remaining) {
-                Ok(0) => {}
-                Ok(n) => {
+                Ok(n) if n > 0 => {
                     remaining = &remaining[n * 2..];
                     continue;
                 }
-                Err(error) => {
-                    if std::io::Error::from_raw_os_error(error.errno()).kind()
-                        != ErrorKind::WouldBlock
-                    {
-                        pcm.recover(-error.errno(), true)?;
-                    }
-                }
+                Ok(_) => {}
+                Err(error) => recover(pcm, error)?,
             }
-            if deadline.elapsed() > Duration::from_secs(2) {
+            if Instant::now() >= deadline {
                 return Err("output stalled".into());
             }
-            thread::sleep(Duration::from_millis(2));
+            if let Err(error) = pcm.wait(Some(WAIT_MS)) {
+                recover(pcm, error)?;
+            }
         }
-        deadline += BLOCK;
-        let now = Instant::now();
-        if deadline > now {
-            thread::sleep(deadline - now);
-        } else if now.duration_since(deadline) > BLOCK {
-            deadline = now;
-        }
+    }
+}
+
+fn recover(pcm: &PCM, error: alsa::Error) -> alsa::Result<()> {
+    if std::io::Error::from_raw_os_error(error.errno()).kind() == ErrorKind::WouldBlock {
+        Ok(())
+    } else {
+        pcm.recover(-error.errno(), true)
     }
 }
 
@@ -263,9 +260,9 @@ struct Voice {
 }
 
 impl Voice {
-    /// Free before it has started and after it has finished.
+    /// A scheduled note occupies its slot until it finishes.
     fn busy(&self, frame: usize) -> bool {
-        frame >= self.start && frame < self.start + self.len
+        self.len != 0 && frame < self.start + self.len
     }
 }
 
@@ -278,6 +275,7 @@ struct Synth {
     noise: u32,
     wind: f64,
     hiss: f64,
+    rain_gain: f64,
     voices: [Voice; VOICES],
 }
 
@@ -288,14 +286,14 @@ impl Default for Synth {
             noise: 0x2f6e_2b6d,
             wind: 0.0,
             hiss: 0.0,
+            rain_gain: 0.0,
             voices: [Voice::default(); VOICES],
         }
     }
 }
 
 impl Synth {
-    /// Start the notes of one effect, oldest voice first, so a rapid reader
-    /// never silences the note that is already ringing.
+    /// Start the notes of one effect, replacing the oldest voice if full.
     fn cue(&mut self, kind: u8) {
         let notes: u8 = if kind == 1 { 2 } else { 1 };
         for note in 0..notes {
@@ -303,6 +301,13 @@ impl Synth {
                 .voices
                 .iter()
                 .position(|v| !v.busy(self.frame))
+                .or_else(|| {
+                    self.voices
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(_, v)| v.start)
+                        .map(|(i, _)| i)
+                })
                 .unwrap_or(0);
             let delay = usize::from(note) * RATE / 12;
             self.voices[slot] = Voice {
@@ -346,17 +351,14 @@ impl Synth {
             .wrapping_mul(1_664_525)
             .wrapping_add(1_013_904_223);
         let white = self.noise as i32 as f64 / i32::MAX as f64;
-        // Two poles: a deep one for the wind, a lighter one for the rain.
-        self.wind += 0.015 * (white - self.wind);
-        self.hiss += 0.22 * (white - self.hiss);
+        // Smooth the wind and rain separately. Keep the wet layer quiet and
+        // fade it over several weather frames.
+        self.wind += 0.004 * (white - self.wind);
+        self.hiss += 0.055 * (white - self.hiss);
         let t = self.frame as f64 / RATE as f64;
         let swell = (TAU * 0.07 * t).sin() * 0.5 + 0.5;
-        let breathe = (TAU * 0.027 * t).sin() * 0.5 + 0.5;
-        let mut bed = self.wind * (0.9 + 0.8 * swell) + 0.012 * (TAU * 110.0 * t).sin() * breathe;
-        if rain {
-            let patter = (TAU * 0.83 * t).sin() * 0.5 + 0.5;
-            bed += self.hiss * (0.045 + 0.028 * patter);
-        }
+        self.rain_gain += 0.000035 * (f64::from(rain) - self.rain_gain);
+        let bed = self.wind * (0.55 + 0.35 * swell) + self.rain_gain * self.hiss * 0.075;
         bed * ambient as f64 / 100.0
     }
 }
@@ -381,7 +383,8 @@ impl Voice {
             _ => 0.85,
         };
         let attack = (t / 0.005).min(1.0);
-        let env = attack * (-t / tau).exp();
+        let tail = ((self.len - index) as f64 / (0.045 * RATE as f64)).min(1.0);
+        let env = attack * tail * (-t / tau).exp();
         let note = |hz: f64| (TAU * hz * t).sin();
         let tone = match self.kind {
             // A pet: one warm plucked note, like a thumb on a kalimba.
@@ -393,9 +396,11 @@ impl Voice {
             }
             // The ball: a small pluck that falls in pitch as it drops.
             2 => {
-                let fall = (t / 0.18).min(1.0);
-                let hz = 760.0 - 200.0 * fall * fall;
-                note(hz) + 0.18 * note(hz * 2.01)
+                let glide = 0.18;
+                let fall = t.min(glide);
+                let cycles = 760.0 * fall - 200.0 * fall.powi(3) / (3.0 * glide * glide)
+                    + 560.0 * (t - fall);
+                (TAU * cycles).sin() + 0.18 * (TAU * cycles * 2.01).sin()
             }
             // The bell: tubular partials, inharmonic and slow to fade.
             _ => {
@@ -489,8 +494,10 @@ mod tests {
         synth.cue(1);
         assert_eq!(synth.voices.iter().filter(|v| v.len > 0).count(), 2);
         let first: Vec<_> = (0..RATE / 20).map(|_| synth.next(0, 100, false)).collect();
-        let second: Vec<_> = (0..RATE / 20).map(|_| synth.next(0, 100, false)).collect();
+        let second: Vec<_> = (0..RATE / 10).map(|_| synth.next(0, 100, false)).collect();
         assert!(first.iter().any(|&s| s != 0), "the first note sounds");
+        let delayed = synth.voices.iter().find(|v| v.kind == 1 && v.note == 1);
+        assert!(delayed.is_some_and(|v| v.sample(RATE / 10) != 0.0));
         assert!(second.iter().any(|&s| s != 0), "the second note follows");
         synth.cue(3);
         let silent: Vec<_> = (0..FRAMES).map(|_| synth.next(0, 0, false)).collect();

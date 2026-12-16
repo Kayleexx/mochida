@@ -1,42 +1,31 @@
-# Working on mochida
+# Working on Mochida
 
-This repository is developed with Capy, an agentic coding tool. The workflow,
-the prompts, the decisions and the measurements behind the current code are
-written down in [docs/building-with-capy.md](docs/building-with-capy.md).
+Mochida is a native Linux monitor with a read-only collector and an original
+pixel-art village. See [Building with Capy](docs/building-with-capy.md) for the
+implementation history and [performance notes](docs/performance.md) for the
+measurement setup.
 
-## Rules that hold for any change
+- Keep telemetry, identity evidence and cosmetic state distinct. Display `--`
+  for unavailable values and `?` for unverified values.
+- Keep collections bounded and dependencies minimal. Keep procfs, database and
+  network I/O out of paint callbacks. Preserve offline operation.
+- Use typed errors for recoverable failures. First-party Rust forbids unsafe
+  code, unwrap, expect and recoverable panics.
+- Preserve creature identity and motion across samples. Use frame traces to
+  check new lifecycle behavior.
 
-- Linux only for now. The collector, identity evidence and capability probes are
-  Linux-specific behind `cfg(target_os)`; a port needs real discovery, stable
-  identities and measured budgets before it can claim support.
-- Read only. mochida never signals, renames, pauses or stops a process.
-- No fabricated values. `--` means unavailable and `?` means unverified, and that
-  distinction is load-bearing in the UI and in the tests.
-- First-party code contains no `unsafe`, no `unwrap`, no `expect` and no
-  recoverable panics. Bounded allocations, no per-frame allocation in paint.
-- No audio files and no new dependencies without a defect that needs them. The
-  sound is synthesised; see [docs/audio.md](docs/audio.md).
-- Cross-platform work stays deferred.
-
-## Before you push
+Use the lockfile and add `--offline` when dependencies are cached.
 
 ```sh
-cargo test --offline
-cargo clippy --offline --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo build --release --offline
-cargo build --offline --no-default-features
+cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+cargo test --locked --workspace --all-features
+cargo test --locked --no-default-features
+cargo build --locked --release
+cargo build --locked --no-default-features
+MOCHIDA_STRESS=1 cargo test --locked churn_never_breaks
 ```
 
-CI runs the same four gates plus `scripts/audit.py` (walks every screen on a
-private display) and `scripts/gui.py` (the village harness). `scripts/record.sh
-OUT SECONDS` records the village under real churn and scores every frame with
-`scripts/continuity.py`; `MOCHIDA_STRESS=1 cargo test --offline churn_never_breaks`
-runs the same continuity checks deterministically.
-
-## Honesty rules for results
-
-- A green CI run is not evidence that a feature works; render it and look at it.
-- Numbers in the README come from a measured run on the machine named there.
-- Known defects stay written down. The standing-overlap residue recorded in
-  [docs/performance.md](docs/performance.md) is one of them.
+The Linux workflow also exercises the X11 and native Wayland windows and
+validates the packaged application. Run device checks on hardware when making
+a hardware support claim.

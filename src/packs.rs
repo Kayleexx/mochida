@@ -348,6 +348,23 @@ pub fn list(dir: &Path) -> Result<Vec<Pack>> {
     Ok(packs)
 }
 
+struct DirectoryLock<'a>(&'a OwnedFd);
+
+impl<'a> DirectoryLock<'a> {
+    fn acquire(fd: &'a OwnedFd) -> rustix::io::Result<Self> {
+        fs::flock(fd, fs::FlockOperation::NonBlockingLockExclusive)?;
+        Ok(Self(fd))
+    }
+}
+
+impl Drop for DirectoryLock<'_> {
+    fn drop(&mut self) {
+        // A concurrent spawn can inherit the descriptor until exec. Release
+        // the lock explicitly so that child cannot extend the critical section.
+        let _ = fs::flock(self.0, fs::FlockOperation::Unlock);
+    }
+}
+
 pub fn install(dir: &Path, path: &Path) -> Result<()> {
     let (parent, filename) = file_path(path)?;
     let text = read(&parent, filename)?.ok_or("pack not found")?;
@@ -356,7 +373,7 @@ pub fn install(dir: &Path, path: &Path) -> Result<()> {
         return Err("cannot replace a built-in pack".into());
     }
     let fd = directory(dir, true)?.ok_or("missing packs directory")?;
-    fs::flock(&fd, fs::FlockOperation::NonBlockingLockExclusive)?;
+    let _lock = DirectoryLock::acquire(&fd)?;
     if installed(&fd)?.len() >= MAX_INSTALLED {
         return Err("pack catalog full".into());
     }
@@ -389,7 +406,7 @@ pub fn remove(dir: &Path, id: &str) -> Result<()> {
         return Err("expected an installed pack ID".into());
     }
     let fd = directory(dir, false)?.ok_or("pack not found")?;
-    fs::flock(&fd, fs::FlockOperation::NonBlockingLockExclusive)?;
+    let _lock = DirectoryLock::acquire(&fd)?;
     let filename = format!("{id}.toml");
     if !regular_file(&fd, OsStr::new(&filename))? {
         return Err("pack not found".into());
@@ -405,7 +422,7 @@ pub fn activate(dir: &Path, id: Option<&str>) -> Result<()> {
     let Some(fd) = directory(dir, id.is_some())? else {
         return Ok(());
     };
-    fs::flock(&fd, fs::FlockOperation::NonBlockingLockExclusive)?;
+    let _lock = DirectoryLock::acquire(&fd)?;
     if let Some(id) = id {
         load(Some(&fd), id)?;
         write(&fd, OsStr::new(ACTIVE), id, true)

@@ -1,4 +1,4 @@
-"""Linux release sample. For GUI use xvfb-run -a; all child workloads are private."""
+"""Linux release sample on a native Wayland session or under Xvfb."""
 import argparse
 import os
 from pathlib import Path
@@ -12,9 +12,14 @@ parser=argparse.ArgumentParser()
 parser.add_argument("--seconds",type=int,default=30)
 parser.add_argument("--target",type=int,default=300)
 parser.add_argument("--watches",action="store_true")
+parser.add_argument("--wayland", action="store_true", help="use the current Wayland compositor")
 parser.add_argument("--bin",default="target/release/mochida")
 parser.add_argument("--mode",choices=["headless","gui","eco","pocket","burst","rest","all"],default="all")
 args=parser.parse_args()
+if args.wayland and not os.environ.get("WAYLAND_DISPLAY"):
+    parser.error("--wayland requires WAYLAND_DISPLAY")
+if args.wayland and args.mode == "rest":
+    parser.error("the rest scenario uses X11 input automation")
 hz=os.sysconf("SC_CLK_TCK")
 def count():
     return len(list(Path("/proc").glob("[0-9]*")))
@@ -30,7 +35,7 @@ def run(mode):
     with TemporaryDirectory() as d:
         flags={"headless":["--headless"],"gui":[],"eco":["--low-power"],"pocket":["--companion"],"burst":[],"rest":[]}
         env=dict(os.environ,XDG_CONFIG_HOME=d+"/conf",XDG_DATA_HOME=d,MOCHIDA_TIMING="1")
-        env.pop("WAYLAND_DISPLAY",None)
+        env.pop("DISPLAY" if args.wayland else "WAYLAND_DISPLAY", None)
         if args.watches:
             config=Path(d)/"conf/mochida/config.toml"
             config.parent.mkdir(parents=True)

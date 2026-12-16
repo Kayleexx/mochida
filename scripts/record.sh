@@ -52,6 +52,8 @@ while :; do
   esac
   if [ "$CAPTURE_FRAMES" = 1 ]; then
     import -display :95 -window root "$FR/$(printf 'f%05d.png' "$N")" 2>>"$OUT/grab.log"
+  else
+    sleep 0.05
   fi
   N=$((N+1))
 done

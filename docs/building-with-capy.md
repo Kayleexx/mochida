@@ -1,129 +1,84 @@
-# Building mochida with Capy
+# Building Mochida with Capy
 
-This is the record of how the Linux release of mochida was made with Capy, an
-agentic coding tool that runs a coding agent against a real machine: what was
-asked for, what the agent did, what broke, what was measured. It is written for
-someone who wants to reproduce the result or work this way themselves.
+I am a Capy Ambassador. Capy was used to build Mochida. This account is based on
+the Capy worktree, its implementation notes and the Git history.
 
-*Disclosure: I am a Capy Ambassador. Capy was used to build this project, and
-this document is part of that contribution. Everything below is the workflow as
-it actually ran, including the parts that failed.*
+## Capy implementation
 
-## The shape of the work
+Capy worked in a repository checkout with a Linux cloud environment for builds
+and test harnesses and a paired Arch desktop for native Wayland and PipeWire
+checks. The work moved through pull requests. The final warm-audio and
+departure prototype was recovered from the Capy worktree at `99309d2`.
 
-The agent runs in a sandbox with the repository checked out, a shell, a native
-test suite, and access to two machines: a cloud Linux box for building and
-recording, and a paired Arch desktop (Legion 5, Ryzen 7 260, Radeon 780M,
-PipeWire, KDE Wayland) for native verification. Work landed only through pull
-requests; nothing was pushed to `main` directly.
+The recovered notes record these prompt excerpts.
 
-## Prompts that shaped the release
-
-The prompts were plain language, one theme at a time, and each ended with a
-condition that had to be met rather than a task to tick off:
-
-- "Make the village feel alive: arrivals and departures should be visible, not
-  popping in and out."
-- "The rain sound and the beeps are repetitive and unpleasant. Replace them with
+- “Make the village feel alive: arrivals and departures should be visible, not
+  popping in and out.”
+- “The rain sound and the beeps are repetitive and unpleasant. Replace them with
   short warm effects, make rain depend on weather, and keep music, ambience and
-  effects separate."
-- "Resolve the remaining exit overlaps, using simple serialized departures if
-  necessary, then verify on my actual Arch machine."
-- "Record the real workflow. Do not reconstruct or stage fake development."
-- "Write the README in simple natural English with a genuine screenshot, the
-  measured cost, and an honest statement of what is still broken."
+  effects separate.”
+- “Resolve the remaining exit overlaps, using simple serialized departures if
+  necessary, then verify on my actual Arch machine.”
+- “Record the real workflow. Do not reconstruct or stage fake development.”
 
-The useful pattern: name the outcome and the evidence, not the diff. "Verify on
-my machine" produced different results from "make it work", because it forced a
-real PipeWire device and a real compositor into the loop.
+Capy gave each body a stable identity and tracked arrivals, active residents and
+departures in rendered frames. Early checks missed bodies deleted to make space.
+The trace checker eventually required visible walks to the edge and exposed
+the remaining overlap. One attempt to reserve whole routes produced 2,325
+failures because waiting bodies bunched together.
 
-## Setup
+The desktop measurements also caught an expensive proportional-memory scan.
+Moving those reads to their own cadence brought ordinary scans from roughly
+85–93 ms to 5–12 ms on the reference machine. Capy captured the output sink and
+found an ALSA default that failed. The worker now tries ALSA default, PipeWire
+and PulseAudio. [Historical measurements](performance.md)
+
+## Codex launch pass
+
+Codex recovered Capy’s warm synthesis and ALSA fallback, then tightened the
+release behavior. Departing bodies stay where they were last drawn while
+waiting for an exit. Each moving exit reserves its remaining row range on its
+side of the village until its body clears the picture. Nearby residents can
+step aside, and arrivals wait for capacity. Codex also finished the rain fade,
+corrected when care actions play a sound, polished the first-run controls and verified sound on the Arch machine’s
+PipeWire output. A further listening and animation pass lowered the rain bed,
+removed the automatic sound preview, gave the audio buffer to ALSA’s device
+clock and increased Balanced’s frame budget. Care movements now begin from the
+position a reader actually sees.
+
+The launch showcase was captured from the release executable in an isolated
+native Wayland session on Arch. It shows app use and carries the original
+instrumental *Meadow at Dusk*, added during editing.
+
+The launch trace checked 54,113 body-frames during 200 seconds of live process
+churn and reported zero continuity defects. The native Arch profile and
+benchmark setup are in the [performance notes](performance.md).
+
+## Reproduce locally
+
+Install the Linux build prerequisites from the README. Add `--offline` to
+the Cargo commands after fetching the locked dependencies.
 
 ```sh
-git clone https://github.com/Kayleexx/mochida && cd mochida
 cargo build --release --locked
-bash scripts/install.sh --prefix "$HOME/.local"
+cargo build --no-default-features --locked
+MOCHIDA_STRESS=1 cargo test --locked churn_never_breaks
+python3 scripts/continuity_fixtures.py
+CAPTURE_FRAMES=0 bash scripts/record.sh /tmp/mochida-churn 200
+target/release/mochida benchmark
+python3 scripts/profile.py --wayland --mode gui --seconds 30 --target 0
+bash scripts/install.sh --no-build --prefix "$HOME/.local"
 ```
 
-Arch needs `base-devel rust sqlite alsa-lib wayland libxkbcommon
-libxkbcommon-x11 libx11 libxcb libxi libxcursor libxrandr`; Debian/Ubuntu needs
-the `-dev` equivalents. The agent's own loop on every change was:
+For PipeWire, monitor the default sink with `parec` while running the optional
+hardware test. The fixture plays each effect into the normal ALSA device
+selection and checks for playback errors.
 
 ```sh
-cargo test --offline
-cargo clippy --offline --all-targets -- -D warnings
-cargo fmt --all -- --check
-cargo build --release --offline
+parec --device="$(pactl get-default-sink).monitor" --format=s16le \
+  --rate=48000 --channels=2 --raw > mochida-audio.raw
 ```
-
-## Implementation decisions worth keeping
-
-- **A stable body identity.** Creatures carry an id and an explicit
-  arriving/active/departing life, so a rendered frame can be checked against the
-  next one. That single decision is what made the continuity harness — and every
-  later conversation about overlap — possible.
-- **Roads, not lanes.** Bodies walk in and out along rows with a fixed spacing,
-  so a crowd leaves through a bounded set of doors instead of across the meadow.
-- **The synthesised sound.** No audio files: four voices and two filters in
-  `src/audio.rs`. See [audio.md](audio.md) for the recipe.
-- **Device fallback.** ALSA `default`, then `pipewire`, then `pulse`. On the
-  verification machine `default` was broken and the app was silent without it.
-- **Evidence over assertions.** `scripts/record.sh` records 200 s of real churn
-  and `scripts/continuity.py` scores every frame; `MOCHIDA_STRESS=1 cargo test
-  --offline churn_never_breaks` runs the same checks deterministically.
-
-## Debugging lessons
-
-- **A recorder is not a pass.** Early churn runs reported zero problems while
-  bodies were being deleted to make room. The checker was tightened to require
-  that a body leaves by walking off the picture, and the defect appeared
-  immediately.
-- **Fix the whole class, not the symptom.** Corridor ownership for leaving
-  creatures was implemented three ways: row reservations, then visible waiting
-  queues, then full route booking with segment-distance checks. The first two
-  left the overlap count unchanged or worse, the third raised it to 2,325
-  problems because the queue itself became the pile. It was reverted, and the
-  residue is documented instead of hidden.
-- **Measure on the machine you named.** The desktop reported 3.0% of one core
-  and 31 MiB; the VM said 2.4% and 25 MiB for the same build. Both are true and
-  they are not the same number.
-- **Listen, do not assume.** The audio path was "available" in the capability
-  report while nothing came out of the speakers. Capturing the sink monitor
-  while the app rang its bell turned that into a fix.
-
-## Measured results (release, ecaa93b/45d0d87)
-
-| what | value |
-| --- | ---: |
-| CPU, village open, Arch desktop, Wayland | 3.0% of one core |
-| resident memory | 31.1 MiB steady |
-| processes observed | 480-488 |
-| test suite | 251 tests |
-| 200 s churn recording | 57 problems in 63,442 body-frames, all standing overlaps |
-| unexplained appearances, disappearances, teleports | 0 |
-| bell measured at the device | -5.9 dB peak against a -26.5 dB bed |
-
-## Reproducing it
 
 ```sh
-cargo test --offline                                  # unit and integration tests
-MOCHIDA_STRESS=1 cargo test --offline churn_never_breaks   # deterministic continuity
-bash scripts/record.sh "$HOME/village" 200            # 200 s recording + frame check
-python3 scripts/continuity.py "$HOME/village/frames.jsonl"
-mochida doctor --report                               # what this machine can offer
+MOCHIDA_AUDIO_HARDWARE_TEST=1 cargo test --locked every_effect_reaches_the_device
 ```
-
-On a real desktop, verify sound with the sink monitor:
-
-```sh
-pactl get-default-sink                                 # e.g. alsa_output.pci-...
-parec --device="$(pactl get-default-sink).monitor" --format=s16le --rate=48000 \
-      --channels=2 --raw > bell.raw &                 # press / in mochida meanwhile
-```
-
-## What is still open
-
-The standing-overlap residue: in 200 s of heavy churn, about 0.1% of body-frames
-contain two creatures drawn on the same ground for roughly a second. It is a
-visual defect, not a correctness one, and [performance.md](performance.md)
-records what was tried.

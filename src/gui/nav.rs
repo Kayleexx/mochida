@@ -226,21 +226,17 @@ impl Stage {
         if self.replay {
             self.rail(b);
         } else if !self.historical() && self.welcome {
-            // A short walkthrough, not a manual: three things to try, and one
-            // way to ask for the full reference if it is wanted.
-            let w = 356.min(b.w - 16);
+            let w = 256.min(b.w - 16);
             let x = 7;
-            let y = h - 86;
-            b.panel(x, y, w, 62, MILK);
-            b.bold(x + 8, y + 6, "New here? Three things to try", INK);
-            b.text(x + 8, y + 19, "Click a creature to see what it is.", MOSS);
+            let y = h - 104;
+            b.panel(x, y, w, 80, MILK);
+            b.bold(x + 8, y + 6, "Welcome to the village", INK);
+            b.text(x + 8, y + 19, "Click a creature to inspect it.", MOSS);
             b.text(x + 8, y + 31, "O opens pet, treat, ball and bell.", MOSS);
-            b.text(x + 8, y + 43, "?  shows every shortcut, grouped.", MOSS);
-            // Anywhere on the card closes it; the two buttons below are pushed
-            // after this, so they still win their own corners.
-            self.hit(x, y, w, 62, Action::Dismiss);
-            let got = self.button(b, x + w - 96, y + 38, "Got it", Action::Dismiss, MINT);
-            self.button(b, got, y + 38, "Keys", Action::Open(Tab::Help), PAPER);
+            b.text(x + 8, y + 43, "? opens the keyboard shortcuts.", MOSS);
+            self.hit(x, y, w, 80, Action::Dismiss);
+            let got = self.button(b, x + 8, y + 56, "Got it", Action::Dismiss, MINT);
+            self.button(b, got, y + 56, "Keys", Action::Open(Tab::Help), PAPER);
         }
     }
     fn rail(&mut self, b: &mut Canvas) {
