@@ -99,6 +99,61 @@ pub struct Mind {
     pub next: u64,
     pub mood: u8,
     pub mood_until: u64,
+    /// Walking pace for this stretch, in pixels per second.
+    pub pace: f32,
+}
+
+/// How hard a resident may change its speed, in pixels per second squared.
+pub const ACCEL: f32 = 150.0;
+
+/// Fraction of a walk covered after `t` seconds: accelerate, cruise, decelerate.
+/// Never exceeds one, and never runs ahead of a walk of that length.
+pub fn profile(distance: f32, t: f32, pace: f32, accel: f32) -> f32 {
+    if distance <= 0.0 || t <= 0.0 {
+        return 0.0;
+    }
+    let pace = pace.max(1.0);
+    let accel = accel.max(1.0);
+    let to_cruise = pace / accel;
+    let cruise_need = accel * to_cruise * to_cruise;
+    let (to_cruise, total) = if cruise_need <= distance {
+        (to_cruise, 2.0 * to_cruise + (distance - cruise_need) / pace)
+    } else {
+        let peak = (distance * accel).sqrt();
+        (peak / accel, 2.0 * peak / accel)
+    };
+    let t = t.min(total);
+    let covered = if t <= to_cruise {
+        0.5 * accel * t * t
+    } else if 2.0 * to_cruise >= total {
+        // Triangular: the second half is the mirror of the first.
+        let left = total - t;
+        distance - 0.5 * accel * left * left
+    } else {
+        let cruise = (distance - accel * to_cruise * to_cruise) / pace;
+        if t - to_cruise <= cruise {
+            0.5 * accel * to_cruise * to_cruise + pace * (t - to_cruise)
+        } else {
+            distance - 0.5 * accel * (total - t).max(0.0).powi(2)
+        }
+    };
+    (covered / distance).clamp(0.0, 1.0)
+}
+
+/// How long a walk of this length takes at this pace.
+pub fn walk_ms(from: (i32, i32), to: (i32, i32), pace: f32) -> u64 {
+    let dx = (to.0 - from.0) as f32;
+    let dy = (to.1 - from.1) as f32;
+    let distance = (dx * dx + dy * dy).sqrt();
+    let pace = pace.max(1.0);
+    let to_cruise = pace / ACCEL;
+    let cruise_need = ACCEL * to_cruise * to_cruise;
+    let seconds = if cruise_need <= distance {
+        2.0 * to_cruise + (distance - cruise_need) / pace
+    } else {
+        2.0 * (distance * ACCEL).sqrt() / ACCEL
+    };
+    (seconds * 1000.0).round() as u64
 }
 
 impl Default for Mind {
@@ -112,6 +167,7 @@ impl Default for Mind {
             next: 0,
             mood: 0,
             mood_until: 0,
+            pace: 0.0,
         }
     }
 }
@@ -129,6 +185,7 @@ impl Mind {
             routine: Routine::Idle,
             mood: 0,
             mood_until: 0,
+            pace: 0.0,
         }
     }
 
@@ -142,28 +199,33 @@ impl Mind {
         if now < self.mood_until { self.mood } else { 0 }
     }
 
-    /// Interpolated cosmetic position at `now`, clamped inside the segment so a
-    /// long pause cannot teleport a resident across the village.
+    /// Cosmetic position at `now`, from a distance-limited walk with bounded
+    /// acceleration: a resident eases away, holds a walking pace that depends on
+    /// how far it has to go and how busy it is, then eases to a stop. It is a
+    /// function of elapsed time only, so a slow frame cannot make a step longer
+    /// than the walk allows.
     pub fn position(&self, now: u64, _home: (i32, i32)) -> (i32, i32) {
-        // A stationary routine holds the position it decided from; it never
-        // snaps back to the placement anchor.
         let Some(target) = self.target else {
             return self.from;
         };
-        let span = self.until.saturating_sub(self.start);
-        if span == 0 || now <= self.start {
+        if now <= self.start {
             return self.from;
         }
-        if now >= self.until {
+        let dx = (target.0 - self.from.0) as f32;
+        let dy = (target.1 - self.from.1) as f32;
+        let distance = (dx * dx + dy * dy).sqrt();
+        if distance < 0.5 {
             return target;
         }
-        // Ease in and out, so a resident accelerates away and settles instead
-        // of changing direction at a constant speed.
-        let t = (now - self.start) as f32 / span as f32;
-        let t = t * t * (3. - 2. * t);
+        let travelled = profile(
+            distance,
+            (now - self.start) as f32 / 1000.0,
+            self.pace,
+            ACCEL,
+        );
         (
-            self.from.0 + ((target.0 - self.from.0) as f32 * t).round() as i32,
-            self.from.1 + ((target.1 - self.from.1) as f32 * t).round() as i32,
+            self.from.0 + (dx * travelled).round() as i32,
+            self.from.1 + (dy * travelled).round() as i32,
         )
     }
 
@@ -274,6 +336,7 @@ pub fn decide(
         next: until.saturating_add(stagger(seed, now / 1_000)),
         mood,
         mood_until,
+        pace: 0.0,
     }
 }
 
@@ -436,21 +499,32 @@ mod tests {
 
     #[test]
     fn positions_are_clamped_inside_the_segment() {
+        let walk = walk_ms((400, 300), (500, 400), 30.0);
         let mind = Mind {
             routine: Routine::Wander,
             target: Some((500, 400)),
             from: (400, 300),
             start: 1_000,
-            until: travel_ms((400, 300), (500, 400)) + 1_000,
+            until: walk + 1_000,
             next: u64::MAX,
             mood: 0,
             mood_until: 0,
+            pace: 30.0,
         };
         assert_eq!(mind.position(0, (0, 0)), (400, 300));
         assert_eq!(mind.position(u64::MAX, (0, 0)), (500, 400));
         let mid = mind.position((1_000 + mind.until) / 2, (0, 0));
         assert!(mid.0 > 400 && mid.0 < 500 && mid.1 > 300 && mid.1 < 400);
-        assert!(travel_ms((0, 0), (900, 900)) <= 6_000);
+        // A walk never runs ahead of itself, however long the gap between two
+        // frames: two seconds of a slow walk cannot cover a fast one's ground.
+        let slow = Mind { pace: 12.0, ..mind };
+        let after = slow.position(1_000 + 2_000, (0, 0));
+        let covered = (after.0 - 400).abs() + (after.1 - 300).abs();
+        assert!(
+            covered <= 40,
+            "a slow walk covers {covered} px in two seconds"
+        );
+        assert!(walk_ms((0, 0), (20, 20), 60.0) < walk_ms((0, 0), (900, 900), 60.0));
         assert!(travel_ms((0, 0), (0, 0)) >= 700);
     }
 

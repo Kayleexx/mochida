@@ -30,30 +30,7 @@ fn wave(x: i32, scale: i32, amplitude: i32) -> i32 {
 }
 
 fn river(y: i32) -> (i32, i32) {
-    let points = [
-        (250, 494, 4),
-        (267, 505, 7),
-        (280, 538, 12),
-        (295, 571, 17),
-        (312, 553, 20),
-        (329, 554, 23),
-        (356, 591, 26),
-        (372, 615, 29),
-        (392, 616, 33),
-        (416, 671, 42),
-        (441, 785, 53),
-    ];
-    for pair in points.windows(2) {
-        let [(a, x, r), (b, u, s)] = [pair[0], pair[1]];
-        if y <= b {
-            let t = (y - a) as f64 / (b - a) as f64;
-            return (
-                x + ((u - x) as f64 * t).round() as i32,
-                r + (s - r) * (y - a) / (b - a),
-            );
-        }
-    }
-    (785, 53)
+    crate::terrain::river(y)
 }
 
 fn trail(y: i32) -> i32 {
@@ -1316,6 +1293,34 @@ mod tests {
         assert_ne!(day[162 * 960 + 363], night[162 * 960 + 363]);
         assert_eq!(day[450 * 960..], night[450 * 960..]);
         assert!(day.iter().zip(&night).filter(|(a, b)| a != b).count() > 960 * 400);
+    }
+
+    #[test]
+    fn animation_frames_share_one_baseline() {
+        for kind in 0..=8u8 {
+            let mut feet = Vec::new();
+            for frame in 0..4u8 {
+                let image = sprite(kind, 7, frame, false, 0);
+                let mut bottom = 0;
+                let mut top = 24;
+                for y in 0..24 {
+                    for x in 0..24 {
+                        if image[(y * 24 + x) as usize] != 0 {
+                            bottom = bottom.max(y);
+                            top = top.min(y);
+                        }
+                    }
+                }
+                feet.push((top, bottom));
+            }
+            let lowest = feet.iter().map(|f| f.1).max().unwrap_or(0);
+            for (frame, (top, bottom)) in feet.iter().enumerate() {
+                assert!(
+                    lowest - bottom <= 2,
+                    "kind {kind} frame {frame} stands {top}..{bottom} with the rest at {feet:?}"
+                );
+            }
+        }
     }
 
     #[test]

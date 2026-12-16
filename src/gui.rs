@@ -2443,6 +2443,11 @@ impl Stage {
             .cosmetic(ms, self.cfg.reduced_motion, id)
             .unwrap_or((0, 0));
         self.world.react(id, 1, ms, 1_800);
+        // It comes to the hand that pets it rather than only smiling from where
+        // it happened to stand.
+        if let Some(aim) = self.pointer_landscape() {
+            self.world.gather(&[id], aim, ms);
+        }
         for n in 0..2u64 {
             crate::behaviour::push_mote(
                 &mut self.village.motes,
@@ -2457,7 +2462,7 @@ impl Stage {
         }
         self.invalidate();
         #[cfg(feature = "audio")]
-        self.audio.cue();
+        self.audio.cue(0);
         let name = self
             .sample
             .procs
@@ -2499,13 +2504,15 @@ impl Stage {
                     .cosmetic(self.ms(), reduced, p.id)
                     .map(|at| (p.id, at))
             })
-            .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 60))
-            .take(2)
+            .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 130))
+            .take(3)
             .map(|(id, _)| id)
             .collect();
-        for id in near {
-            self.world.react(id, 2, ms, 2_400);
+        for id in &near {
+            self.world.react(*id, 2, ms, 3_600);
         }
+        // They walk to the treat and eat it where it lies.
+        self.world.gather(&near, (x, y), ms);
         self.invalidate();
         self.alert("Placed a treat. Residents may nibble it.");
     }
@@ -2547,13 +2554,14 @@ impl Stage {
                     .cosmetic(ms, reduced, p.id)
                     .map(|pos| (p.id, pos))
             })
-            .filter(|(_, pos)| crate::behaviour::near(*pos, at, 90))
+            .filter(|(_, pos)| crate::behaviour::near(*pos, at, 150))
             .take(3)
             .map(|(id, _)| id)
             .collect();
-        for id in playful {
-            self.world.react(id, 1, ms, 2_600);
+        for id in &playful {
+            self.world.react(*id, 1, ms, 3_600);
         }
+        self.world.gather(&playful, at, ms);
         self.invalidate();
         self.alert("Put down the ball.");
     }
@@ -2599,7 +2607,7 @@ impl Stage {
         self.village.gather = Some((Instant::now(), at, ids));
         self.invalidate();
         #[cfg(feature = "audio")]
-        self.audio.cue();
+        self.audio.cue(3);
         self.alert("You rang the bell. A few residents wander over.");
     }
 
@@ -2638,9 +2646,16 @@ impl Stage {
         }
     }
     fn action(&mut self, a: Action) {
+        // A sound belongs to the thing that happened, not to every click.
         #[cfg(feature = "audio")]
         if self.sound {
-            self.audio.cue()
+            match a {
+                Action::Care(0) => self.audio.cue(0),
+                Action::Care(1) => self.audio.cue(1),
+                Action::Care(2) => self.audio.cue(2),
+                Action::Care(3) => self.audio.cue(3),
+                _ => {}
+            }
         }
         match a {
             Action::Dismiss => self.dismiss_guide(),
@@ -2919,7 +2934,16 @@ impl Stage {
             's' => {
                 if !self.silent {
                     self.sound = !self.sound;
-                    self.sync_audio()
+                    self.sync_audio();
+                    // Turning sound on plays one note and says plainly whether
+                    // the machine played it: silence is never left unexplained.
+                    if self.sound {
+                        #[cfg(feature = "audio")]
+                        match self.audio.test(3) {
+                            Some(why) => self.alert(why),
+                            None => self.alert("Sound on. A bell should have sounded."),
+                        }
+                    }
                 } else if cfg!(feature = "audio") {
                     self.alert("Sound disabled for this run")
                 } else {

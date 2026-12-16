@@ -156,7 +156,7 @@ impl Stage {
                     if self.cfg.low_power {
                         "Eco"
                     } else if self.slow && self.cfg.adaptive {
-                        "Guard"
+                        "Fewer frames"
                     } else {
                         "Normal"
                     }
@@ -226,15 +226,21 @@ impl Stage {
         if self.replay {
             self.rail(b);
         } else if !self.historical() && self.welcome {
-            let a = self.button(
-                b,
-                7,
-                h - 54,
-                "New here?  Field notes",
-                Action::Open(Tab::Guide),
-                GOLD,
-            );
-            self.button(b, a, h - 54, "X", Action::Dismiss, PAPER);
+            // A short walkthrough, not a manual: three things to try, and one
+            // way to ask for the full reference if it is wanted.
+            let w = 356.min(b.w - 16);
+            let x = 7;
+            let y = h - 86;
+            b.panel(x, y, w, 62, MILK);
+            b.bold(x + 8, y + 6, "New here? Three things to try", INK);
+            b.text(x + 8, y + 19, "Click a creature to see what it is.", MOSS);
+            b.text(x + 8, y + 31, "O opens pet, treat, ball and bell.", MOSS);
+            b.text(x + 8, y + 43, "?  shows every shortcut, grouped.", MOSS);
+            // Anywhere on the card closes it; the two buttons below are pushed
+            // after this, so they still win their own corners.
+            self.hit(x, y, w, 62, Action::Dismiss);
+            let got = self.button(b, x + w - 96, y + 38, "Got it", Action::Dismiss, MINT);
+            self.button(b, got, y + 38, "Keys", Action::Open(Tab::Help), PAPER);
         }
     }
     fn rail(&mut self, b: &mut Canvas) {

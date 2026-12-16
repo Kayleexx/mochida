@@ -26,5 +26,6 @@ pub mod residents;
 mod runtime;
 pub mod system;
 pub mod telemetry;
+pub mod terrain;
 pub mod watch;
 pub mod world;
