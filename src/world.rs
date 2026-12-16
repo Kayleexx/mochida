@@ -6,7 +6,7 @@ const LIVE: usize = 36;
 /// Bodies the cosmetic layer keeps room for: the living population plus the
 /// ones still walking out of it. Every body in the village is stepped and drawn,
 /// so nothing can be left standing in a frame without being kept apart.
-const BODIES: usize = LIVE * 2;
+const BODIES: usize = LIVE + 12;
 /// How much ground a body keeps clear around the spot it has claimed.
 const RESERVE: i32 = 22;
 /// The closest two bodies may stand, in either axis, before one of them makes
@@ -92,6 +92,10 @@ struct Resident {
     phase: f32,
     leader: Option<(u64, i32)>,
     life: Life,
+    /// A route that may detour around terrain owns the whole exit side.
+    wide_exit: bool,
+    /// Set when a prior frame showed the body at the edge of the village.
+    exit_seen: bool,
     mind: Mind,
     /// Where the body was actually drawn last, so the next frame can only be a
     /// walking step away: nothing ever snaps across the meadow.
@@ -447,7 +451,7 @@ fn free_lane(taken: &[(bool, i32)], left: bool, want: i32) -> Option<i32> {
 
 /// Prefer a straight walk on the body's own row, then the nearest dry
 /// diagonal to the edge. The bridge and cave floor can both carry a walk.
-fn exit_target(from: (i32, i32), left: bool) -> (i32, i32) {
+fn exit_target(from: (i32, i32), left: bool) -> ((i32, i32), bool) {
     use crate::terrain::{CAVE_BOTTOM, GRASS_TOP, W, offstage, standable};
     let range = (GRASS_TOP + 6)..=(CAVE_BOTTOM - 6);
     let direct = offstage(from.1, left);
@@ -456,20 +460,21 @@ fn exit_target(from: (i32, i32), left: bool) -> (i32, i32) {
             if !range.contains(&y) {
                 continue;
             }
-            let dx = direct.0 - from.0;
+            let dx = (direct.0 - from.0).abs();
             if dx == 0 {
-                return direct;
+                return (direct, false);
             }
             let columns = if left { 0..=from.0 } else { from.0..=W - 1 };
             if columns.filter(|x| (0..W).contains(x)).all(|x| {
-                let row = from.1 + (x - from.0) * (y - from.1) / dx;
+                let rise = (x - from.0).abs() * (y - from.1);
+                let row = from.1 + (rise + rise.signum() * (dx / 2)) / dx;
                 standable(x, row)
             }) {
-                return (direct.0, y);
+                return ((direct.0, y), false);
             }
         }
     }
-    direct
+    (direct, true)
 }
 
 fn pick_spot(kind: u8, seed: u64, taken: &HashSet<(i32, i32)>) -> (i32, i32) {
@@ -573,6 +578,8 @@ impl Resident {
             phase: (seed % 1000) as f32 / 1000.0,
             leader: None,
             life: Life::Active,
+            wide_exit: false,
+            exit_seen: false,
             mind: Mind::settled(seed, (x, y), 0),
             home: (x, y),
             band: false,
@@ -643,9 +650,11 @@ impl Resident {
         self.life == Life::Departing && self.mind.target.is_some()
     }
 
-    fn begin_departure(&mut self, ms: u64, exit: (i32, i32)) {
+    fn begin_departure(&mut self, ms: u64, exit: (i32, i32), wide_exit: bool) {
         let from = self.drawn(ms);
         self.nudge = (0, 0);
+        self.wide_exit = wide_exit;
+        self.exit_seen = false;
         self.mind = Mind::settled(self.actor.seed, from, ms);
         self.mind.target = Some(exit);
         self.mind.pace = 84.0;
@@ -723,11 +732,16 @@ impl Resident {
     /// Where the body is in its life at this instant. A walk-in ends when its
     /// walk ends, whether or not a fresh sample has arrived since.
     fn life_at(&self, ms: u64) -> Life {
-        if self.life == Life::Arriving && ms >= self.mind.until {
+        if self.life == Life::Arriving && ms >= self.mind.until && self.fully_inside(ms) {
             Life::Active
         } else {
             self.life
         }
+    }
+
+    fn fully_inside(&self, ms: u64) -> bool {
+        let edge = self.footprint();
+        (edge..crate::terrain::W - edge).contains(&self.drawn(ms).0)
     }
 
     fn situation(&self) -> Situation {
@@ -811,8 +825,14 @@ impl World {
 
     fn start_departures(&mut self, ms: u64) {
         // A route owns the rows it sweeps until its body is off the picture.
-        // Departures on separated rows can progress together without a queue
-        // gathering at any one point.
+        // A terrain detour owns the entire side while it is in use.
+        let rows = |from: i32, to: i32, wide: bool| {
+            if wide {
+                (crate::terrain::GRASS_TOP, crate::terrain::CAVE_BOTTOM)
+            } else {
+                (from.min(to), from.max(to))
+            }
+        };
         let mut claimed = [(false, 0, 0); BODIES];
         let mut count = 0;
         for resident in &self.live {
@@ -820,13 +840,16 @@ impl World {
                 && resident.walking_out()
                 && !resident.retired(ms)
             {
-                let y = resident.drawn(ms).1;
-                claimed[count] = (exit.0 < 0, y.min(exit.1), y.max(exit.1));
+                let (low, high) = rows(resident.mind.from.1, exit.1, resident.wide_exit);
+                claimed[count] = (exit.0 < 0, low, high);
                 count += 1;
             }
         }
         for resident in &mut self.live {
-            if resident.life != Life::Departing || resident.walking_out() {
+            if resident.life != Life::Departing
+                || resident.walking_out()
+                || ms < resident.mind.start
+            {
                 continue;
             }
             let from = resident.drawn(ms);
@@ -839,10 +862,10 @@ impl World {
             if blocked(from.1, from.1) {
                 continue;
             }
-            let exit = exit_target(from, left);
-            let (low, high) = (from.1.min(exit.1), from.1.max(exit.1));
+            let (exit, wide) = exit_target(from, left);
+            let (low, high) = rows(from.1, exit.1, wide);
             if !blocked(low, high) {
-                resident.begin_departure(ms, exit);
+                resident.begin_departure(ms, exit, wide);
                 claimed[count] = (left, low, high);
                 count += 1;
             }
@@ -853,14 +876,30 @@ impl World {
     /// so creatures make room for each other over time instead of only when a
     /// sample arrives. It reads and writes cosmetic state only.
     pub fn simulate(&mut self, ms: u64) {
-        if self.last.is_none() {
+        if self.last.is_none() || ms <= self.simulated {
             return;
         }
-        let dt = ms.saturating_sub(self.simulated).min(120);
-        if dt == 0 {
-            return;
+        for resident in &mut self.live {
+            if resident.walking_out()
+                && let Some((x, _)) = resident.at
+                && !(6..crate::terrain::W - 6).contains(&x)
+            {
+                resident.exit_seen = true;
+            }
+        }
+        // Cover up to three short steps after a slow redraw, so the village
+        // behind a panel keeps moving without catching up in a single jump.
+        const WALK_STEP_MS: u64 = 120;
+        let mut at = self.simulated.max(ms.saturating_sub(WALK_STEP_MS * 3));
+        while at < ms {
+            let dt = (ms - at).min(WALK_STEP_MS);
+            at += dt;
+            self.simulate_step(at, dt);
         }
         self.simulated = ms;
+    }
+
+    fn simulate_step(&mut self, ms: u64, dt: u64) {
         self.start_departures(ms);
         let count = self.live.len().min(BODIES);
         if count == 0 {
@@ -1071,7 +1110,13 @@ impl World {
                         best = next;
                         lowest = gap;
                     }
-                    let stride = (step + step / 2).min(18);
+                    let stride = if lowest > 100 {
+                        (step * 2).min(24)
+                    } else {
+                        (step + step / 2).min(18)
+                    };
+                    let top = top.min(old.1);
+                    let bottom = bottom.max(old.1);
                     for (dx, dy) in [
                         (0, -stride),
                         (0, stride),
@@ -1096,6 +1141,14 @@ impl World {
                     }
                     best
                 }
+            } else {
+                next
+            };
+            // A departure gets a rendered frame at the edge even when this
+            // redraw advances several steps of the walk.
+            let next = if exiting[slot] && !resident.exit_seen {
+                let foot = resident.footprint();
+                (next.0.clamp(1 - foot, crate::terrain::W + foot - 1), next.1)
             } else {
                 next
             };
@@ -1225,16 +1278,21 @@ impl World {
                 occupied.insert((r.actor.x, r.actor.y));
             }
         }
-        let mut lanes: Vec<_> = self
-            .live
-            .iter()
-            .filter(|r| r.life_at(ms) == Life::Arriving)
-            .filter(|r| !(60..crate::terrain::W - 60).contains(&r.drawn(ms).0))
-            .map(|r| {
-                let (x, y) = r.mind.from;
-                (x <= 0, y)
-            })
-            .collect();
+        // A body near the edge owns room for its current walk, whether it
+        // is entering or preparing to clear the picture.
+        let mut lanes = Vec::with_capacity(BODIES);
+        for resident in &self.live {
+            let (x, y) = resident.drawn(ms);
+            if (60..crate::terrain::W - 60).contains(&x) {
+                continue;
+            }
+            if resident.life_at(ms) == Life::Arriving {
+                let (x, y) = resident.mind.from;
+                lanes.push((x <= 0, y));
+            } else if resident.walking_out() {
+                lanes.push((x <= crate::terrain::W / 2, y));
+            }
+        }
         let mut carried = HashSet::with_capacity(LIVE);
         let mut population = self.live.len();
         let mut positions = vec![(Id::default(), 0); s.procs.len()];
@@ -1455,7 +1513,7 @@ impl World {
             // A body that is still walking in or out follows the path it was
             // given; it does not take a new decision on the way.
             if resident.life != Life::Active {
-                if resident.life == Life::Arriving && ms >= resident.mind.until {
+                if resident.life_at(ms) == Life::Active {
                     resident.life = Life::Active;
                     resident.mind.next = resident
                         .mind
@@ -2936,9 +2994,12 @@ mod tests {
         // Arrivals queue through the lanes, so the village fills over a few
         // samples instead of all at once.
         let mut at = 1_000;
-        for step in 0..30u64 {
+        for step in 0..90u64 {
             at = 1_000 + step * 400;
             world.update(&s, at);
+            for offset in [0, 100, 200, 300] {
+                world.simulate(at + offset);
+            }
             if world
                 .live
                 .iter()

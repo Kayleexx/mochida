@@ -37,22 +37,25 @@ and PulseAudio. [Historical measurements](performance.md)
 
 Codex recovered Capy’s warm synthesis and ALSA fallback, then tightened the
 release behavior. Departing bodies stay where they were last drawn while
-waiting for an exit. Each moving exit reserves its remaining row range on its
-side of the village until its body clears the picture. Nearby residents can
-step aside, and arrivals wait for capacity. Codex also finished the rain fade,
+waiting for an exit. Moving exits reserve rows through the edge of the picture.
+Terrain detours use their side of the village exclusively. Arrivals wait for a
+clear entrance and share a limit of 48 bodies with the creatures already in the
+field. Slow panel redraws advance up to three walking steps and keep a visible
+edge frame for departures. Codex also finished the rain fade,
 corrected when care actions play a sound, polished the first-run controls and verified sound on the Arch machine’s
 PipeWire output. A further listening and animation pass lowered the rain bed,
 removed the automatic sound preview, gave the audio buffer to ALSA’s device
 clock and increased Balanced’s frame budget. Care movements now begin from the
 position a reader actually sees.
 
-The launch showcase was captured from the release executable in an isolated
+The showcase was captured from a release candidate in an isolated
 native Wayland session on Arch. It shows app use and carries the original
 instrumental *Meadow at Dusk*, added during editing.
 
-The launch trace checked 54,113 body-frames during 200 seconds of live process
-churn and reported zero continuity defects. The native Arch profile and
-benchmark setup are in the [performance notes](performance.md).
+On Arch, the Balanced pacing change raised median ambient presentation from
+7.75 to 12.0 fps in a paired Wayland test. Process CPU moved from 2.56% to 2.84%
+of one core. The release benchmark scanned 550 live processes in 7.60 ms at
+p50. [Measurement setup and results](performance.md)
 
 ## Reproduce locally
 

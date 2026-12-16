@@ -383,22 +383,32 @@ queue itself became the pile. The class stays open and documented.
 
 ## Launch qualification on Arch
 
-The Ryzen 7 260 / Radeon 780M desktop ran the locked release build with Rust
-1.96.1. The harness sampled the real host and launched only its own churn
-children. The 200 s Xvfb churn run used frame tracing with video capture
-disabled. It checked 1,139 rendered frames and 54,113 body-frames across 989
-identities and reported zero continuity defects. The seeded churn test and
-the six intentional-failure checker fixtures passed. The private display
-audit passed all 57 stops.
+The Ryzen 7 260 / Radeon 780M desktop ran locked release builds with Rust
+1.96.1. For the frame-pacing comparison, the two candidates ran for 25 s each
+in the same nested native Wayland session at 1280×720 with sound off. A separate
+Xvfb harness was churning owned children on the same machine. CPU is a share
+of one logical core. Frame time is the median of the steady 32-frame blocks'
+p50 values.
 
-The release benchmark at 488 live processes measured procfs and lifecycle
-collection at 7.04 ms p50 and 56.10 ms p95. Stage timing showed normal samples
-in the single-digit milliseconds and occasional identity or collection
-spikes. The timing did not identify a collector change that preserved the
-existing telemetry evidence and demonstrably improved those spikes.
+| build | live processes | ambient fps | frame time | CPU | median RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| before the pacing change | 554 | 7.75 | 724 µs | 2.56% | 26.97 MiB |
+| launch | 557 | 12.0 | 689 µs | 2.84% | 27.12 MiB |
 
-The headset sink monitor captured the warm effects through the active PipeWire
-ALSA stream. The earlier ALSA default still failed to open, so the PipeWire
-fallback was exercised on this desktop. X11 and native Wayland walkthroughs
-also passed. Other hardware paths such as NVML and battery power transitions
-were outside this launch verification.
+Balanced now allocates 9 ms of one core per second to ambient frames,
+up from 6 ms. Eco and Smooth keep their existing budgets. The release
+benchmark at 550 live processes measured procfs and lifecycle collection at
+7.60 ms p50 and 55.77 ms p95. Stage timing showed ordinary single-digit
+millisecond samples and intermittent identity and collection spikes.
+
+The initial launch candidate's 200 s trace checked 1,139 rendered frames and
+54,113 body-frames across 989 identities with zero continuity defects. The
+seeded churn test and the six intentional-failure checker fixtures passed.
+The private-display audit passed all 57 stops.
+
+The default hardware sink showed an active PipeWire ALSA stream. The isolated
+PipeWire capture measured the ambient bed at −32.5 dBFS peak and the four care
+effects at −18.3 to −14.2 dBFS peak. The background segment had no silent
+20 ms blocks. The ALSA default alias failed to open on this desktop, so the
+test exercised the PipeWire fallback. X11 and native Wayland walkthroughs
+passed. NVML and battery power transitions were outside this verification.
