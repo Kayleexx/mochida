@@ -9,11 +9,10 @@ process.
 
 ![the village at noon](docs/valley-day.png)
 
-A minute of the village in motion, with its sound: [mochida-showcase.mp4](docs/mochida-showcase.mp4).
-The full tour — every screen, the care interactions, settings, health and history —
-is [mochida-walkthrough.mp4](docs/mochida-walkthrough.mp4).
-
 ![creatures walking and being petted](docs/village.gif)
+
+How this was built with Capy, with prompts, decisions, tests and measured results:
+[docs/building-with-capy.md](docs/building-with-capy.md).
 
 ## what it does
 

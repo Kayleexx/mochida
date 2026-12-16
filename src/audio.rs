@@ -10,7 +10,20 @@ use std::time::{Duration, Instant};
 const RATE: usize = 48_000;
 const FRAMES: usize = RATE / 100;
 const BLOCK: Duration = Duration::from_millis(10);
-const CUE_FRAMES: usize = RATE / 2;
+/// How long each effect rings, in samples: a plucked note is short, the village
+/// bell is allowed to die away slowly.
+fn cue_len(kind: u8) -> usize {
+    match kind {
+        0 => RATE * 3 / 10,
+        1 => RATE * 2 / 5,
+        2 => RATE * 3 / 10,
+        _ => RATE * 14 / 10,
+    }
+}
+
+/// Four effects can ring at once: a treat is two notes, and a reader can pet a
+/// creature while the bell of the last one is still sounding.
+const VOICES: usize = 4;
 
 #[derive(Default)]
 pub struct Audio {
@@ -193,14 +206,14 @@ fn play(pcm: &PCM, controls: &Controls) -> Result<(), Box<dyn std::error::Error>
         if ambient == 0 && effects == 0 {
             return Ok(());
         }
+        // A cue is taken even when only the bed is audible, so pressing a
+        // creature with effects muted does not leave a note waiting to fire
+        // the moment the effects are turned up again.
         let cue = controls.cue.swap(false, Ordering::AcqRel);
-        if effects == 0 {
-            synth.cue_frame = None;
-        } else if cue {
-            synth.cue_kind = controls.kind.load(Ordering::Acquire) as u8;
-            synth.cue_frame = Some(0);
+        if cue && effects != 0 {
+            synth.cue(controls.kind.load(Ordering::Acquire) as u8);
         }
-        if ambient == 0 && synth.cue_frame.is_none() {
+        if ambient == 0 && !synth.ringing() {
             return Ok(());
         }
         for frame in samples.as_chunks_mut::<2>().0 {
@@ -240,52 +253,161 @@ fn play(pcm: &PCM, controls: &Controls) -> Result<(), Box<dyn std::error::Error>
     }
 }
 
-#[derive(Default)]
+/// One effect sounding on its own clock.
+#[derive(Clone, Copy, Default)]
+struct Voice {
+    kind: u8,
+    note: u8,
+    start: usize,
+    len: usize,
+}
+
+impl Voice {
+    /// Free before it has started and after it has finished.
+    fn busy(&self, frame: usize) -> bool {
+        frame >= self.start && frame < self.start + self.len
+    }
+}
+
+/// The village's whole sound: a meadow bed that breathes, rain when it rains,
+/// and short warm effects for the four ways a reader can touch a creature.
+/// Every sample is made here, so the app ships no audio files and needs no
+/// decoder: nothing is streamed, nothing grows, and it all works offline.
 struct Synth {
     frame: usize,
     noise: u32,
-    filtered: f64,
-    cue_frame: Option<usize>,
-    cue_kind: u8,
+    wind: f64,
+    hiss: f64,
+    voices: [Voice; VOICES],
+}
+
+impl Default for Synth {
+    fn default() -> Self {
+        Self {
+            frame: 0,
+            noise: 0x2f6e_2b6d,
+            wind: 0.0,
+            hiss: 0.0,
+            voices: [Voice::default(); VOICES],
+        }
+    }
 }
 
 impl Synth {
+    /// Start the notes of one effect, oldest voice first, so a rapid reader
+    /// never silences the note that is already ringing.
+    fn cue(&mut self, kind: u8) {
+        let notes: u8 = if kind == 1 { 2 } else { 1 };
+        for note in 0..notes {
+            let slot = self
+                .voices
+                .iter()
+                .position(|v| !v.busy(self.frame))
+                .unwrap_or(0);
+            let delay = usize::from(note) * RATE / 12;
+            self.voices[slot] = Voice {
+                kind,
+                note,
+                start: self.frame + delay,
+                len: cue_len(kind),
+            };
+        }
+    }
+
+    fn ringing(&self) -> bool {
+        self.voices.iter().any(|v| v.busy(self.frame))
+    }
+
+    /// One stereo frame: the bed, and every effect still sounding on top of it.
     fn next(&mut self, ambient: u8, effects: u8, rain: bool) -> i16 {
         let mut mix = 0.0;
         if ambient != 0 {
-            let t = self.frame as f64 / RATE as f64;
-            self.frame = (self.frame + 1) % (20 * RATE);
-            let wave = |hz: f64| (TAU * hz * t).sin();
-            let swell = wave(0.15);
-            let pad = 0.08 * wave(220.0)
-                + (0.05 + 0.03 * swell) * wave(329.65)
-                + (0.04 - 0.03 * swell) * wave(440.25);
-            let mut bed = pad;
-            if rain {
-                self.noise = self
-                    .noise
-                    .wrapping_mul(1_664_525)
-                    .wrapping_add(1_013_904_223);
-                let white = self.noise as i32 as f64 / i32::MAX as f64;
-                self.filtered += 0.18 * (white - self.filtered);
-                bed += (0.16 + 0.045 * wave(0.25)) * self.filtered;
+            mix += self.ambience(ambient, rain);
+        }
+        if effects != 0 && self.ringing() {
+            let level = effects as f64 / 100.0;
+            let frame = self.frame;
+            for voice in &mut self.voices {
+                mix += voice.sample(frame) * level;
             }
-            mix += bed * ambient as f64 / 100.0;
         }
-        if let Some(frame) = self.cue_frame {
-            let t = frame as f64 / RATE as f64;
-            let strike = (t * 150.0).min(1.0) * (1.0 - t * 2.5).max(0.0).powi(3);
-            let (low, high) = match self.cue_kind {
-                0 => (520.0, 780.0),
-                1 => (620.0, 930.0),
-                2 => (740.0, 1_110.0),
-                _ => (660.0, 990.0),
-            };
-            let bell = 0.24 * (TAU * low * t).sin() + 0.09 * (TAU * high * t).sin();
-            mix += bell * strike * effects as f64 / 100.0;
-            self.cue_frame = (frame + 1 < CUE_FRAMES).then_some(frame + 1);
+        // Every voice and the bed share one clock, so muting a bus never makes
+        // the other skip in time.
+        self.frame += 1;
+        (mix.clamp(-1.0, 1.0) * i16::MAX as f64) as i16
+    }
+
+    /// The meadow: a slow wind that swells and settles, plus rain on top when
+    /// the weather view says it is raining. Quiet by design; this is a room
+    /// tone, not a soundtrack.
+    fn ambience(&mut self, ambient: u8, rain: bool) -> f64 {
+        self.noise = self
+            .noise
+            .wrapping_mul(1_664_525)
+            .wrapping_add(1_013_904_223);
+        let white = self.noise as i32 as f64 / i32::MAX as f64;
+        // Two poles: a deep one for the wind, a lighter one for the rain.
+        self.wind += 0.015 * (white - self.wind);
+        self.hiss += 0.22 * (white - self.hiss);
+        let t = self.frame as f64 / RATE as f64;
+        let swell = (TAU * 0.07 * t).sin() * 0.5 + 0.5;
+        let breathe = (TAU * 0.027 * t).sin() * 0.5 + 0.5;
+        let mut bed = self.wind * (0.9 + 0.8 * swell) + 0.012 * (TAU * 110.0 * t).sin() * breathe;
+        if rain {
+            let patter = (TAU * 0.83 * t).sin() * 0.5 + 0.5;
+            bed += self.hiss * (0.045 + 0.028 * patter);
         }
-        (mix * i16::MAX as f64) as i16
+        bed * ambient as f64 / 100.0
+    }
+}
+
+impl Voice {
+    /// The note as it stands at this instant: silent before its start, then a
+    /// quick soft attack and an exponential die-away, which is what makes a
+    /// struck note sound struck rather than switched on.
+    fn sample(&self, frame: usize) -> f64 {
+        if frame < self.start {
+            return 0.0;
+        }
+        let index = frame - self.start;
+        if index >= self.len {
+            return 0.0;
+        }
+        let t = index as f64 / RATE as f64;
+        let tau = match self.kind {
+            0 => 0.26,
+            1 => 0.20,
+            2 => 0.22,
+            _ => 0.85,
+        };
+        let attack = (t / 0.005).min(1.0);
+        let env = attack * (-t / tau).exp();
+        let note = |hz: f64| (TAU * hz * t).sin();
+        let tone = match self.kind {
+            // A pet: one warm plucked note, like a thumb on a kalimba.
+            0 => note(523.25) + 0.30 * note(1046.5) + 0.10 * note(1574.0),
+            // A treat: two marimba notes a fifth apart, the second a beat later.
+            1 => {
+                let base = if self.note == 0 { 659.25 } else { 987.77 };
+                note(base) + 0.22 * note(base * 3.93) + 0.06 * note(base * 2.0)
+            }
+            // The ball: a small pluck that falls in pitch as it drops.
+            2 => {
+                let fall = (t / 0.18).min(1.0);
+                let hz = 760.0 - 200.0 * fall * fall;
+                note(hz) + 0.18 * note(hz * 2.01)
+            }
+            // The bell: tubular partials, inharmonic and slow to fade.
+            _ => {
+                note(523.25)
+                    + 0.34 * note(523.25 * 2.76)
+                    + 0.16 * note(523.25 * 5.40)
+                    + 0.07 * note(523.25 * 8.93)
+            }
+        };
+        // A struck note swells for a few milliseconds and never clips: the
+        // whole effect is scaled to leave the bed room underneath it.
+        tone * env * 0.22
     }
 }
 
@@ -328,25 +450,68 @@ mod tests {
     fn cue_is_finite_and_independent_of_ambient() {
         let mut synth = Synth::default();
         assert_eq!(synth.next(0, 100, true), 0);
-        synth.cue_frame = Some(0);
-        let samples: Vec<_> = (0..CUE_FRAMES).map(|_| synth.next(0, 100, true)).collect();
+        synth.cue(3);
+        let len = cue_len(3);
+        let samples: Vec<_> = (0..len + FRAMES)
+            .map(|_| synth.next(0, 100, true))
+            .collect();
         assert!(samples.iter().any(|&s| s > 0));
         assert!(samples.iter().any(|&s| s < 0));
-        assert!(samples[CUE_FRAMES - FRAMES..].iter().all(|&s| s == 0));
-        assert_eq!(synth.cue_frame, None);
-        assert_eq!(synth.frame, 0);
+        // A note is silent once its own length has passed, so an effects-only
+        // worker can stop instead of ringing a note that has finished.
+        assert!(samples[len..].iter().all(|&s| s == 0));
+        assert!(!synth.ringing());
     }
 
     #[test]
-    fn rain_changes_the_pad_and_full_mix_has_headroom() {
+    fn every_effect_is_a_short_warm_note() {
+        // Each of the four interactions sounds on its own, without a note
+        // lasting longer than its own length or drifting into the next effect.
+        for kind in 0..4_u8 {
+            let mut synth = Synth::default();
+            synth.cue(kind);
+            let len = cue_len(kind) + RATE / 12;
+            let samples: Vec<_> = (0..len + FRAMES)
+                .map(|_| synth.next(0, 100, false))
+                .collect();
+            let peak = samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0);
+            assert!(peak > 600, "kind {kind} is audible");
+            assert!(peak < 22_000, "kind {kind} leaves headroom");
+            assert!(samples[len..].iter().all(|&s| s == 0), "kind {kind} ends");
+            // A struck note starts quiet and rises before it falls: no clicks.
+            assert!(samples[0].unsigned_abs() < peak / 2, "kind {kind} fades in");
+        }
+    }
+
+    #[test]
+    fn a_treat_sounds_two_notes_and_muting_stops_every_voice() {
+        let mut synth = Synth::default();
+        synth.cue(1);
+        assert_eq!(synth.voices.iter().filter(|v| v.len > 0).count(), 2);
+        let first: Vec<_> = (0..RATE / 20).map(|_| synth.next(0, 100, false)).collect();
+        let second: Vec<_> = (0..RATE / 20).map(|_| synth.next(0, 100, false)).collect();
+        assert!(first.iter().any(|&s| s != 0), "the first note sounds");
+        assert!(second.iter().any(|&s| s != 0), "the second note follows");
+        synth.cue(3);
+        let silent: Vec<_> = (0..FRAMES).map(|_| synth.next(0, 0, false)).collect();
+        assert!(silent.iter().all(|&s| s == 0), "effects at zero are silent");
+    }
+
+    #[test]
+    fn rain_only_sounds_when_it_rains_and_stays_under_the_bed() {
         let mut dry = Synth::default();
         let mut wet = Synth::default();
-        assert_ne!(dry.next(100, 0, false), wet.next(100, 0, true));
-        wet.cue_frame = Some(0);
-        let peak = (0..RATE)
-            .map(|_| wet.next(100, 100, true).unsigned_abs())
-            .max();
-        assert!(matches!(peak, Some(1000..30000)));
+        let mut dry_peak = 0_u16;
+        let mut wet_peak = 0_u16;
+        for _ in 0..RATE {
+            dry_peak = dry_peak.max(dry.next(100, 0, false).unsigned_abs());
+            wet_peak = wet_peak.max(wet.next(100, 0, true).unsigned_abs());
+        }
+        assert!(wet_peak > dry_peak, "rain adds something");
+        assert!(
+            wet_peak < 14_000,
+            "the bed stays quiet: {wet_peak} of 32767"
+        );
     }
 
     #[test]
@@ -361,5 +526,30 @@ mod tests {
             assert_eq!(half, full / 2);
         }
         assert!(audible);
+    }
+}
+
+#[cfg(test)]
+mod hardware {
+    /// Rings all four effects and the bed on the machine's real device when a
+    /// person asks for it, so release verification hears the result.
+    #[test]
+    fn every_effect_reaches_the_device() {
+        if std::env::var_os("MOCHIDA_AUDIO_HARDWARE_TEST").is_none() {
+            return;
+        }
+        let mut audio = super::Audio::default();
+        audio.set(28, 50, true);
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        for kind in 0..4 {
+            audio.cue(kind);
+            std::thread::sleep(std::time::Duration::from_millis(700));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        assert!(
+            audio.error().is_none(),
+            "audio reported {:?}",
+            audio.error()
+        );
     }
 }
