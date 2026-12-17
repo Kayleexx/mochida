@@ -236,3 +236,43 @@ not two bodies shuffling in place.
 Gates on this commit: `cargo fmt --check`, clippy `-D warnings`, 274 tests with
 all features, 170 with none, release and minimal builds, the three seeded 180 s
 churn runs at 60/250/500 residents, and the package build.
+
+## Requirement matrix (final release candidate)
+
+Every requirement from the final specification, with how it was verified and
+where the evidence lives. `PASS` means verified on rendered pixels or a trace
+from this build; `FAIL` means a real gap; `OPEN` means not yet verified.
+
+| Requirement | Implementation | Verification | Evidence | Result |
+| --- | --- | --- | --- | --- |
+| Driven QA audit | `scripts/audit.py` captures the window itself and clamps the size to the display | full run against the release binary | `~/.capy/work/audit2` (57 PNGs) | PASS — 57 stops, 0 failures |
+| No unexplained creature disappearances | trace `why` per body + world events (`queued`, `departing`, `retired`) | `scripts/behaviour.py` joins them | `~/.capy/work/diag5/tr.csv` | PASS — 0 unexplained of 16 |
+| No avoidance oscillation | analyser flags two reversals inside 400 ms | same run | `diag5` | PASS — 0 oscillations; 13 moving reversals, 16 turns in place |
+| No persistent rendered overlap | rendered bounds intersected per frame | same run | `diag5` | PASS — worst 0.37 s |
+| No sliding / walking in place | gait frame against ground speed | same run | `diag5` | PASS — 0 frames |
+| No steps too large for a walk | consecutive-frame displacement | same run | `diag5` | PASS — 0 |
+| Cave navigation preserved | `pack_tunnel_moves_and_display_cost_are_bounded` | unit test | `src/world.rs` | PASS |
+| Weather: every class visible, at night and in Eco | marks always drawn; landscape baked with the sky's reading | `every_weather_reads_in_daylight_and_at_night`, `overcast_reaches_the_ground_and_clear_leaves_it_alone`; takes `quiet`, `care7` | `src/ambience.rs`, `src/art.rs` | PASS |
+| Petdex families, achievements, persistence | dex table + `Settler` milestone at 25 residents | `a_settled_village_earns_its_title_from_recorded_residents`; take `06-petdex` | `src/history.rs` | PASS |
+| Watch threshold crossing → Journal | PSI gates, Health category | take `08-watches`: `CPU pressure … now 38.26%` | `launch-assets/final/raw/08-watches` | PASS |
+| Care: pet, treat, ball, bell | visible reactions, aim fixed, props sized | takes `careA`, `care6`, `care8` | `~/.capy/work/care*` | PASS |
+| Replay scrub / pause / resume | archived timeline | take `rep`: `08:59:53 → 47 → 48 → 49` | `~/.capy/work/rep` | PASS |
+| Quiet modes: zen, Eco | keys `.` and `l` | take `quiet` | `~/.capy/work/quiet` | PASS |
+| Quiet modes: reduced motion | key `m` | take `quiet` at 8.2 s | `~/.capy/work/quiet` | PASS |
+| Quiet modes: pocket window | second OS window | not captured: needs desktop-level capture | — | FAIL |
+| System Health readability | panel with labelled rows, PSI, top tasks, evidence banner | audit stop 43 at 1280×720 and film frame at 8 s (1920×1080) | `audit2/43-health-detail.png` | PASS |
+| Panel clipping / truncation sweep | one explanatory line truncates with an ellipsis by design | audit stops 11–50 at 1280×720 | `audit2` | PASS with one intended ellipsis |
+| Fresh final trailer from the release binary | not recorded yet; the cut in the tree is from the same build but re-ordered, not re-shot | — | `launch-assets/final/mochida-launch.mp4` | FAIL |
+| Commit and binary hashes beside the footage | not yet recorded | — | — | FAIL |
+
+### Continuation state
+
+`main` is untouched; the branch is `final-pass/badges-and-film` at `1e66273`,
+pushed, with `cargo fmt --check`, clippy `-D warnings`, 274 tests all-features,
+170 with none, both builds and the three seeded 180 s churn runs green. The
+driven audit is green for the first time on a real capture.
+
+To finish: record the pocket window with a desktop-level capture, add the commit
+and binary SHA-256 next to every take, shoot the 100–120 s film from that
+binary against the agreed storyboard, and complete the frame-by-frame audit of
+the result. Nothing is merged, tagged or released.

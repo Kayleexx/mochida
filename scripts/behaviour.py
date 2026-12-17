@@ -72,7 +72,9 @@ def main(argv):
     last_ms = {}
     reversals = []
     turns = []
+    oscillation = []
     last_step = {}
+    last_flip = {}
     skate = 0
     walk_frames = 0
     life_seen = {}
@@ -124,6 +126,13 @@ def main(argv):
                     if before is not None:
                         delta = abs((direction - before + math.pi) % (2 * math.pi) - math.pi)
                         if delta > math.radians(120) and step > 2.0:
+                            # Two reversals inside 400 ms is not a new
+                            # destination, it is a body being pushed from side
+                            # to side.
+                            last_reversal = last_flip.get(key)
+                            if last_reversal is not None and ms - last_reversal <= 400:
+                                oscillation.append((ms, key, round(math.degrees(delta))))
+                            last_flip[key] = ms
                             # A body that reverses while it is walking is what a
                             # reader reads as unnatural. One that stops and sets
                             # off the other way is choosing a new destination.
@@ -207,6 +216,7 @@ def main(argv):
         "resumes_after_absence": len(resumes),
         "reversals_while_moving": len(reversals),
         "turns_in_place": len(turns),
+        "oscillations": len(oscillation),
         "reversal_samples": reversals[:5],
         "walk_frames": walk_frames,
         "sliding_frames": skate,
