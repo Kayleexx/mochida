@@ -93,3 +93,24 @@ recording sessions.
 The local `launch-assets/0.1.2` directory retains the approved raw takes,
 shot list, score generator and export settings. The separately retained
 qualification recording and timing report document the native churn run.
+
+## How the shipped 0.1.2 file was built
+
+The export in `production/export.py` builds all sixteen shots inside one
+sixteen-input filter graph. On the reference machine that path did not finish:
+NVENC at CQ 18 was still encoding after 25 minutes with 800 MB written, and a
+libx264 rewrite of the same graph hit a 30-minute limit. The shipped file was
+produced instead by `production/build-film.py`, which encodes each shot from
+`shots.json` on its own and then concatenates the pieces, so the work is linear.
+It completes in about fifteen seconds.
+
+Verification of the shipped file, taken from the encoded video rather than the
+recorder:
+
+| Check | Result |
+| --- | --- |
+| Container | 1920x1080, 30 fps, 2,216 frames, 73.87 s, 14 MB |
+| Audio | AAC 48 kHz stereo, -20.8 LUFS integrated, -9.5 dBTP |
+| Static intervals (`freezedetect`, 0.8 s) | 12, all of 0.8-1.5 s, all inside the intended panel holds |
+| Frames inspected | village, care popover and its notices, resident card, Resources, System health, Petdex, Journal, Replay, night palette, Pocket, end card |
+| Published asset | downloads to the same SHA-256 as the local file, all 2,216 frames present |
