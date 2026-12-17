@@ -234,6 +234,12 @@ impl Mind {
     }
 }
 
+/// A sleeping resident stirs for `STIR_S` seconds out of every `STIR_CYCLE_S`
+/// cycle: long enough to walk somewhere and settle again, rare enough that a
+/// sleeping resident still reads as calm.
+const STIR_S: u64 = 6;
+const STIR_CYCLE_S: u64 = 30;
+
 /// Per-resident decision cadence, spread so residents never act in lockstep.
 pub fn stagger(seed: u64, step: u64) -> u64 {
     600 + (mix(seed ^ step.wrapping_mul(0x9e37_79b9_7f4a_7c15)) % 1_400)
@@ -273,7 +279,20 @@ pub fn decide(
     } else if situation.waiting {
         Routine::Rest
     } else if situation.sleeping {
-        if roll < 45 + u64::from(personality.sleepy) * 2 {
+        // A sleeping process is a calm creature, not a statue. Most of its time
+        // is still a nap, but each resident keeps a seeded stir in every cycle:
+        // a few seconds in which it stretches and shifts its spot, so the meadow
+        // never settles into a field of frozen bodies. The phase is derived from
+        // the seed, so every resident stirs on its own schedule and none of them
+        // acts in lockstep.
+        let phase = (now / 1_000 + mix(seed) % STIR_CYCLE_S) % STIR_CYCLE_S;
+        if phase < STIR_S {
+            if phase * 2 < STIR_S {
+                Routine::Wander
+            } else {
+                Routine::Explore
+            }
+        } else if roll < 45 + u64::from(personality.sleepy) * 2 {
             Routine::Nap
         } else if roll < 70 {
             Routine::Rest
@@ -431,6 +450,45 @@ mod tests {
     }
 
     #[test]
+    fn a_sleeping_resident_stirs_instead_of_standing_still_forever() {
+        // Most processes sleep most of the time, so a sleeping resident is the
+        // common case. It must stay calm without turning the village into a
+        // field of statues: over a minute every seed moves at least once, and
+        // most decisions are still a nap or a rest.
+        let asleep = Situation {
+            sleeping: true,
+            ..Situation::default()
+        };
+        for seed in 0..48u64 {
+            let personality = Personality::of(seed);
+            let mut still = 0;
+            let mut stirred = 0;
+            for step in 0..60u64 {
+                let now = step * 1_000;
+                let mind = decide(seed, personality, asleep, now, (400, 318), &nodes(), &[]);
+                match mind.routine {
+                    Routine::Wander | Routine::Explore | Routine::Play => stirred += 1,
+                    _ => still += 1,
+                }
+            }
+            assert!(
+                stirred >= 6,
+                "seed {seed} never stirred in a minute of sleeping"
+            );
+            assert!(
+                still * 100 >= 60 * 70,
+                "seed {seed} stopped being calm: {stirred} moving decisions in 60"
+            );
+        }
+    }
+
+    #[test]
+    fn a_stir_never_forgets_which_routines_move() {
+        assert!(Routine::Wander.moves() && Routine::Explore.moves() && Routine::Play.moves());
+        assert!(!Routine::Nap.moves() && !Routine::Rest.moves() && !Routine::Idle.moves());
+    }
+
+    #[test]
     fn movement_respects_claimed_points_and_never_targets_the_current_one() {
         let p = Personality::of(99);
         let taken = nodes();
@@ -484,17 +542,35 @@ mod tests {
             .collect();
         assert!(busy_routines.contains(&Routine::Work));
         assert!(!busy_routines.contains(&Routine::Play));
-        for n in 0..40u64 {
+        // A sleeping process stays calm — naps, rests and idles for most of the
+        // minute — but it is not a statue: the seeded stir moves it a few
+        // seconds at a time.
+        let mut calm = 0;
+        let mut stirred = 0;
+        let mut unexpected = 0;
+        for n in 0..60u64 {
             let s = decide(3, p, sleeping, n * 1_000, (400, 318), &nodes(), &[]);
-            assert!(matches!(
-                s.routine,
-                Routine::Nap | Routine::Rest | Routine::Idle
-            ));
+            if matches!(s.routine, Routine::Nap | Routine::Rest | Routine::Idle) {
+                calm += 1;
+            } else if matches!(s.routine, Routine::Wander | Routine::Explore) {
+                stirred += 1;
+            } else {
+                unexpected += 1;
+            }
             let w = decide(3, p, waiting, n * 1_000, (400, 318), &nodes(), &[]);
             assert_eq!(w.routine, Routine::Rest);
             let z = decide(3, p, stopped, n * 1_000, (400, 318), &nodes(), &[]);
             assert_eq!(z.routine, Routine::Idle);
         }
+        assert_eq!(
+            unexpected, 0,
+            "a sleeping resident only naps, rests, idles, wanders or explores"
+        );
+        assert!(
+            calm > stirred * 2,
+            "sleeping stays calm: {calm} calm, {stirred} stirred"
+        );
+        assert!(stirred > 0, "and it still stirs");
     }
 
     #[test]

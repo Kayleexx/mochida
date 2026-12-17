@@ -114,3 +114,40 @@ recorder:
 | Static intervals (`freezedetect`, 0.8 s) | 12, all of 0.8-1.5 s, all inside the intended panel holds |
 | Frames inspected | village, care popover and its notices, resident card, Resources, System health, Petdex, Journal, Replay, night palette, Pocket, end card |
 | Published asset | downloads to the same SHA-256 as the local file, all 2,216 frames present |
+
+## The 0.2.0 trailer
+
+44.0 s, native 1920×1080 at 60 fps, 2,640 frames, AAC 48 kHz stereo, −17.1 LUFS
+and −5.8 dBTP. `scripts/take.py` records each shot on a private X display with a
+private profile; `launch-assets/0.2.0/production/build-trailer.py` trims,
+typesets and joins them; `launch-assets/0.2.0/production/check-trailer.py` scores
+the result frame by frame. No interpolation, no speed change and no duplicated
+frame anywhere in the footage.
+
+| time | take | what is on screen |
+| --- | --- | --- |
+| 0–4 s | 01-village | living village, "your computer, as a village." |
+| 4–10 s | 02-identity | a resident's card, then PID, parent, state, cgroup, start tick |
+| 10–19 s | 03-load | eight workers started and stopped; village and CPU readout follow |
+| 19–26 s | 04-profiles | resident profile and System Health: PSI, swap, disk, top consumers |
+| 26–33 s | 05-replay | the same observation, playhead advancing every second |
+| 33–39 s | 06-care | treat placed, night falls, rain, zen |
+| 39–44 s | 07-outro | wordmark, GitHub URL, Rust and Capy |
+
+```sh
+python3 scripts/take.py launch-assets/0.2.0/raw/05-replay --seconds 12 --settle 75 \
+  --size 1920x1080 --fps 60 --config fps=60,pace=smooth,interval=1,adaptive=false \
+  --busy 3 --keys "1.5:r,3.5:space"
+python3 launch-assets/0.2.0/production/build-trailer.py
+python3 launch-assets/0.2.0/production/check-trailer.py launch-assets/0.2.0/mochida-launch.mp4 --outro 5
+```
+
+The check on the shipped file reports 0 duplicated frames before the card, a
+longest duplicate run of one frame, 1.73 s of still time outside the closing
+card in runs no longer than 0.3 s, no black segments, and the closing card's
+3.0 s hold. Per-second mean frame difference stays between 0.19 and 2.42 through
+every content second.
+
+The soundtrack is the project's own instrumental *Meadow at Dusk*, the same bed
+the 0.1.2 film used. Window audio is muted during capture, so the mix carries no
+application sound and claims none.

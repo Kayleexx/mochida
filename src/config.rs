@@ -32,7 +32,7 @@ impl Pace {
         match self {
             Self::Eco => 3_000,
             Self::Balanced => 9_000,
-            Self::Smooth => 40_000,
+            Self::Smooth => 48_000,
         }
     }
     /// How long an interaction keeps the full frame rate afterwards.
@@ -215,8 +215,8 @@ impl Config {
         if c.version != 1
             || !(1..=365).contains(&c.days)
             || !(16..=512).contains(&c.mib)
-            || !(1..=30).contains(&c.fps)
-            || !(1..=15).contains(&c.companion_fps)
+            || !(1..=60).contains(&c.fps)
+            || !(1..=60).contains(&c.companion_fps)
             || !(1..=20).contains(&c.interval)
             || !(c.gpu_interval == 0 || (3..=300).contains(&c.gpu_interval))
             || !(0.0..=2.0).contains(&c.sensitivity)

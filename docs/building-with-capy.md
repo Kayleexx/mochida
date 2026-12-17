@@ -115,3 +115,31 @@ parec --device="$(pactl get-default-sink).monitor" --format=s16le \
 ```sh
 MOCHIDA_AUDIO_HARDWARE_TEST=1 cargo test --locked every_effect_reaches_the_device
 ```
+
+## The smoothness pass and the 0.2.0 trailer
+
+The 0.2.0 pass started from a person's report that the shipped film "lags and
+gets freezes after 0:54". Capy timed every frame of the existing file, found the
+container was constant 30 fps with no missing frames, and then found the cause in
+the application's own source rather than in the encoder.
+
+Prompt excerpts from that session:
+
+- "the recorded video is good but after 0:54 it kinda lags and the frames kinda
+  droppin a bit in mid and gets freezes and even during the replay area it kinda
+  lags and freezes … diagnose the root cause … implement safest and permanent
+  soln while handling all edge cases."
+- "some creatures are still behaving a bit weird. so fix them a bit and dont
+  touch anyuthing else pls."
+- "Target stable 60 FPS on capable hardware in normal animated mode without
+  regressing documented resource budgets."
+- "Never use frame interpolation, duplicated frames, speed changes or selective
+  editing to conceal runtime defects."
+
+What survived review and what did not is on the record in
+[performance.md](performance.md): the 60 fps ceiling, replay keeping its cosmetic
+life, the seeded stir for sleeping residents and notice expiry all shipped; an
+attempt to re-tune the budget guard's rate selection measured *worse* (13 → 10
+fps at idle) and was reverted rather than kept. The trailer was cut from native
+60 fps takes and scored with `check-trailer.py`, which counts duplicated frames
+instead of trusting the export.
