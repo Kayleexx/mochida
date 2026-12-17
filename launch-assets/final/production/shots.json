@@ -1,0 +1,348 @@
+[
+  {
+    "name": "village",
+    "take": "open",
+    "start": 1,
+    "seconds": 7,
+    "lines": [
+      {
+        "text": "Your computer, as a village",
+        "size": 37,
+        "y": 1007,
+        "bold": true
+      }
+    ]
+  },
+  {
+    "name": "health",
+    "take": "gpu2",
+    "start": 2.7,
+    "seconds": 7,
+    "lines": [
+      {
+        "text": "System Health · CPU, memory, disk and GPU",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "residents",
+    "take": "resident",
+    "start": 8.8,
+    "seconds": 5,
+    "lines": [
+      {
+        "text": "Brave, up close",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "families",
+    "take": "famb",
+    "start": 6.8,
+    "seconds": 5,
+    "lines": [
+      {
+        "text": "Residents · Applications and their processes",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "ancestors",
+    "take": "lineage",
+    "start": 1.5,
+    "seconds": 6,
+    "lines": [
+      {
+        "text": "From a resident to its parent process",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "tree",
+    "take": "lineage",
+    "start": 8.4,
+    "seconds": 3.5,
+    "lines": [
+      {
+        "text": "See where the family branches",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "workload",
+    "take": "workload",
+    "start": 1.5,
+    "seconds": 9,
+    "lines": [
+      {
+        "text": "Twelve workers start and stop",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "watch",
+    "take": "incident",
+    "start": 1.5,
+    "seconds": 3.5,
+    "lines": [
+      {
+        "text": "Watch for sustained CPU pressure",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "journal",
+    "take": "incident",
+    "start": 10.6,
+    "seconds": 3.5,
+    "lines": [
+      {
+        "text": "The Journal records the crossing",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "replay",
+    "take": "incident",
+    "start": 15.9,
+    "seconds": 6.5,
+    "lines": [
+      {
+        "text": "Replay the same incident",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "pet",
+    "take": "pet-final",
+    "start": 1.8,
+    "seconds": 4.5,
+    "lines": [
+      {
+        "text": "Pet a resident",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "treat",
+    "take": "treatA",
+    "start": 1.7,
+    "seconds": 4.5,
+    "lines": [
+      {
+        "text": "Share a treat",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "ball",
+    "take": "ball-final",
+    "start": 1.7,
+    "seconds": 4.5,
+    "lines": [
+      {
+        "text": "Put down a ball",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "bell",
+    "take": "bellA",
+    "start": 1.7,
+    "seconds": 4.5,
+    "lines": [
+      {
+        "text": "Ring the gathering bell",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "petdex",
+    "take": "petdex",
+    "start": 3,
+    "seconds": 4,
+    "lines": [
+      {
+        "text": "Petdex · Families",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "achievements",
+    "take": "petdex",
+    "start": 10.7,
+    "seconds": 3.5,
+    "lines": [
+      {
+        "text": "Achievements from observed activity",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "packs",
+    "take": "packs-isolated",
+    "start": 2,
+    "seconds": 3.5,
+    "lines": [
+      {
+        "text": "Petdex · Packs",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "motion",
+    "take": "quiet",
+    "start": 1.2,
+    "seconds": 4.5,
+    "lines": [
+      {
+        "text": "Reduced motion",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "eco",
+    "take": "quiet",
+    "start": 5.8,
+    "seconds": 3.5,
+    "lines": [
+      {
+        "text": "Eco mode",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "rest",
+    "take": "rest2",
+    "start": 1.7,
+    "seconds": 3,
+    "lines": [
+      {
+        "text": "Rest the village",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "zen",
+    "take": "zen",
+    "start": 2.2,
+    "seconds": 4,
+    "lines": [
+      {
+        "text": "Zen hides the controls",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "pocket",
+    "take": "pocket-editor",
+    "start": 1.7,
+    "seconds": 5.5,
+    "lines": [
+      {
+        "text": "Keep a pinned resident beside your work",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "night",
+    "take": "night",
+    "start": 2.8,
+    "seconds": 5,
+    "lines": [
+      {
+        "text": "Rain at night",
+        "size": 37,
+        "y": 1007,
+        "bold": false
+      }
+    ]
+  },
+  {
+    "name": "close",
+    "take": "night",
+    "start": 7.8,
+    "seconds": 6,
+    "lines": [
+      {
+        "text": "Mochida · github.com/Kayleexx/mochida",
+        "size": 29,
+        "y": 979,
+        "bold": true
+      },
+      {
+        "text": "Built with Capy · Capy Ambassador, Capy Max provided free",
+        "size": 22,
+        "y": 1013
+      },
+      {
+        "text": "“Wholesome” by Kevin MacLeod (incompetech.com) · CC BY 4.0",
+        "size": 22,
+        "y": 1043
+      }
+    ]
+  }
+]

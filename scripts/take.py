@@ -21,6 +21,8 @@ Arguments:
                      start of the recording; `t:click:X@Y` clicks a point and
                      `t:move:X@Y` only points at one
   --binary PATH      application binary (default target/release/mochida)
+  --trace FILE       save a presented-frame trace; enables a resident click
+                     by passing `TIME:resident` in --keys
   --busy N           busy worker processes started alongside the quiet ones
   --spawn "t:N,..." start N busy workers at second offset t of the recording
   --kill T           stop every worker started with --spawn at second T
@@ -31,6 +33,7 @@ Arguments:
 The script owns every process it starts and stops all of them before it exits.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,6 +43,8 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+
+from capture_display import start_display
 
 args = sys.argv[1:]
 out = Path(args.pop(0)).resolve()
@@ -71,7 +76,6 @@ settle = float(options["settle"])
 width, height = (int(v) for v in options["size"].split("x"))
 rate = int(options["fps"])
 binary = str(Path(options["binary"]).resolve())
-display = f":{90 + os.getpid() % 8}"
 out.mkdir(parents=True, exist_ok=True)
 for stale in ("take.mkv", "frames.log", "app.log", "summary.json"):
     (out / stale).unlink(missing_ok=True)
@@ -79,7 +83,6 @@ for stale in ("take.mkv", "frames.log", "app.log", "summary.json"):
 priv = tempfile.mkdtemp(prefix="mochie-take-")
 env = dict(
     os.environ,
-    DISPLAY=display,
     XDG_CONFIG_HOME=priv + "/cfg",
     XDG_DATA_HOME=priv + "/data",
     MOCHIDA_FRAME_TIMING="1",
@@ -105,6 +108,40 @@ def run(*cmd, **kw):
     return sp.check_output(cmd, env=env, **kw).decode()
 
 
+def actor_point():
+    """Aim at a currently visible single resident using presented pixels."""
+    trace = out / options["trace"]
+    with trace.open("rb") as stream:
+        stream.seek(max(0, trace.stat().st_size - 65536))
+        lines = stream.read().splitlines()
+    for line in reversed(lines[1:]):
+        try:
+            frame = json.loads(line)
+        except ValueError:
+            continue
+        scale = frame["output"][2]
+        choices = []
+        for actor in frame["a"]:
+            if actor["count"] != 1 or actor["life"] != 1 or not actor["visible"]:
+                continue
+            l, t, r, b = actor["visible"]
+            x, y = (l + r) * scale // 2, (t + b) * scale // 2
+            if width // 4 < x < width * 3 // 4 and height // 3 < y < height * 4 // 5:
+                choices.append((x, y))
+        if choices:
+            return min(choices, key=lambda pos: abs(pos[0] - width // 2))
+        break
+    raise RuntimeError("No visible single resident in the latest frame trace")
+
+
+def cpu_seconds(pid):
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    except FileNotFoundError:
+        return None
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
 def stop(proc):
     if proc is None or proc.poll() is not None:
         return
@@ -119,12 +156,8 @@ def stop(proc):
 xvfb = app = rec = None
 pads = []
 try:
-    xvfb = sp.Popen(
-        ["Xvfb", display, "-screen", "0", f"{width}x{height}x24"],
-        stdout=sp.DEVNULL,
-        stderr=sp.DEVNULL,
-    )
-    time.sleep(1.5)
+    xvfb = start_display(env, width, height)
+    display = env["DISPLAY"]
 
     # Preferences are written before the first launch so the very first frame
     # already runs at the requested cadence.
@@ -203,7 +236,7 @@ try:
     rec = sp.Popen(
         [
             "ffmpeg",
-            "-v", "error",
+            "-v", "error", "-xerror",
             "-f", "x11grab",
             "-framerate", str(rate),
             "-video_size", f"{w}x{h}",
@@ -241,9 +274,18 @@ try:
 
     kill_at = float(options["kill"]) if options["kill"] else None
     spawned = []
-    started = time.time()
-    while time.time() - started < seconds:
-        now = time.time() - started
+    app_cpu_at_start = cpu_seconds(app.pid)
+    started = time.monotonic()
+    capture_epoch = time.time()
+    recorder_cpu = app_cpu = measured_seconds = None
+    while time.monotonic() - started < seconds:
+        now = time.monotonic() - started
+        observed_cpu = cpu_seconds(rec.pid)
+        if observed_cpu is not None:
+            recorder_cpu, measured_seconds = observed_cpu, now
+            observed_app = cpu_seconds(app.pid)
+            if observed_app is not None and app_cpu_at_start is not None:
+                app_cpu = observed_app - app_cpu_at_start
         for at, chord in list(keys):
             if now >= at:
                 keys.remove((at, chord))
@@ -252,6 +294,11 @@ try:
                 elif chord.startswith("move:"):
                     cx, cy = (int(v) for v in chord[5:].split("@"))
                     sp.run(["xdotool", "mousemove", "--window", win, str(cx), str(cy)], env=env)
+                elif chord == "resident":
+                    if not options["trace"]:
+                        raise ValueError("resident action requires --trace")
+                    cx, cy = actor_point()
+                    run("xdotool", "mousemove", "--window", win, str(cx), str(cy), "click", "1")
                 elif chord.startswith("click:"):
                     cx, cy = (int(v) for v in chord[6:].split("@"))
                     sp.run(["xdotool", "mousemove", "--window", win, str(cx), str(cy)], env=env)
@@ -268,7 +315,8 @@ try:
                 stop(worker)
             spawned = []
         time.sleep(0.02)
-    rec.wait(timeout=60)
+    if rec.wait(timeout=60) != 0:
+        raise RuntimeError(f"Capture failed. See {out / 'recorder.log'}")
 finally:
     stop(rec)
     stop(app)
@@ -302,6 +350,11 @@ summary = {
     "settle": settle,
     "config": options["config"],
     "keys": options["keys"],
+    "binary_sha256": hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
+    "capture_epoch": capture_epoch,
+    "cpu_measurement_seconds": measured_seconds,
+    "recorder_cpu_seconds": recorder_cpu,
+    "application_cpu_seconds": app_cpu,
 }
 (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 print(json.dumps(summary))

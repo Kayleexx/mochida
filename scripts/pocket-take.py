@@ -7,10 +7,13 @@ grabs the root window, the way a desktop capture would.
 
     python3 scripts/pocket-take.py OUT --seconds 10 --keys "1.0:k"
 
+Pass --desktop_file FILE to open a real text document next to the pocket.
+
 Writes take.mkv, windows.json (the evidence that these are two top-level
 windows), frames.log and summary.json into OUT.
 """
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,6 +23,8 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+
+from capture_display import start_display
 
 args = sys.argv[1:]
 out = Path(args.pop(0)).resolve()
@@ -34,6 +39,7 @@ options = {
     "busy": "0",
     "pocket_at": "",
     "encoder": "x264",
+    "desktop_file": "",
 }
 while args:
     flag = args.pop(0)
@@ -46,7 +52,6 @@ settle = float(options["settle"])
 width, height = (int(v) for v in options["size"].split("x"))
 rate = int(options["fps"])
 binary = str(Path(options["binary"]).resolve())
-display = f":{90 + os.getpid() % 8}"
 out.mkdir(parents=True, exist_ok=True)
 for stale in ("take.mkv", "frames.log", "app.log", "summary.json", "windows.json"):
     (out / stale).unlink(missing_ok=True)
@@ -54,7 +59,6 @@ for stale in ("take.mkv", "frames.log", "app.log", "summary.json", "windows.json
 priv = tempfile.mkdtemp(prefix="mochie-pocket-")
 env = dict(
     os.environ,
-    DISPLAY=display,
     XDG_CONFIG_HOME=priv + "/cfg",
     XDG_DATA_HOME=priv + "/data",
     MOCHIDA_FRAME_TIMING="1",
@@ -100,15 +104,11 @@ def windows():
     return found
 
 
-xvfb = app = rec = None
+xvfb = app = rec = editor = None
 pads = []
 try:
-    xvfb = sp.Popen(
-        ["Xvfb", display, "-screen", "0", f"{width}x{height}x24"],
-        stdout=sp.DEVNULL,
-        stderr=sp.DEVNULL,
-    )
-    time.sleep(1.5)
+    xvfb = start_display(env, width, height)
+    display = env["DISPLAY"]
 
     cfg_dir = Path(env["XDG_CONFIG_HOME"]) / "mochida"
     cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -154,9 +154,23 @@ try:
         at, chord = item.split(":", 1)
         keys.append((float(at), chord))
 
+    if options["desktop_file"]:
+        editor_env = dict(env, GDK_BACKEND="x11", GTK_USE_PORTAL="0")
+        editor = sp.Popen(
+            ["mousepad", "--disable-server", str(Path(options["desktop_file"]).resolve())],
+            env=editor_env,
+            stdout=sp.DEVNULL,
+            stderr=sp.DEVNULL,
+        )
+        time.sleep(1)
+        editor_win = run("xdotool", "search", "--onlyvisible", "--pid", str(editor.pid)).splitlines()[0]
+        run("xdotool", "windowsize", editor_win, str(width * 2 // 3), str(height * 4 // 5))
+        run("xdotool", "windowmove", editor_win, "120", "100")
+        run("xdotool", "windowfocus", win)
+
     rec = sp.Popen(
         [
-            "ffmpeg", "-v", "error",
+            "ffmpeg", "-v", "error", "-xerror",
             "-f", "x11grab", "-framerate", str(rate),
             "-video_size", f"{width}x{height}",
             "-draw_mouse", "1",
@@ -197,9 +211,11 @@ try:
                         sp.run(["xdotool", "windowmove", w["id"], str(px), str(py)], env=env)
                         observed = windows()
         time.sleep(0.02)
-    rec.wait(timeout=60)
+    if rec.wait(timeout=60) != 0:
+        raise RuntimeError(f"Capture failed. See {out / 'recorder.log'}")
 finally:
     stop(rec)
+    stop(editor)
     stop(app)
     for pad in pads:
         stop(pad)
@@ -230,6 +246,7 @@ summary = {
     "recorder_fps": rate,
     "frames": int(stream["nb_read_frames"]),
     "duration": float(probe["format"]["duration"]),
+    "binary_sha256": hashlib.sha256(Path(binary).read_bytes()).hexdigest(),
     "grabbed": "root window of the display",
     "windows": [w["title"] for w in observed],
 }

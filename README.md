@@ -46,6 +46,19 @@ libxrandr-dev` instead of the first line. Or install straight from the tree with
 
 Mochida supports Linux with native Wayland and X11 windows, plus a headless mode.
 
+The x86_64 tarball contains the executable and desktop files. On a minimal
+Ubuntu 24.04 installation, install the runtime libraries before launching it:
+
+```sh
+sudo apt install libasound2t64 libsqlite3-0 libwayland-client0 libxkbcommon0 \
+  libxkbcommon-x11-0 libx11-6 libx11-xcb1 libxi6 libxcursor1 libxrandr2 \
+  libxcb-xfixes0
+```
+
+The default build loads NVIDIA's NVML library dynamically when present. NVIDIA
+hardware and drivers are optional. The GPU row displays `--` when a device
+reading is unavailable.
+
 ## performance and checks
 
 The [performance notes](docs/performance.md) record release-build measurements,

@@ -40,8 +40,10 @@ pub(super) fn memory(n: u64) -> String {
 fn ms(us: u64) -> String {
     format!("{:.2} ms", us as f64 / 1000.)
 }
-/// A value, or why the collector could not read it. An unavailable reading is
-/// never rounded to zero and never guessed: the reason is what makes `--` honest.
+fn reading<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| "--".into(), |n| n.to_string())
+}
+
 fn value_or_why<T: ToString>(v: Option<T>, why: &str) -> String {
     v.map_or_else(|| format!("-- ({why})"), |n| n.to_string())
 }
@@ -107,25 +109,17 @@ impl Stage {
         if self.advanced {
             let mut lines = Vec::with_capacity(16);
             lines.push(format!("PID {}   Parent {}", id.pid, p.parent));
-            lines.push(format!(
-                "State {}   UID {}",
-                p.state,
-                value_or_why(p.uid, "no access")
-            ));
-            lines.push(format!(
-                "PSS: {}",
-                value_or_why(p.pss.map(memory), "same user or root")
-            ));
+            lines.push(format!("State {}   UID {}", p.state, reading(p.uid)));
+            lines.push(format!("PSS: {}", reading(p.pss.map(memory))));
             lines.push(format!(
                 "Disk I/O: {}",
-                value_or_why(p.io.map(|n| format!("{}/s", memory(n))), "needs root")
+                reading(p.io.map(|n| format!("{}/s", memory(n))))
             ));
             lines.push(format!(
                 "GPU: {}",
-                value_or_why(
+                reading(
                     p.gpu
-                        .map(|n| format!("{:.2} ms / last DRM poll", n as f64 / 1e6)),
-                    "no counter"
+                        .map(|n| format!("{:.2} ms / last DRM poll", n as f64 / 1e6))
                 )
             ));
             lines.push(if p.stale || (!self.replay && self.stale) {
@@ -281,6 +275,8 @@ mod tests {
         assert_eq!(memory(13789 * 1024), "13.5 MiB");
         assert_eq!(state('S'), "Sleeping");
         assert_eq!(age(3721), "1h 2m");
+        assert_eq!(reading(None::<u64>), "--");
+        assert_eq!(reading(Some(0u64)), "0");
         assert_eq!(value_or_why(None::<u64>, "reason"), "-- (reason)");
         assert_eq!(value_or_why(Some(7u64), "reason"), "7");
     }
