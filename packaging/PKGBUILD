@@ -1,6 +1,6 @@
 # Maintainer: mochida maintainers
 pkgname=mochida
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="A living pixel-art Linux process monitor"
 arch=('x86_64' 'aarch64')

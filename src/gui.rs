@@ -41,6 +41,7 @@ mod profile;
 mod replay;
 #[cfg(test)]
 mod tests;
+mod trace;
 mod view;
 use crate::activity::{Feed, Story};
 use journal::Destination;
@@ -692,6 +693,14 @@ impl App {
         }
         self.painted = true;
         let submitted = Instant::now();
+        if let Some(trace) = &mut self.ui.trace {
+            trace.submit(
+                crate::diagnostics::monotonic_us(),
+                self.scale,
+                w.get(),
+                h.get(),
+            );
+        }
         let input = self
             .input_at
             .take()
@@ -1394,6 +1403,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         previous_land: None,
         sprites: std::collections::HashMap::new(),
         land_key: None,
+        trace: trace::Presented::open(),
         left_village: None,
         noted_slow: None,
 
@@ -1730,6 +1740,7 @@ struct Stage {
     previous_land: Option<(Vec<u32>, Instant)>,
     sprites: std::collections::HashMap<[u64; 5], [u32; 576]>,
     land_key: Option<(i32, i32, i32, i32, i32, bool)>,
+    trace: Option<trace::Presented>,
     left_village: Option<Instant>,
     noted_slow: Option<Instant>,
 
@@ -2271,7 +2282,6 @@ impl Stage {
                     self.packs = p;
                     if a != self.active {
                         self.active = a;
-                        self.world = World::default();
                         self.apply(self.sample.clone(), false);
                     }
                 }

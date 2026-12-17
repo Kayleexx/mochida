@@ -401,9 +401,11 @@ impl Canvas<'_> {
         self.oval(x - 2, y - r / 2 - 1, r - 2, 1, 0xb9b5a1);
     }
 
-    fn bridge(&mut self, x: i32, y: i32) {
-        for j in -49i32..=49 {
-            let v = y + j * j / 240;
+    fn bridge(&mut self) {
+        use crate::terrain::{BRIDGE_HALF, BRIDGE_X, BRIDGE_Y, bridge_arch};
+        let (x, y) = (BRIDGE_X, BRIDGE_Y);
+        for j in -BRIDGE_HALF..=BRIDGE_HALF {
+            let v = y + bridge_arch(j);
             self.rect(x + j, v - 8, 1, 22, 0x5e3b40);
             self.rect(x + j, v + 9, 1, 2, 0xbb5a39);
             self.rect(
@@ -426,8 +428,8 @@ impl Canvas<'_> {
                 self.rect(u - 2, top - 3, 5, 4, 0x453744);
                 self.rect(u - 1, top - 3, 3, 2, 0xffc365);
             }
-            for j in -49i32..=49 {
-                let h = v + j * j / 240;
+            for j in -BRIDGE_HALF..=BRIDGE_HALF {
+                let h = v + bridge_arch(j);
                 self.rect(x + j, h - 10, 1, 4, 0x8f3231);
                 self.rect(x + j, h - 10, 1, 2, 0xf17743);
                 self.put(x + j, h - 4, 0xb83b2e);
@@ -595,16 +597,7 @@ impl Canvas<'_> {
             }
             self.flowers(x, y, if i % 3 == 0 { 9 } else { 3 });
         }
-        for (x, y, n) in [
-            (50, 289, 7),
-            (209, 289, 4),
-            (352, 296, 5),
-            (671, 306, 6),
-            (818, 303, 8),
-            (171, 394, 6),
-            (457, 408, 5),
-            (758, 391, 7),
-        ] {
+        for (x, y, n) in crate::terrain::FENCES {
             self.fence(x, y, n);
             self.flowers(x + 8, y, 8);
             self.flowers(x + n * 13 - 4, y, 7);
@@ -671,8 +664,7 @@ impl Canvas<'_> {
             }
         }
         for j in -60i32..=60 {
-            let top = y - 58 + (j.abs() - 37).max(0);
-            let base = y - 31 - (j.abs() - 46).max(0) / 2;
+            let (top, base) = crate::terrain::roof(j, y);
             self.rect(x + j, base, 1, 5, roof[0]);
             for v in top..=base {
                 let k = (v - y + 60) % 5;
@@ -787,10 +779,11 @@ impl Canvas<'_> {
             self.tree(x, y, r, PETALS);
         }
         self.garden();
-        self.house(303, 306, false);
-        self.house(719, 318, true);
+        for (x, y, shop) in crate::terrain::HOUSES {
+            self.house(x, y, shop);
+        }
         self.bank();
-        self.bridge(589, 348);
+        self.bridge();
         for (x, y, r) in [
             (28, 311, 38),
             (929, 328, 31),
@@ -824,7 +817,7 @@ impl Canvas<'_> {
     }
 
     fn caves(&mut self) {
-        for y in 435..H {
+        for y in crate::terrain::CAVE_ART_TOP..H {
             self.rect(0, y, W, 1, mix(0x68404a, 0x352c42, (y - 435) * 3));
         }
         for _ in 0..1700 {
