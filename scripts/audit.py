@@ -23,6 +23,24 @@ from PIL import Image
 out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 size = sys.argv[2] if len(sys.argv) > 2 else "1440x900"
+try:
+    screen = sp.check_output(
+        ["xrandr", "--current"], text=True, stderr=sp.DEVNULL
+    )
+    dims = next(
+        word.split("+")[0]
+        for line in screen.splitlines()
+        if line.startswith("Screen 0")
+        for word in line.split()
+        if "x" in word and word.replace("x", "").isdigit()
+    )
+    limit_w, limit_h = (int(v) for v in dims.split("x"))
+    want_w, want_h = (int(v) for v in size.split("x"))
+    if want_w > limit_w or want_h > limit_h:
+        size = f"{min(want_w, limit_w)}x{min(want_h, limit_h)}"
+        print(f"note: {dims} display, auditing at {size}", flush=True)
+except (sp.CalledProcessError, FileNotFoundError, StopIteration, ValueError):
+    pass
 binary = os.environ.get("BIN", "target/release/mochida")
 results = []
 
@@ -62,22 +80,9 @@ def grab(tag):
     if shutil.which("scrot"):
         sp.run(["scrot", "-o", "-w", win, str(path)], check=True)
     else:
-        geometry = {}
-        for line in sp.check_output(
-            ["xdotool", "getwindowgeometry", "--shell", win], text=True
-        ).splitlines():
-            if "=" in line:
-                key, value = line.split("=", 1)
-                geometry[key.strip()] = value.strip()
-        sp.run(
-            [
-                "ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab",
-                "-video_size", f"{geometry['WIDTH']}x{geometry['HEIGHT']}",
-                "-i", f"{os.environ.get('DISPLAY', ':0')}+{geometry['X']},{geometry['Y']}",
-                "-frames:v", "1", str(path),
-            ],
-            check=True,
-        )
+        # ImageMagick grabs the window itself, which works even when the client
+        # area is not at a tidy root offset.
+        sp.run(["import", "-window", win, str(path)], check=True)
     image = Image.open(path).convert("L").resize((320, 180))
     moved = None
     if previous_image is not None:
