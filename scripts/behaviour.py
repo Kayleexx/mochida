@@ -76,36 +76,41 @@ def main(argv):
     last_step = {}
     last_flip = {}
     skate = 0
+    moving_pose_since = {}
     walk_frames = 0
     life_seen = {}
     vanished = []
     seen_frames = {}
     explained = {}
-    body_of = {}
+    care_events = {}
+    pid_of = {}
 
     for frame in frames:
         ms = frame["ms"]
         actors = frame.get("a", [])
         for at, body, why in frame.get("e", []):
-            explained.setdefault(body, []).append((at, why))
+            if why.startswith("care: "):
+                care_events[why] = care_events.get(why, 0) + 1
+            else:
+                explained.setdefault(body, []).append((at, why))
         for a in actors:
             # A farewell spirit is a cosmetic goodbye with its own identity
             # space (origin 4, kind 8) and expires by design: it is not a
             # resident leaving the frame.
             if a.get("origin") or a.get("kind") == 8:
                 continue
-            key = (a["origin"], a["pid"], a["start"])
+            key = a["body"]
             seen_frames[key] = (ms, a.get("why"), a.get("visible"))
-            body_of[key] = a.get("body", 0)
+            pid_of[key] = a["pid"]
         visible = [
             a for a in actors if a.get("visible") and not a.get("origin") and a.get("kind") != 8
         ]
         boxes = []
         for a in visible:
-            key = (a["origin"], a["pid"], a["start"])
+            key = a["body"]
             bodies.add(key)
             boxes.append((key, a["visible"]))
-            pos = (a["x"], a["y"])
+            pos = tuple(a.get("ground", (a["x"], a["y"])))
             prev = last_pos.get(key)
             if prev is not None:
                 dx, dy = pos[0] - prev[0], pos[1] - prev[1]
@@ -121,6 +126,9 @@ def main(argv):
                 elif gap > 60 and step > max(6.0, a["size"] * 0.5):
                     resumes.append((ms, key, round(gap)))
                 if step > 1.5 and gap <= 60:
+                    before_step, before_ms = last_step.get(key, (0.0, 0))
+                    if ms - before_ms > 60:
+                        before_step = 0.0
                     direction = math.atan2(dy, dx)
                     before = last_dir.get(key)
                     if before is not None:
@@ -139,17 +147,15 @@ def main(argv):
                             (reversals if before_step > 1.5 else turns).append(
                                 (ms, key, round(math.degrees(delta)))
                             )
-                    before_step, before_ms = last_step.get(key, (0.0, 0))
                     last_step[key] = (step, ms)
-                    if ms - before_ms > 60:
-                        before_step = 0.0
                     last_dir[key] = direction
                     walk_frames += 1
-                    # A walk cycle advances one step every 190 ms of travel at
-                    # this pace; a moving body whose frame never changes is
-                    # sliding rather than walking.
-                    if a["frame"] == life_seen.get((key, "frame")) and step < 1.0:
+                if gap <= 60 and step > 0 and a["frame"] == life_seen.get((key, "frame")):
+                    since = moving_pose_since.setdefault(key, ms)
+                    if ms - since > 190:
                         skate += 1
+                else:
+                    moving_pose_since.pop(key, None)
                 life_seen[(key, "frame")] = a["frame"]
             last_pos[key] = pos
             last_ms[key] = ms
@@ -171,7 +177,7 @@ def main(argv):
                 held = (ms - since) / 1000.0
                 if held > overlap_longest:
                     overlap_longest = held
-                    overlap_worst = (pair[0][1], pair[1][1], round(held, 2))
+                    overlap_worst = (pid_of[pair[0]], pid_of[pair[1]], round(held, 2))
                 run[pair] = held
         for pair, since in list(overlap_since.items()):
             ended = True
@@ -196,18 +202,18 @@ def main(argv):
         # A body that was last seen culled had walked off the canvas, which is
         # how a village lets a resident go. One that was last seen painted, on
         # canvas, and then is never mentioned again was dropped from the frame.
-        body = body_of.get(key, 0)
-        if body in explained:
-            reason = explained[body][-1][1].split(":")[0]
+        if key in explained:
+            reason = explained[key][-1][1].split(":")[0]
         else:
             reason = "culled" if why == "culled" else ("blank" if not drawn else "unexplained")
-        vanished.append((key[1], round((frames[-1]["ms"] - ms) / 1000.0, 1), reason))
+        vanished.append((pid_of[key], round((frames[-1]["ms"] - ms) / 1000.0, 1), reason))
 
     duration = (frames[-1]["ms"] - frames[0]["ms"]) / 1000.0
     report = {
         "trace": path,
         "duration": round(duration, 1),
         "frames": len(frames),
+        "care_events": care_events,
         "bodies": len(bodies),
         "longest_rendered_overlap_seconds": round(overlap_longest, 2),
         "worst_overlap_pids": overlap_worst,

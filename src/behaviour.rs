@@ -370,6 +370,7 @@ pub fn travel_ms(from: (i32, i32), to: (i32, i32)) -> u64 {
 /// One bounded heart/particle: no allocation, no unbounded history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Mote {
+    pub anchor: (crate::model::Id, u64),
     pub x: i32,
     pub y: i32,
     pub born: u64,
@@ -391,6 +392,8 @@ pub fn push_mote(motes: &mut Vec<Mote>, mote: Mote, now: u64) {
 /// A cosmetic treat or toy, bounded and expiring.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Prop {
+    pub claimed: bool,
+    pub roll: i32,
     pub id: u64,
     pub x: i32,
     pub y: i32,
@@ -611,6 +614,7 @@ mod tests {
             push_mote(
                 &mut motes,
                 Mote {
+                    anchor: Default::default(),
                     x: 0,
                     y: 0,
                     born: n,
@@ -621,6 +625,8 @@ mod tests {
             assert!(motes.len() <= MAX_MOTES);
         }
         let mut treats = vec![Prop {
+            claimed: false,
+            roll: 0,
             id: 0,
             x: 0,
             y: 0,

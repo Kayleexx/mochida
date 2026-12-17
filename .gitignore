@@ -1,4 +1,22 @@
-/target
+/target/
 __pycache__/
 *.pyc
-/launch-assets/
+
+# Capture inputs, diagnostic outputs and render intermediates.
+*.mkv
+*.mp4
+*.webm
+*.framemd5
+*.jsonl
+*.trace
+*.log
+/captures/
+/launch-assets/*
+!/launch-assets/final/
+/launch-assets/final/*
+!/launch-assets/final/mochida-launch.mp4
+!/launch-assets/final/production/
+/launch-assets/final/production/*
+!/launch-assets/final/production/build.json
+!/launch-assets/final/production/music.json
+!/launch-assets/final/production/shots.json

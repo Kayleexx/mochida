@@ -155,7 +155,17 @@ try:
         keys.append((float(at), chord))
 
     if options["desktop_file"]:
-        editor_env = dict(env, GDK_BACKEND="x11", GTK_USE_PORTAL="0")
+        editor_env = dict(
+            env, GDK_BACKEND="x11", GTK_USE_PORTAL="0",
+            GTK_THEME="Adwaita:dark", GSETTINGS_BACKEND="keyfile",
+        )
+        schema = "org.xfce.mousepad.preferences.view"
+        for key, value in [
+            ("color-scheme", "oblivion"),
+            ("use-default-monospace-font", "false"),
+            ("font-name", "Monospace 18"),
+        ]:
+            sp.run(["gsettings", "set", schema, key, value], env=editor_env, check=True)
         editor = sp.Popen(
             ["mousepad", "--disable-server", str(Path(options["desktop_file"]).resolve())],
             env=editor_env,

@@ -63,6 +63,7 @@ options = {
     "encoder": "x264",
     "audio": "",
     "extra": "",
+    "notifications": "",
 }
 while args:
     flag = args.pop(0)
@@ -152,11 +153,17 @@ def stop(proc):
         proc.wait(timeout=5)
 
 
-xvfb = app = rec = None
+xvfb = app = rec = notifier = None
 pads = []
 try:
     xvfb = start_display(env, width, height)
     display = env["DISPLAY"]
+    if options["notifications"]:
+        notifier = sp.Popen(["dunst", "-config", options["notifications"]], env=env)
+        sp.run(
+            ["gdbus", "wait", "--session", "--timeout", "5", "org.freedesktop.Notifications"],
+            env=env, check=True,
+        )
 
     # Preferences are written before the first launch so the very first frame
     # already runs at the requested cadence.
@@ -314,11 +321,14 @@ try:
                 stop(worker)
             spawned = []
         time.sleep(0.02)
+    status = Path(f"/proc/{app.pid}/status").read_text().splitlines()
+    peak_rss = next((int(line.split()[1]) for line in status if line.startswith("VmHWM:")), None)
     if rec.wait(timeout=60) != 0:
         raise RuntimeError(f"Capture failed. See {out / 'recorder.log'}")
 finally:
     stop(rec)
     stop(app)
+    stop(notifier)
     for pad in pads:
         stop(pad)
     stop(xvfb)
@@ -354,6 +364,7 @@ summary = {
     "cpu_measurement_seconds": measured_seconds,
     "recorder_cpu_seconds": recorder_cpu,
     "application_cpu_seconds": app_cpu,
+    "application_peak_rss_kib": peak_rss,
 }
 (out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
 print(json.dumps(summary))

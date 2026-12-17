@@ -90,6 +90,7 @@ fn treats_toys_motes_and_gathering_stay_bounded() -> Result<()> {
         crate::behaviour::push_mote(
             &mut ui.village.motes,
             crate::behaviour::Mote {
+                anchor: Default::default(),
                 x: 0,
                 y: 0,
                 born: now + n,
@@ -103,9 +104,9 @@ fn treats_toys_motes_and_gathering_stay_bounded() -> Result<()> {
         ui.cursor = (x, y);
     }
     ui.ring_bell();
-    let gathered = ui.village.gather.as_ref().map(|(_, _, ids)| ids.len());
+    let gathered = ui.village.gather.as_ref().map(|(_, _, count)| *count);
     assert!(
-        gathered.is_some_and(|n| n <= 6),
+        gathered.is_some_and(|n| n <= 4),
         "gathering is bounded: {gathered:?}"
     );
     Ok(())
@@ -257,6 +258,7 @@ fn watch_removal_uses_the_painted_key() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut ui = scene(tmp.path().into())?;
     ui.cfg.watch.families = vec!["foo".into(), "bar".into()];
+    ui.cfg.watch.pressure = true;
     ui.key('9');
     ui.draw(&mut Canvas::new(640, 360));
     let first = painted_row(&ui, 0)?;
@@ -1074,5 +1076,24 @@ fn care_chosen_from_the_popover_lands_on_the_last_aim() -> Result<()> {
         (500, 380),
         "over open meadow the live pointer still wins"
     );
+    Ok(())
+}
+
+#[test]
+fn moving_the_ball_restarts_its_roll_at_the_new_aim() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.cursor = (420, 330);
+    ui.place_toy();
+    assert_eq!(ui.village.toys.len(), 1);
+    let id = ui.village.toys[0].id;
+    ui.village.toys[0].born = u64::MAX;
+    ui.cursor = (500, 380);
+    ui.place_toy();
+    assert_eq!(ui.village.toys.len(), 1);
+    let ball = &ui.village.toys[0];
+    assert_eq!((ball.id, ball.x, ball.y), (id, 500, 380));
+    assert!(ball.born <= ui.ms());
     Ok(())
 }

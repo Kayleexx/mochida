@@ -1,6 +1,6 @@
 """Check a finished trailer frame by frame, and say what it actually contains.
 
-    python3 scripts/check-trailer.py launch-assets/0.2.0/mochida-launch.mp4 --outro 5
+    python3 scripts/check-trailer.py launch-assets/final/mochida-launch.mp4
 
 Reports the container, duplicated-frame runs, the per-second mean difference
 between consecutive frames, every run where the picture does not move at all,
@@ -9,6 +9,7 @@ black segments and the audio loudness. The closing title card is a graphic, so
 """
 
 import argparse
+from fractions import Fraction
 import json
 import subprocess as sp
 import sys
@@ -88,6 +89,7 @@ def main():
 
     info = probe(parsed.file)
     stream = info["streams"][0]
+    fps = float(Fraction(stream["r_frame_rate"]))
     audio = next((s for s in info["streams"] if s["codec_name"] == "aac"), None)
     duration = float(info["format"]["duration"])
 
@@ -96,7 +98,7 @@ def main():
     per_second = [
         {
             "second": second,
-            "mean": round(float(differences[second * 60:(second + 1) * 60].mean()), 3),
+            "mean": round(float(differences[round(second * fps):round((second + 1) * fps)].mean()), 3),
         }
         for second in range(int(duration))
     ]
@@ -107,10 +109,10 @@ def main():
             run += 1
         else:
             if run:
-                still_runs.append(((index - run + 1) / 60.0, run / 60.0))
+                still_runs.append(((index - run + 1) / fps, run / fps))
             run = 0
     if run:
-        still_runs.append(((len(differences) - run + 1) / 60.0, run / 60.0))
+        still_runs.append(((len(differences) - run + 1) / fps, run / fps))
     card = duration - parsed.outro
     allowed = [length for start, length in still_runs if start >= card]
 

@@ -560,8 +560,7 @@ face, and badges colliding with each other where crowds stood close together.
 
 `gui/view.rs` now plans every badge against the rendered scene. It builds the
 opaque core rectangle of each visible creature from its sprite box (centre
-± 30 % horizontally, from 20 % to 95 % of its height), then tries four candidate
-positions for the badge — above the head, right, left, below the feet — and takes
+± 30 % horizontally, from 20 % to 95 % of its height), then tries positions around the body, including two diagonal offsets, and takes
 the first that overlaps nothing, or the least-covered one when the meadow is
 packed, clamped inside the field and below the top bar. Placement is a pure
 function (`badge_spot`) with two regression tests: no badge may cover a creature
@@ -575,3 +574,33 @@ this machine's mood: `/proc/PID/smaps_rollup` requires ptrace access,
 `/proc/PID/io` is mode 0400 owned by the process user, and per-process GPU
 counters need a driver interface (DRM fdinfo or NVML) that this kernel does not
 offer.
+
+## Linux release verification
+
+The launch candidate is checked with formatting, strict all-feature Clippy,
+default and all-feature builds and tests, minimal-feature tests and build,
+seeded churn, and the 57-stop driven GUI audit. The final run and artifact
+hashes are recorded in the launch film's production manifest.
+
+The earlier Ubuntu 24.04 candidate passed native Wayland under nested Weston
+and X11, with clean shutdown. Its Arch X11 checks exercised scaling at two
+window sizes, unmap/remap, and opening and closing the pocket. A staged install
+and uninstall preserved the user database. The configuration recovery test
+preserved malformed TOML and started with safe defaults. History regressions
+exercise age and size retention and persistence of discoveries. The last
+candidate was driven on Arch X11. Physical fractional Wayland scaling,
+additional distributions, and other GPU vendors were outside that run.
+
+The packaged default build can collect samples with NVIDIA libraries and
+devices hidden. Earlier captures measured real GPU and VRAM on an RTX 5050.
+Persistent live I/O pressure selected Rain during filming. Other weather
+states are covered by rendering checks. None was inserted as live telemetry.
+
+The previous matched 29 s capture, before and after care gained a stable
+motion owner, measured p95 frame intervals of 34.13 and 33.50 ms with
+approximately 2.7 and 2.5 application CPU-seconds. Peak RSS measured about
+48 and 54 MiB, respectively, and the ordinary process populations differed.
+The seeded bridge fixture reduced the largest per-axis accepted movement
+step from 14 to 5 logical pixels and completed one bite, one ball contact,
+and three distinct bell arrivals. Short intersections of sprite bounds
+are possible in a dense village. Cosmetic actions do not affect collection.

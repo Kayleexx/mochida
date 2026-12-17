@@ -443,6 +443,21 @@ impl Stage {
                     w,
                 );
                 top += 40;
+                if self.cfg.watch.pressure {
+                    let rules = &self.cfg.watch;
+                    b.label(
+                        l,
+                        top,
+                        &format!(
+                            "Pressure for {} scans   CPU >= {}%   RAM >= {}%   IO >= {}%",
+                            rules.samples, rules.cpu_psi, rules.mem_psi, rules.io_psi
+                        ),
+                        MOSS,
+                        1,
+                        w,
+                    );
+                    top += 16;
+                }
                 self.watches()
             }
             Tab::Preferences => {
@@ -521,7 +536,12 @@ impl Stage {
             .saturating_sub(per / 2)
             .min(rows.len().saturating_sub(per));
         if rows.is_empty() && self.tab != Tab::Overview {
-            b.text(l, top + 6, "No entries yet.", MOSS)
+            let empty = if self.tab == Tab::Watches {
+                "No family or lifetime watches."
+            } else {
+                "No entries yet."
+            };
+            b.text(l, top + 6, empty, MOSS)
         }
         for (i, text) in rows.iter().enumerate().skip(start).take(per) {
             let j = top + (i - start) as i32 * step;
