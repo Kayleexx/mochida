@@ -979,18 +979,29 @@ fn counts_read_as_sentences() {
 
 #[test]
 fn the_frame_budget_reacts_to_sustained_rendering_cost() {
-    let mut pace = FramePace::new(32_000);
+    let mut pace = FramePace::new(32_000, 30);
     assert_eq!(pace.rate, 30);
-    pace.observe(16_000, 32_000);
+    pace.observe(16_000, 32_000, 30);
     assert_eq!(pace.rate, 30);
     for _ in 0..48 {
-        pace.observe(3_000, 32_000);
+        pace.observe(3_000, 32_000, 30);
     }
     assert!(pace.rate < 20);
     for _ in 0..96 {
-        pace.observe(650, 32_000);
+        pace.observe(650, 32_000, 30);
     }
     assert_eq!(pace.rate, 30);
+    // The same budget on a sixty-frame display reaches sixty frames and stops
+    // there, and it never pretends to afford more than the budget allows.
+    let mut fast = FramePace::new(48_000, 60);
+    for _ in 0..96 {
+        fast.observe(650, 48_000, 60);
+    }
+    assert_eq!(fast.rate, 60);
+    for _ in 0..96 {
+        fast.observe(1_500, 48_000, 60);
+    }
+    assert!(fast.rate < 40, "cost above the budget steps the rate down");
 }
 
 #[test]

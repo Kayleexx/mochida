@@ -1,0 +1,274 @@
+"""Record one native take of the Mochida window on a private X display.
+
+Everything runs on its own Xvfb display with private config and data
+directories, so the take contains only the application window: no desktop, no
+notifications, no other windows. The recorder grabs the exact window rectangle
+at a constant frame rate and writes both the encoded take and the application's
+own frame timings next to it.
+
+    python3 scripts/take.py OUT --seconds 12 --size 1920x1080 --fps 60 \
+        --config fps=60,pace=smooth,interval=1 \
+        --keys "0.5:r,1.0:space" [--settle 45]
+
+Arguments:
+  OUT                directory to write into (take.mkv, frames.log, summary.json)
+  --seconds N        how long to record
+  --settle N         seconds to let the app accumulate history before recording
+  --size WxH         window size
+  --fps N            recorder frame rate (application fps is set through --config)
+  --config k=v,...   preferences written to config.toml before launch
+  --keys "t:key,..." key presses (xdotool names) at second offsets from the
+                     start of the recording; `t:click:X@Y` clicks a point
+  --binary PATH      application binary (default target/release/mochida)
+  --busy N           busy worker processes started alongside the quiet ones
+  --spawn "t:N,..." start N busy workers at second offset t of the recording
+  --kill T           stop every worker started with --spawn at second T
+  --trace NAME       write the application frame trace to NAME in OUT
+
+The script owns every process it starts and stops all of them before it exits.
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess as sp
+import sys
+import tempfile
+import time
+
+args = sys.argv[1:]
+out = Path(args.pop(0)).resolve()
+options = {
+    "seconds": "12",
+    "settle": "0",
+    "size": "1920x1080",
+    "fps": "60",
+    "config": "fps=60,pace=smooth,interval=1",
+    "keys": "",
+    "binary": "target/release/mochida",
+    "busy": "0",
+    "trace": "",
+    "spawn": "",
+    "kill": "",
+}
+while args:
+    flag = args.pop(0)
+    if not flag.startswith("--"):
+        sys.exit(f"unexpected argument {flag}")
+    options[flag[2:]] = args.pop(0)
+
+seconds = float(options["seconds"])
+settle = float(options["settle"])
+width, height = (int(v) for v in options["size"].split("x"))
+rate = int(options["fps"])
+binary = str(Path(options["binary"]).resolve())
+display = f":{90 + os.getpid() % 8}"
+out.mkdir(parents=True, exist_ok=True)
+for stale in ("take.mkv", "frames.log", "app.log", "summary.json"):
+    (out / stale).unlink(missing_ok=True)
+
+priv = tempfile.mkdtemp(prefix="mochie-take-")
+env = dict(
+    os.environ,
+    DISPLAY=display,
+    XDG_CONFIG_HOME=priv + "/cfg",
+    XDG_DATA_HOME=priv + "/data",
+    MOCHIDA_FRAME_TIMING="1",
+)
+env.pop("WAYLAND_DISPLAY", None)
+env.pop("MOCHIDA_FRAME_TRACE", None)
+if options["trace"]:
+    env["MOCHIDA_FRAME_TRACE"] = str((out / options["trace"]).resolve())
+
+
+def run(*cmd, **kw):
+    return sp.check_output(cmd, env=env, **kw).decode()
+
+
+def stop(proc):
+    if proc is None or proc.poll() is not None:
+        return
+    proc.send_signal(signal.SIGTERM)
+    try:
+        proc.wait(timeout=10)
+    except sp.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+xvfb = app = rec = None
+pads = []
+try:
+    xvfb = sp.Popen(
+        ["Xvfb", display, "-screen", "0", f"{width}x{height}x24"],
+        stdout=sp.DEVNULL,
+        stderr=sp.DEVNULL,
+    )
+    time.sleep(1.5)
+
+    # Preferences are written before the first launch so the very first frame
+    # already runs at the requested cadence.
+    cfg_dir = Path(env["XDG_CONFIG_HOME"]) / "mochida"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    prefs = {"width": width, "height": height}
+    for pair in options["config"].split(","):
+        if not pair.strip():
+            continue
+        key, value = pair.split("=", 1)
+        prefs[key.strip()] = value.strip()
+    lines = []
+    for key, value in prefs.items():
+        text = str(value)
+        if text in ("true", "false") or text.replace(".", "").isdigit():
+            lines.append(f"{key} = {text}")
+        else:
+            lines.append(f'{key} = "{text}"')
+    lines = [line for line in lines if line]
+    (cfg_dir / "config.toml").write_text("\n".join(lines) + "\n")
+
+    # A quiet, steady population so the village has residents to draw, plus a
+    # few genuinely busy workers so the village shows work as well as rest.
+    for _ in range(24):
+        pads.append(sp.Popen(["sleep", "900"], env=env))
+    for _ in range(int(options["busy"])):
+        pads.append(
+            sp.Popen(
+                ["sh", "-c", "while :; do :; done"],
+                env=env,
+                stdout=sp.DEVNULL,
+                stderr=sp.DEVNULL,
+            )
+        )
+    time.sleep(1)
+
+    app_log = open(out / "app.log", "w")
+    app = sp.Popen([binary], env=env, stdout=app_log, stderr=sp.STDOUT)
+    win = run("xdotool", "search", "--sync", "--pid", str(app.pid)).splitlines()[0]
+    run("xdotool", "windowfocus", win)
+    run("xdotool", "mousemove", "--window", win, str(width // 4), str(height * 3 // 5))
+    geometry = {}
+    for line in run("xdotool", "getwindowgeometry", "--shell", win).splitlines():
+        if "=" in line:
+            key, value = line.split("=", 1)
+            geometry[key.strip()] = value.strip()
+    x, y = int(geometry["X"]), int(geometry["Y"])
+    w, h = int(geometry["WIDTH"]), int(geometry["HEIGHT"])
+    if (w, h) != (width, height):
+        sys.exit(f"window is {w}x{h}, expected {width}x{height}")
+    # The first launch shows its field-notes card; a click on open meadow
+    # dismisses it through the application's own action, so the take starts on
+    # a clean village rather than a hint box.
+    time.sleep(2)
+    sp.run(
+        ["xdotool", "mousemove", "--window", win, str(width // 20), str(height * 93 // 100)],
+        env=env,
+    )
+    sp.run(["xdotool", "click", "1"], env=env)
+    time.sleep(max(0.0, settle - 2))
+
+    keys = []
+    for item in options["keys"].split(","):
+        if not item.strip():
+            continue
+        at, chord = item.split(":", 1)
+        keys.append((float(at), chord))
+
+    rec_log = out / "recorder.log"
+    rec = sp.Popen(
+        [
+            "ffmpeg",
+            "-v", "error",
+            "-f", "x11grab",
+            "-framerate", str(rate),
+            "-video_size", f"{w}x{h}",
+            "-i", f"{display}+{x},{y}",
+            "-t", f"{seconds}",
+            "-c:v", "libx264",
+            "-preset", "veryfast",
+            "-qp", "0",
+            "-pix_fmt", "yuv444p",
+            str(out / "take.mkv"),
+        ],
+        env=env,
+        stderr=open(out / "recorder.log", "w"),
+    )
+    spawns = []
+    for item in options["spawn"].split(","):
+        if item.strip():
+            at, count = item.split(":", 1)
+            spawns.append((float(at), int(count)))
+
+    def start_workers(n):
+        for _ in range(n):
+            pads.append(
+                sp.Popen(
+                    ["sh", "-c", "while :; do :; done"],
+                    env=env,
+                    stdout=sp.DEVNULL,
+                    stderr=sp.DEVNULL,
+                )
+            )
+
+    kill_at = float(options["kill"]) if options["kill"] else None
+    spawned = []
+    started = time.time()
+    while time.time() - started < seconds:
+        now = time.time() - started
+        for at, chord in list(keys):
+            if now >= at:
+                keys.remove((at, chord))
+                if chord.startswith("click:"):
+                    cx, cy = (int(v) for v in chord[6:].split("@"))
+                    sp.run(["xdotool", "mousemove", "--window", win, str(cx), str(cy)], env=env)
+                    sp.run(["xdotool", "click", "1"], env=env)
+                else:
+                    sp.run(["xdotool", "key", "--window", win, "--clearmodifiers", chord], env=env)
+        for at, count in list(spawns):
+            if now >= at:
+                spawns.remove((at, count))
+                start_workers(count)
+                spawned.extend(pads[-count:])
+        if kill_at is not None and now >= kill_at and spawned:
+            for worker in spawned:
+                stop(worker)
+            spawned = []
+        time.sleep(0.02)
+    rec.wait(timeout=60)
+finally:
+    stop(rec)
+    stop(app)
+    for pad in pads:
+        stop(pad)
+    stop(xvfb)
+    if app is not None:
+        try:
+            app_log.close()
+        except Exception:
+            pass
+    shutil.rmtree(priv, ignore_errors=True)
+
+log = (out / "app.log").read_text().splitlines()
+(out / "frames.log").write_text("\n".join(line for line in log if line.startswith(("frame us", "collector us"))) + "\n")
+probe = json.loads(
+    sp.check_output(
+        ["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_read_frames,r_frame_rate,width,height",
+         "-show_entries", "format=duration", "-of", "json", str(out / "take.mkv")]
+    ).decode()
+)
+stream = probe["streams"][0]
+summary = {
+    "take": str(out / "take.mkv"),
+    "size": f'{stream["width"]}x{stream["height"]}',
+    "recorder_fps": rate,
+    "frames": int(stream["nb_read_frames"]),
+    "duration": float(probe["format"]["duration"]),
+    "seconds_requested": seconds,
+    "settle": settle,
+    "config": options["config"],
+    "keys": options["keys"],
+}
+(out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+print(json.dumps(summary))

@@ -493,3 +493,60 @@ at 37.10 MiB RSS. The recorder used 17.45% of one logical core.
 The separate 200-second churn diagnostic used a 1288×761 window and
 measured 33 / 42 / 43 ms, with 40 intervals above 50 ms. It was used to
 find a bank-edge footprint defect that a centre-point check missed.
+
+## 0.2.0: what the stutter actually was
+
+The 0.1.2 film looked like it stalled after 0:54. The file was constant-frame-rate
+30 fps — every one of its 2,215 inter-frame timestamp deltas is 0.033 s — so no
+frame was missing from the container. The stutter was content, and two causes in
+the application produced it.
+
+* **Replay was a still image.** `view.rs` set `fixed = reduced_motion || replay`,
+  which suppressed resident bob, blink and walk frames, the motes, the fireflies
+  and the weather light. The 12 s window around the replay shot in the shipped
+  file measures 25 % of its frames in freeze runs of 0.5 s or longer, the longest
+  1.80 s, with a median per-frame difference of 0.000.
+* **The cadence could not go above thirty.** `Redraw::deadline` hardcoded 30,
+  `ambient_frames` and `FramePace` clamped to 30, and `Config.fps` was validated
+  to `1..=30`, so a display that can serve more frames never got them.
+
+Changes: the presentation ceiling follows `Config.fps` (now accepted up to 60,
+default still 30), replay keeps its cosmetic life and only reduced motion stills
+the picture, notices expire on the event loop instead of on the sample poll, and
+"Reading archive…" waits 400 ms before it draws. The ambient rate guard, the
+resident lifecycle code and the entity reconciliation were not touched: a churn
+trace on 0.1.2 recorded 256 appearances and 248 disappearances with zero
+continuity problems, so there was nothing to fix there.
+
+A third cause came from the trace rather than the film. A sleeping process could
+only ever choose Nap, Rest or Idle, and none of those routines move, so most
+residents of a real machine were statues. In a 125 s traced churn run 39 % of
+long-lived bodies never moved one pixel. Sleeping residents now stir for six
+seconds out of every thirty, phased by their own seed: never-moving bodies fell
+to 7 % and body-frames with movement rose from 6.0 % to 14.8 %.
+
+### Measured, same machine and same 1 Hz history
+
+| replay, 12 s window | 0.1.2 behaviour | 0.2.0 |
+| --- | ---: | ---: |
+| frames | 360 | 720 |
+| freeze runs ≥ 0.5 s | 9 | **0** |
+| longest still stretch | 1.80 s | **0.03 s** |
+| median per-frame difference | 0.000 | 0.202 |
+| share of the take that is frozen | 25 % | **0 %** |
+| interval p50 / p95 / p99 | — | 16.666 / 16.716 / 16.753 ms |
+
+### Cadence at 1920×1080
+
+`MOCHIDA_FRAME_TIMING=1`, village with three busy workers:
+
+| configuration | interval p50 | interval p95 | frames over 25 ms |
+| --- | ---: | ---: | ---: |
+| `fps=60`, adaptive guard on (`pace=smooth`) | 18.9 ms | 43.4 ms | 26 % |
+| `fps=60`, `adaptive=false` | 16.666 ms | 16.716 ms | 0.2 % |
+
+At 1080p a frame costs about 1.0 ms of work, so the smooth budget (4 % of a
+second) affords roughly 40 frames and the guard settles near 30 — measured, not
+assumed. Recording configuration is `adaptive = false` at 5.9 % of one core,
+which is the same order as the 0.1.2 smooth preset. At 1280×720 the guard holds
+60 fps on its own.

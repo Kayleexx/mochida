@@ -64,10 +64,16 @@ impl Redraw {
         }
     }
 
-    fn deadline(self, last: Instant, ambient: Option<u32>, burst: bool) -> Option<Instant> {
+    fn deadline(
+        self,
+        last: Instant,
+        ambient: Option<u32>,
+        burst: bool,
+        ceiling: u32,
+    ) -> Option<Instant> {
         let rate = match self {
-            Self::Input => 30,
-            Self::Idle if burst => 30,
+            Self::Input => ceiling,
+            Self::Idle if burst => ceiling,
             Self::Idle => ambient?,
             Self::Pending | Self::ZeroSize => return None,
         };
@@ -96,16 +102,21 @@ impl Redraw {
 fn input_bypasses_ambient_guard_without_a_followup_frame() {
     let last = Instant::now();
     let mut redraw = Redraw::default();
-    assert_eq!(redraw.deadline(last, None, false), None);
+    assert_eq!(redraw.deadline(last, None, false, 30), None);
     assert_eq!(
-        redraw.deadline(last, Some(4), false),
+        redraw.deadline(last, Some(4), false, 30),
         Some(last + Duration::from_millis(250))
     );
     redraw.input();
     redraw.input();
     let input = Some(last + Duration::from_micros(33_333));
-    assert_eq!(redraw.deadline(last, Some(4), false), input);
-    assert_eq!(redraw.deadline(last, None, false), input);
+    assert_eq!(redraw.deadline(last, Some(4), false, 30), input);
+    assert_eq!(redraw.deadline(last, None, false, 30), input);
+    // The ceiling is the frame rate the person configured, not a fixed thirty.
+    assert_eq!(
+        redraw.deadline(last, None, false, 60),
+        Some(last + Duration::from_micros(16_666))
+    );
 }
 
 #[test]
@@ -138,6 +149,16 @@ fn the_ambient_rate_follows_the_measured_frame_cost() {
         30,
         "adaptive off means the ceiling, cap and all"
     );
+    assert_eq!(
+        ambient_frames(60, 600, true, 60, crate::config::Pace::Smooth.share_us()),
+        60,
+        "a sixty-frame display gets sixty frames when the budget affords them"
+    );
+    assert_eq!(
+        ambient_frames(60, 2_000, true, 60, crate::config::Pace::Smooth.share_us()),
+        24,
+        "and steps down when it does not"
+    );
 }
 
 #[test]
@@ -145,11 +166,11 @@ fn an_interaction_keeps_full_rate_only_briefly() {
     let last = Instant::now();
     let redraw = Redraw::Idle;
     assert_eq!(
-        redraw.deadline(last, Some(6), true),
+        redraw.deadline(last, Some(6), true, 30),
         Some(last + Duration::from_micros(33_333))
     );
     assert_eq!(
-        redraw.deadline(last, Some(6), false),
+        redraw.deadline(last, Some(6), false, 30),
         Some(last + Duration::from_micros(166_666))
     );
 }
@@ -158,7 +179,7 @@ fn an_interaction_keeps_full_rate_only_briefly() {
 fn waiting_for_present_or_resize_never_arms_a_frame_timer() {
     for mut redraw in [Redraw::Pending, Redraw::ZeroSize] {
         redraw.input();
-        assert_eq!(redraw.deadline(Instant::now(), Some(30), false), None);
+        assert_eq!(redraw.deadline(Instant::now(), Some(30), false, 30), None);
     }
 }
 
@@ -391,7 +412,9 @@ impl Pocket {
         let animated = !ui.cfg.reduced_motion && !ui.historical();
         let rate = (!ui.resting && (self.dirty || animated)).then(|| pocket_rate(&ui.cfg, ui.slow));
         if self.visible() {
-            let deadline = self.redraw.deadline(self.last, rate, false);
+            let deadline =
+                self.redraw
+                    .deadline(self.last, rate, false, pocket_rate(&ui.cfg, ui.slow));
             self.redraw.schedule(&self.window, now, deadline, wake);
         }
     }
@@ -719,7 +742,8 @@ impl App {
             let remaining = period.as_micros() - late % period.as_micros();
             (start + Duration::from_micros(remaining as u64), period)
         });
-        self.pace.observe(work, self.ui.cfg.pace.share_us());
+        self.pace
+            .observe(work, self.ui.cfg.pace.share_us(), self.ui.cfg.fps);
         if self.detailed_timing {
             eprintln!(
                 "frame us t={} interval={} work={work} sim={simulation} draw={} submit={shown} late={late} missed={missed} input={} poll={}",
@@ -1228,6 +1252,15 @@ impl ApplicationHandler for App {
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
         let now = Instant::now();
+        // A notice lives for four seconds, whatever else the loop is doing.
+        // Expiring it only on the sample poll left it on screen indefinitely
+        // whenever frames were due every tick, and in zen, where nothing else
+        // asks for the surface, it sat over the village forever.
+        if !self.ui.notice.is_empty() && now > self.ui.until {
+            self.ui.notice.clear();
+            self.ui.quiet = false;
+            self.dirty = true;
+        }
         let frame_due = self.frame_deadline(now).is_some_and(|(at, _)| now >= at);
         if now >= self.next && !frame_due {
             let begin = Instant::now();
@@ -1288,41 +1321,48 @@ struct FramePace {
     cost: u64,
     share: u64,
     rate: u32,
+    ceiling: u32,
     pressure: i8,
 }
 
 impl FramePace {
-    fn new(share: u64) -> Self {
+    fn new(share: u64, ceiling: u32) -> Self {
+        let ceiling = ceiling.max(RATE_FLOOR);
         Self {
             cost: 800,
             share,
-            rate: ambient_frames(30, 800, true, 30, share),
+            rate: ambient_frames(ceiling, 800, true, ceiling, share),
+            ceiling,
             pressure: 0,
         }
     }
 
-    fn observe(&mut self, work: u64, share: u64) {
+    fn observe(&mut self, work: u64, share: u64, ceiling: u32) {
+        let ceiling = ceiling.max(RATE_FLOOR);
         self.cost = (self.cost * 15 + work.clamp(1, 16_000)) / 16;
-        if share != self.share {
+        if share != self.share || ceiling != self.ceiling {
             self.share = share;
-            self.rate = ambient_frames(30, self.cost, true, 30, share);
+            self.ceiling = ceiling;
+            self.rate = ambient_frames(ceiling, self.cost, true, ceiling, share);
             self.pressure = 0;
         }
         let cost = self.cost.max(40);
         let load = cost * u64::from(self.rate);
-        let next = cost * u64::from((self.rate + 1).min(30));
+        let next = cost * u64::from((self.rate + 1).min(self.ceiling));
         if load * 10 > share * 11 {
             self.pressure = self.pressure.max(0) + 1;
-        } else if self.rate < 30 && next * 10 <= share * 9 {
+        } else if self.rate < self.ceiling && next * 10 <= share * 9 {
             self.pressure = self.pressure.min(0) - 1;
         } else {
             self.pressure = 0;
         }
         if self.pressure >= 16 {
-            self.rate = ambient_frames(30, cost, true, 30, share).min(self.rate);
+            self.rate =
+                ambient_frames(self.ceiling, cost, true, self.ceiling, share).min(self.rate);
             self.pressure = 0;
         } else if self.pressure <= -32 {
-            self.rate = ambient_frames(30, cost, true, 30, share * 9 / 10).max(self.rate);
+            self.rate = ambient_frames(self.ceiling, cost, true, self.ceiling, share * 9 / 10)
+                .max(self.rate);
             self.pressure = 0;
         }
     }
@@ -1334,9 +1374,12 @@ impl App {
             return None;
         }
         let last = self.last;
-        let nominal = self
-            .redraw
-            .deadline(last, self.ambient_rate(), self.bursting(now))?;
+        let nominal = self.redraw.deadline(
+            last,
+            self.ambient_rate(),
+            self.bursting(now),
+            self.ui.cfg.fps.max(RATE_FLOOR),
+        )?;
         let period = nominal.duration_since(last);
         let at = self
             .slot
@@ -1438,6 +1481,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         speed: 1,
         next: boot,
         pending: None,
+        waited: None,
         dex: vec![],
         journal: vec![],
         packs: vec![],
@@ -1493,7 +1537,7 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
 pub fn run(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> Result<()> {
     let ui = initial_stage(cfg, data, companion, silent)?;
     let boot = ui.boot;
-    let pace = FramePace::new(ui.cfg.pace.share_us());
+    let pace = FramePace::new(ui.cfg.pace.share_us(), ui.cfg.fps);
     let el = EventLoop::new()?;
     let mut app = App {
         restore_size: PhysicalSize::new(ui.cfg.width, ui.cfg.height),
@@ -1775,6 +1819,7 @@ struct Stage {
     speed: u32,
     next: Instant,
     pending: Option<i64>,
+    waited: Option<Instant>,
     dex: Vec<Entry>,
     journal: Vec<(i64, String)>,
     packs: Vec<Pack>,
@@ -1898,6 +1943,7 @@ impl Stage {
     fn request(&mut self, j: Job) {
         if !self.workers.ask(j) {
             self.pending = None;
+            self.waited = None;
             self.playing = false;
             self.alert("Archive busy - try again")
         }
@@ -1914,6 +1960,7 @@ impl Stage {
         if let Some(&(key, _, _)) = self.history.get(n) {
             self.at = n;
             self.pending = Some(key);
+            self.waited = Some(Instant::now());
             self.request(Job::Frame(key))
         }
     }
@@ -2288,6 +2335,7 @@ impl Stage {
                 Reply::Frame(k, s) => {
                     if self.pending == Some(k) {
                         self.pending = None;
+                        self.waited = None;
                         if let Some(Destination::Story(story)) = &self.jump
                             && !story.boot.is_empty()
                             && s.boot != story.boot
@@ -2320,6 +2368,7 @@ impl Stage {
                 Reply::Timeline(t) => {
                     if self.pending == Some(-1) {
                         self.pending = None;
+                        self.waited = None;
                         if t.is_empty() {
                             self.jump = None;
                             self.alert("No recorded frames yet")
@@ -2372,10 +2421,6 @@ impl Stage {
                 || self.received.elapsed().as_secs() > self.cfg.period(hidden) * 2 + 2)
         {
             self.stale = true;
-            dirty = true
-        }
-        if !self.notice.is_empty() && Instant::now() > self.until {
-            self.notice.clear();
             dirty = true
         }
         if let Some((x, y)) = self.focus.take() {

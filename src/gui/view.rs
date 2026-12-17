@@ -651,7 +651,11 @@ impl Stage {
             b.touch(0, 0, b.w, b.h);
         }
         self.part(6, started);
-        let fixed = self.cfg.reduced_motion || self.replay;
+        // Reduced motion stills the picture by request. Replay is a recording of
+        // real observations, not a still: its residents keep breathing, blinking
+        // and bobbing, and the light keeps moving, so the scene reads as alive
+        // while every number on screen still belongs to the archived moment.
+        let fixed = self.cfg.reduced_motion;
         let ambient = std::time::Instant::now();
         if !fixed && !self.cfg.low_power {
             crate::ambience::decorate(
@@ -957,8 +961,13 @@ impl Stage {
             self.draw_menu(b)
         }
         // Notices are a small toast above the navigation bar: they say what just
-        // happened without covering the header or taking a click.
-        if (!self.notice.is_empty() && !self.quiet) || self.pending.is_some() {
+        // happened without covering the header or taking a click. Waiting for an
+        // archived frame is only worth saying when the wait is actually long, so
+        // replay playback does not flash a toast over the village every second.
+        let waiting = self
+            .pending
+            .is_some_and(|_| self.waited.is_some_and(|at| at.elapsed().as_millis() > 400));
+        if (!self.notice.is_empty() && !self.quiet) || waiting {
             let msg = if self.notice.is_empty() {
                 "Reading archive..."
             } else {
