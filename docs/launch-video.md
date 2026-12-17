@@ -151,3 +151,34 @@ every content second.
 The soundtrack is the project's own instrumental *Meadow at Dusk*, the same bed
 the 0.1.2 film used. Window audio is muted during capture, so the mix carries no
 application sound and claims none.
+
+## The final film (88 s)
+
+`launch-assets/final/mochida-launch.mp4` — 88.3 s, 1920×1080, 60 fps, 5,298
+frames, AAC 48 kHz stereo, −16.9 LUFS, −5.8 dBTP. `scripts/build-film.py` cuts it
+from the takes in `launch-assets/final/raw/`, `scripts/take.py` records them and
+`scripts/check-trailer.py` scores the export.
+
+| time | beat | take |
+| --- | --- | --- |
+| 0:00 | hero: living village | 01-hero |
+| 0:05 | meet a resident: card, identity, family | 02-resident |
+| 0:13 | the village reacts: workers start and stop | 03-reacts |
+| 0:24 | explore: processes, sort, search, lineage | 04-explore |
+| 0:31 | system health and evidence | 05-health |
+| 0:39 | Petdex and the journal | 06-petdex |
+| 0:47 | rewind the same observations | 07-rewind |
+| 0:58 | watches | 08-watches |
+| 1:05 | care: pet, treat, ball, bell | 09-care |
+| 1:13 | night, weather, zen | 10-quiet |
+| 1:22 | closing card | 10-quiet |
+
+Checks on the export: 0 duplicated frames, longest duplicate run 1 frame, longest
+still stretch outside the closing card 1.0 s, no black segments. The closing card
+holds still by design.
+
+Captions use the trailer's typographic system but sit in fields that cannot
+collide with panel headings: the column of the village, the release-captured
+bottom band, or the closing card. The earlier collision between a caption and the
+"Residents" heading is gone because that beat now opens on the resident card
+instead of the list.

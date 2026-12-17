@@ -550,3 +550,28 @@ second) affords roughly 40 frames and the guard settles near 30 — measured, no
 assumed. Recording configuration is `adaptive = false` at 5.9 % of one core,
 which is the same order as the 0.1.2 smooth preset. At 1280×720 the guard holds
 60 fps on its own.
+
+## Final pass: rendered-space defects
+
+Crowd badges were placed at a fixed offset from each sprite's centre
+(`x + 4, t - 3`), with no knowledge of what else was on screen. Native-resolution
+crops of the 0.2.0 trailer show the result: a `x2` badge sitting on a cat's
+face, and badges colliding with each other where crowds stood close together.
+
+`gui/view.rs` now plans every badge against the rendered scene. It builds the
+opaque core rectangle of each visible creature from its sprite box (centre
+± 30 % horizontally, from 20 % to 95 % of its height), then tries four candidate
+positions for the badge — above the head, right, left, below the feet — and takes
+the first that overlaps nothing, or the least-covered one when the meadow is
+packed, clamped inside the field and below the top bar. Placement is a pure
+function (`badge_spot`) with two regression tests: no badge may cover a creature
+or another badge, and a badge with nowhere clear still lands beside its creature.
+
+Unavailable readings now say why in the resident profile instead of a bare
+"Unavailable": PSS `-- (needs the same user or root)`, disk I/O `-- (needs root
+for /proc/PID/io)`, GPU `-- (no per-process GPU counter here)`, UID
+`-- (no permission)`. Each reason is a property of the Linux interface, not of
+this machine's mood: `/proc/PID/smaps_rollup` requires ptrace access,
+`/proc/PID/io` is mode 0400 owned by the process user, and per-process GPU
+counters need a driver interface (DRM fdinfo or NVML) that this kernel does not
+offer.

@@ -24,6 +24,8 @@ Arguments:
   --spawn "t:N,..." start N busy workers at second offset t of the recording
   --kill T           stop every worker started with --spawn at second T
   --trace NAME       write the application frame trace to NAME in OUT
+  --mouse 1          draw the pointer into the take (default 0, a clean frame)
+  --keys also accepts `t:type:text` to type into a focused field
 
 The script owns every process it starts and stops all of them before it exits.
 """
@@ -52,6 +54,7 @@ options = {
     "trace": "",
     "spawn": "",
     "kill": "",
+    "mouse": "0",
 }
 while args:
     flag = args.pop(0)
@@ -161,8 +164,10 @@ try:
     # dismisses it through the application's own action, so the take starts on
     # a clean village rather than a hint box.
     time.sleep(2)
+    # The first-launch card's own "Got it" button, so the take opens on a clean
+    # village. Its rectangle scales with the window; 5.6% x, 89% y lands on it.
     sp.run(
-        ["xdotool", "mousemove", "--window", win, str(width // 20), str(height * 93 // 100)],
+        ["xdotool", "mousemove", "--window", win, str(width * 56 // 1000), str(height * 89 // 100)],
         env=env,
     )
     sp.run(["xdotool", "click", "1"], env=env)
@@ -183,6 +188,7 @@ try:
             "-f", "x11grab",
             "-framerate", str(rate),
             "-video_size", f"{w}x{h}",
+            "-draw_mouse", options["mouse"],
             "-i", f"{display}+{x},{y}",
             "-t", f"{seconds}",
             "-c:v", "libx264",
@@ -219,7 +225,9 @@ try:
         for at, chord in list(keys):
             if now >= at:
                 keys.remove((at, chord))
-                if chord.startswith("click:"):
+                if chord.startswith("type:"):
+                    sp.run(["xdotool", "type", "--delay", "60", chord[5:]], env=env)
+                elif chord.startswith("click:"):
                     cx, cy = (int(v) for v in chord[6:].split("@"))
                     sp.run(["xdotool", "mousemove", "--window", win, str(cx), str(cy)], env=env)
                     sp.run(["xdotool", "click", "1"], env=env)

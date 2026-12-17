@@ -85,6 +85,39 @@ fn twilight(from: u32, to: u32, step: u32) -> u32 {
     channel(0xff00ff) | channel(0x00ff00)
 }
 
+/// Overlapping area of two rectangles, zero when they do not meet.
+fn overlap_area(a: [i32; 4], b: [i32; 4]) -> i64 {
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    i64::from(w.max(0)) * i64::from(h.max(0))
+}
+
+/// Where a crowd badge can stand without covering a creature or another badge.
+/// The four candidates are above the head, to the right, to the left and below
+/// the feet; the first that touches nothing wins, otherwise the one that covers
+/// the least. A badge is never dropped for want of a perfectly clear spot.
+fn badge_spot(at: [i32; 4], w: i32, taken: &[[i32; 4]]) -> [i32; 4] {
+    let [l, t, size, _] = at;
+    let h = 12;
+    let candidates = [
+        [l + size / 2 - w / 2, t - h - 2, w, h],
+        [l + size + 2, t + size / 3, w, h],
+        [l - w - 2, t + size / 3, w, h],
+        [l + size / 2 - w / 2, t + size + 2, w, h],
+    ];
+    let mut best: Option<(i64, [i32; 4])> = None;
+    for rect in candidates {
+        let covered: i64 = taken.iter().map(|other| overlap_area(rect, *other)).sum();
+        if covered == 0 {
+            return rect;
+        }
+        if best.is_none_or(|(least, _)| covered < least) {
+            best = Some((covered, rect));
+        }
+    }
+    best.map_or(candidates[0], |(_, rect)| rect)
+}
+
 impl Stage {
     fn book(&mut self, b: &mut Canvas) {
         let width = (b.w - 32).min(620);
@@ -688,7 +721,17 @@ impl Stage {
         self.part(2, walk);
         self.visible = 0;
         let mut tip = None;
+        // Where every creature actually stands on screen, so a crowd badge can
+        // be placed against real bodies instead of against bare coordinates.
+        let mut bodies: Vec<[i32; 4]> = Vec::with_capacity(actors.len());
         for a in &actors {
+            let size = a.size * z;
+            let l = (a.x - ox) * z + mx - size / 2;
+            let t = (a.y - oy) * z + my - size / 2;
+            bodies.push([l + size * 3 / 10, t + size / 5, size * 2 / 5, size * 3 / 5]);
+        }
+        let mut badges: Vec<[i32; 4]> = Vec::new();
+        for (index, a) in actors.iter().enumerate() {
             let x = (a.x - ox) * z + mx;
             let y = (a.y - oy) * z + my;
             let size = a.size * z;
@@ -782,19 +825,21 @@ impl Stage {
                 b.fill(x - 2, t - 8, 5, 1, GOLD)
             }
             if a.count > 1 {
-                // A crowd badge stays on the field: near the right edge it sits
-                // to the left of the creature instead of running out of the
-                // window, and it never climbs under the top bar.
-                let s = format!("x{}", a.count);
-                let w = s.len() as i32 * 6 + 6;
-                let bx = if x + 4 + w <= b.w - 4 {
-                    x + 4
-                } else {
-                    (x - 4 - w).max(4)
-                };
-                let by = (t - 3).clamp(30, b.h - 46);
+                // A crowd badge stands beside its creature, never on it: the
+                // planner looks at every body and every badge already placed,
+                // and the result is clamped so it neither runs out of the
+                // window nor climbs under the top bar.
+                let label = format!("x{}", a.count);
+                let w = label.len() as i32 * 6 + 6;
+                let mut blockers = bodies.clone();
+                blockers.extend_from_slice(&badges);
+                blockers.swap_remove(index);
+                let spot = badge_spot([l, t, size, 0], w, &blockers);
+                let bx = spot[0].clamp(4, (b.w - w - 4).max(4));
+                let by = spot[1].clamp(30, b.h - 46);
+                badges.push([bx, by, w, 12]);
                 b.fill(bx, by, w, 12, INK);
-                b.text(bx + 3, by + 2, &s, GOLD);
+                b.text(bx + 3, by + 2, &label, GOLD);
                 self.hit(bx, by, w, 12, Action::Group(a.id));
             } else if a.io {
                 b.fill(l, t + size / 2, 6, 6, SHADE);
@@ -1054,6 +1099,63 @@ mod tests {
         assert_eq!(date(951782400), "2000-02-29 00:00:00");
         assert_eq!(date(1709251199), "2024-02-29 23:59:59");
     }
+    #[test]
+    fn crowd_badges_never_cover_a_creature_or_each_other() {
+        // Six creatures standing in a row, all crowds: every badge must clear
+        // every body and every badge already placed, which is what the meadow
+        // looked like when a crowd sat under the house.
+        let mut bodies = Vec::new();
+        let mut actors = Vec::new();
+        for i in 0..6 {
+            let size = 21 + i % 3 * 4;
+            let l = 120 + i * 26;
+            let t = 300 + (i % 2) * 6;
+            actors.push([l, t, size, 0]);
+            bodies.push([l + size * 3 / 10, t + size / 5, size * 2 / 5, size * 3 / 5]);
+        }
+        let mut badges: Vec<[i32; 4]> = Vec::new();
+        for (index, at) in actors.iter().enumerate() {
+            let label = "x120";
+            let w = label.len() as i32 * 6 + 6;
+            let mut blockers = bodies.clone();
+            blockers.extend_from_slice(&badges);
+            blockers.swap_remove(index);
+            let spot = badge_spot(*at, w, &blockers);
+            let rect = [spot[0], spot[1], w, 12];
+            for body in &bodies {
+                assert_eq!(
+                    overlap_area(rect, *body),
+                    0,
+                    "badge on a creature: {rect:?}"
+                );
+            }
+            for other in &badges {
+                assert_eq!(
+                    overlap_area(rect, *other),
+                    0,
+                    "badges on each other: {rect:?}"
+                );
+            }
+            badges.push(rect);
+        }
+    }
+
+    #[test]
+    fn a_badge_with_nowhere_clear_still_lands_beside_its_creature() {
+        // A creature ringed by bodies: the planner still returns a rectangle
+        // beside it rather than dropping the badge.
+        let at = [400, 300, 30, 0];
+        let ring: Vec<[i32; 4]> = (-1..=1)
+            .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+            .filter(|(dx, dy)| (*dx, *dy) != (0, 0))
+            .map(|(dx, dy)| [385 + dx * 26, 290 + dy * 26, 18, 18])
+            .collect();
+        let spot = badge_spot(at, 24, &ring);
+        assert_eq!(spot[2], 24);
+        assert_eq!(spot[3], 12);
+        assert!((spot[0] - 400).abs() < 60 && (spot[1] - 300).abs() < 60);
+    }
+
     #[test]
     fn lighting_preserves_channel_boundaries() {
         let old = 0xff88cc;
