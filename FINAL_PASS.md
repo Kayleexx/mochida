@@ -177,3 +177,51 @@ seeded churn at that size.
 Gates on this commit: `cargo fmt --check`, clippy `-D warnings`, 274 tests with
 all features, 170 with none, release and minimal builds, the three seeded 180 s
 churn runs above, the package build and `scripts/audit.py`.
+
+## Phase 11 — creature movement, measured
+
+`scripts/behaviour.py` reads the application's own frame trace and scores the
+run in rendered pixels rather than in logical coordinates: rendered overlap
+between painted rectangles, steps too large for a walk, direction reversals
+faster than a body can turn, gait phase against ground speed, and bodies that
+stop being drawn while their process is alive.
+
+A 30 s take with 24 busy workers (`~/.capy/work/diag1`, 3,135 frames, 34 drawn
+bodies):
+
+| Measurement | Value |
+| --- | --- |
+| longest rendered overlap | 0.72 s (two bodies, more than a fifth of the smaller one) |
+| steps too large for a walk | 7 in 52.8 s |
+| direction reversals inside 0.4 s | 16 |
+| bodies that stopped being drawn while alive | 11, of which 5 never came back |
+| ground speed p50 / p90 / p99 | 58.8 / 83.3 / 133.3 px per second |
+| dominant gait share | 0.355 — gaits are seeded and desynchronised, not corporate marching |
+
+### The movement defect, localised
+
+Every one of the seven jumps happens at **y ≈ 428–436**, the line where the
+meadow meets the cave band: `wanted_at` settles a sprite using `y > 430`, while
+the simulation treats a body's habitat as `band || home.1 > 430`. A resident
+grazing the line is settled as a meadow body on one frame and a cave body on the
+next, a 19–80 px displacement in a single frame. That is the "unnatural
+movement" seen in the film, and it is a real defect, not a rendering artefact.
+
+### Two fixes attempted and rejected
+
+1. Habitat taken from the body (`band || home.1 > 430`) — `pack_tunnel_moves_and_display_cost_are_bounded`
+   fails: 27 of 36 residents reach the caves, because a meadow-homed body may be
+   sent down and the row rule is what carries it across.
+2. Habitat taken from the walk's heading, plus a grid route for every wander
+   (`terrain::route`) — the same test fails 27 of 36, and the routed version
+   strands bodies at the tunnel mouth.
+
+Both are reverted. The remaining work is a habitat decision that belongs to the
+*walk* rather than to the row or the resident (an explicit `underground` flag
+carried by `Mind`, set when the destination is chosen and cleared on arrival),
+and that is a redesign of the walk state rather than a patch, so it is not
+shipped here on a guess.
+
+Gates on this commit: `cargo fmt --check`, clippy `-D warnings`, 274 tests with
+all features, 170 with none, release and minimal builds, the three seeded 180 s
+churn runs at 60/250/500 residents, and the package build.

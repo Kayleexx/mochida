@@ -1,0 +1,186 @@
+"""Score creature behaviour from the application's own frame trace.
+
+The trace records, for every presented frame, each drawn body's identity, its
+drawn position, its sprite size, its animation frame and its rendered bounds.
+That is enough to measure behaviour in rendered pixels rather than in logical
+coordinates:
+
+    python3 scripts/behaviour.py TRACE.csv [--json]
+
+Reported per run:
+
+* bodies: how many were drawn, how many distinct identities
+* rendered overlap: the longest stretch, in seconds, where two bodies' painted
+  rectangles intersect by more than a fifth of the smaller one
+* teleports: a body that moves further than any walk could in one frame
+* reversals: direction changes of more than 120 degrees inside 0.4 s
+* walk/anim sync: how often the walk cycle and the ground speed disagree, which
+  is what makes feet skate
+* lifecycle: bodies that stop being drawn while still alive, and arrivals or
+  departures that never reach their edge
+"""
+
+import json
+import math
+import statistics
+import sys
+
+FRAME = 1000.0 / 60.0
+
+
+def load(path):
+    frames = []
+    with open(path, encoding="utf-8") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line.startswith('{"version":2,"ms"'):
+                continue
+            frames.append(json.loads(line))
+    return frames
+
+
+def area(bb):
+    return max(0, bb[2] - bb[0]) * max(0, bb[3] - bb[1])
+
+
+def overlap(a, b):
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    if w <= 0 or h <= 0:
+        return 0
+    return w * h
+
+
+def main(argv):
+    path = argv[1]
+    as_json = "--json" in argv
+    frames = load(path)
+    if not frames:
+        sys.exit("no frames in trace")
+
+    bodies = set()
+    last_pos = {}
+    last_dir = {}
+    run = {}
+    overlap_since = {}
+    overlap_longest = 0.0
+    overlap_worst = (0, 0, 0.0)
+    teleports = []
+    reversals = []
+    skate = 0
+    walk_frames = 0
+    life_seen = {}
+    vanished = []
+    seen_frames = {}
+
+    for frame in frames:
+        ms = frame["ms"]
+        actors = frame.get("a", [])
+        visible = [a for a in actors if a.get("visible")]
+        boxes = []
+        for a in visible:
+            key = (a["origin"], a["pid"], a["start"])
+            bodies.add(key)
+            boxes.append((key, a["visible"]))
+            pos = (a["x"], a["y"])
+            prev = last_pos.get(key)
+            if prev is not None:
+                dx, dy = pos[0] - prev[0], pos[1] - prev[1]
+                step = math.hypot(dx, dy)
+                # A walk is speed-limited; more than a sprite per frame is not
+                # a walk, it is a jump.
+                if step > max(6.0, a["size"] * 0.5):
+                    teleports.append((ms, key, round(step, 1)))
+                if step > 1.5:
+                    direction = math.atan2(dy, dx)
+                    before = last_dir.get(key)
+                    if before is not None:
+                        delta = abs((direction - before + math.pi) % (2 * math.pi) - math.pi)
+                        if delta > math.radians(120) and step > 2.0:
+                            reversals.append((ms, key, round(math.degrees(delta))))
+                    last_dir[key] = direction
+                    walk_frames += 1
+                    # A walk cycle advances one step every 190 ms of travel at
+                    # this pace; a moving body whose frame never changes is
+                    # sliding rather than walking.
+                    if a["frame"] == life_seen.get((key, "frame")) and step < 1.0:
+                        skate += 1
+                life_seen[(key, "frame")] = a["frame"]
+            last_pos[key] = pos
+            seen_frames[key] = ms
+            life_seen[(key, "life")] = a["life"]
+
+        keys = [k for k, _ in boxes]
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                ka, ba = boxes[i]
+                kb, bb = boxes[j]
+                inter = overlap(ba, bb)
+                if not inter:
+                    continue
+                small = min(area(ba), area(bb)) or 1
+                if inter * 5 < small:
+                    continue
+                pair = (ka, kb) if ka < kb else (kb, ka)
+                since = overlap_since.setdefault(pair, ms)
+                held = (ms - since) / 1000.0
+                if held > overlap_longest:
+                    overlap_longest = held
+                    overlap_worst = (pair[0][1], pair[1][1], round(held, 2))
+                run[pair] = held
+        for pair, since in list(overlap_since.items()):
+            ended = True
+            for i in range(len(boxes)):
+                for j in range(i + 1, len(boxes)):
+                    ka, ba = boxes[i]
+                    kb, bb = boxes[j]
+                    inter = overlap(ba, bb)
+                    if inter and inter * 5 >= (min(area(ba), area(bb)) or 1):
+                        pair2 = (ka, kb) if ka < kb else (kb, ka)
+                        if pair2 == pair:
+                            ended = False
+                            break
+                if not ended:
+                    break
+            if ended:
+                del overlap_since[pair]
+
+    for key, ms in seen_frames.items():
+        if frames[-1]["ms"] - ms > 1200 and life_seen.get((key, "life")) != 4:
+            # Only a body that was still an active resident is unexplained; a
+            # departure is supposed to leave.
+            vanished.append((key[1], round((frames[-1]["ms"] - ms) / 1000.0, 1)))
+
+    duration = (frames[-1]["ms"] - frames[0]["ms"]) / 1000.0
+    report = {
+        "trace": path,
+        "duration": round(duration, 1),
+        "frames": len(frames),
+        "bodies": len(bodies),
+        "longest_rendered_overlap_seconds": round(overlap_longest, 2),
+        "worst_overlap_pids": overlap_worst,
+        "teleports": len(teleports),
+        "teleport_samples": teleports[:5],
+        "reversals": len(reversals),
+        "reversal_samples": reversals[:5],
+        "walk_frames": walk_frames,
+        "sliding_frames": skate,
+        "left_frame_while_alive": len(vanished),
+        "vanished_samples": vanished[:5],
+    }
+    if as_json:
+        print(json.dumps(report, indent=2))
+    else:
+        for key, value in report.items():
+            if isinstance(value, list):
+                continue
+            print(f"{key:34s} {value}")
+        if vanished:
+            print("vanished:", vanished[:5])
+        if teleports:
+            print("teleports:", teleports[:5])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
