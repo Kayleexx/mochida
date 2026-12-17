@@ -223,7 +223,7 @@ def main(argv):
         "disappearances": len(vanished),
         "unexplained_disappearances": sum(1 for v in vanished if v[2] == "unexplained"),
         "vanished_by_reason": {},
-    
+
         "vanished_samples": vanished[:5],
     }
     by_reason = {}
