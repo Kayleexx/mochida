@@ -2,7 +2,7 @@
   "source_commit": "01b026d89296ef5f74e7797a11d45c651c2ac353",
   "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
   "archive_sha256": "c1c2bcae937465be5517d8fb1adbd32393605f1fa1dfbef4e5254027dacba806",
-  "film_sha256": "7be1f213e14556b5c1b5d7ea54ab178606e6b6aef120eea576b6911ca435734b",
+  "film_sha256": "34e277a2c6aa9152de7a387aa8f24b437a1197644155e94acc631132438a8f5b",
   "retained_takes_note": "The older take summaries do not all carry a binary hash. The GPU take is identified in the Capy handoff, and its recorded build hash was independently matched to the recovered Capy binary.",
   "takes": {
     "open": {

@@ -14,7 +14,7 @@ Rust 1.96.1). The extracted and locally built binaries match.
 | --- | --- |
 | `target/mochida-x86_64-linux.tar.gz` | `c1c2bcae937465be5517d8fb1adbd32393605f1fa1dfbef4e5254027dacba806` |
 | `bin/mochida` inside the tarball | `987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d` |
-| `launch-assets/final/mochida-launch.mp4` | `7be1f213e14556b5c1b5d7ea54ab178606e6b6aef120eea576b6911ca435734b` |
+| `launch-assets/final/mochida-launch.mp4` | `34e277a2c6aa9152de7a387aa8f24b437a1197644155e94acc631132438a8f5b` |
 
 The production manifest lists the sources and hashes per take. New shots use
 the candidate binary. Good footage from the Capy handoff was retained. Some of

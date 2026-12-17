@@ -101,7 +101,7 @@
     "name": "watch",
     "take": "incident",
     "start": 1.5,
-    "seconds": 3.5,
+    "seconds": 4,
     "lines": [
       {
         "text": "Watch for sustained CPU pressure",
@@ -114,8 +114,8 @@
   {
     "name": "journal",
     "take": "incident",
-    "start": 10.6,
-    "seconds": 3.5,
+    "start": 10.8,
+    "seconds": 3,
     "lines": [
       {
         "text": "The Journal records the crossing",
@@ -212,7 +212,7 @@
   {
     "name": "achievements",
     "take": "petdex",
-    "start": 10.7,
+    "start": 9.8,
     "seconds": 3.5,
     "lines": [
       {
