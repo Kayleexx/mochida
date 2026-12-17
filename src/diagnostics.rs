@@ -262,6 +262,97 @@ pub(crate) fn assess(s: &Sample) -> Assessment {
 
 pub(crate) const PSI: &str = "Waiting time: how long tasks waited on disk or CPU in the last 10s, not how busy the machine was (PSI).";
 
+/// One row of the health panel: the figure a person scans for, then the
+/// qualifier that names its unit and what it is measuring.
+pub(crate) struct Reading {
+    pub label: &'static str,
+    pub figure: String,
+    pub detail: String,
+}
+
+fn figure(n: Option<u64>) -> String {
+    n.map_or_else(|| "--".into(), bytes)
+}
+
+fn per_second(n: Option<u64>) -> String {
+    n.map_or_else(|| "--".into(), |v| format!("{}/s", bytes(v)))
+}
+
+fn gauge(n: Option<f32>) -> String {
+    n.map_or_else(|| "--".into(), |v| format!("{v:.1}%"))
+}
+
+impl Reading {
+    fn new(label: &'static str, figure: Option<String>, detail: Option<String>, why: &str) -> Self {
+        match (figure, detail) {
+            (Some(figure), Some(detail)) => Self {
+                label,
+                figure,
+                detail,
+            },
+            _ => Self {
+                label,
+                figure: "--".into(),
+                detail: why.into(),
+            },
+        }
+    }
+}
+
+/// The panel's rows. A missing counter shows `--` and says why it is missing
+/// rather than standing in a zero that would read as a measurement.
+pub(crate) fn table(s: &Sample) -> [Reading; 5] {
+    let h = &s.system;
+    let gpu = s.devices.iter().max_by_key(|d| d.busy_percent);
+    [
+        Reading::new(
+            "CPU",
+            h.cpu.map(|v| gauge(Some(v))),
+            Some(format!(
+                "used across all kernel CPUs   wait {}",
+                gauge(h.cpu_psi)
+            )),
+            "This kernel does not report CPU time.",
+        ),
+        Reading::new(
+            "RAM",
+            h.available.map(bytes),
+            h.total
+                .map(|total| format!("available of {}   wait {}", bytes(total), gauge(h.mem_psi))),
+            "No available-memory reading in /proc/meminfo.",
+        ),
+        Reading::new(
+            "Swap",
+            used(h.swap_total, h.swap_free).map(bytes),
+            Some(format!(
+                "used   in {}   out {}",
+                per_second(h.swap_in),
+                per_second(h.swap_out)
+            )),
+            "This kernel reports no swap counters.",
+        ),
+        Reading::new(
+            "Disk",
+            h.read.map(|v| format!("{}/s", bytes(v))),
+            h.write
+                .map(|write| format!("read   write {}/s   wait {}", bytes(write), gauge(h.io_psi))),
+            "This kernel reports no block-device counters.",
+        ),
+        Reading::new(
+            "GPU",
+            gpu.and_then(|d| d.busy_percent).map(|v| format!("{v}%")),
+            gpu.map(|d| {
+                format!(
+                    "busy   VRAM {} of {}",
+                    figure(d.used_bytes),
+                    figure(d.total_bytes)
+                )
+            }),
+            "No NVML device answered. Task DRM time is a separate reading.",
+        ),
+    ]
+}
+
 pub(crate) fn readings(s: &Sample) -> [(&'static str, String); 5] {
     let h = &s.system;
     let size = |n: Option<u64>| n.map_or_else(|| "Unavailable".into(), bytes);
@@ -417,6 +508,27 @@ mod tests {
         assert!(lines[4].1.contains("unavailable"));
         s.gap = 1;
         assert!(assess(&s).conclusion.contains("Sampling gap"));
+    }
+
+    #[test]
+    fn the_panel_names_units_and_says_why_a_counter_is_missing() {
+        let mut s = Sample::default();
+        s.system.cpu = Some(7.25);
+        s.system.available = Some(3 << 30);
+        s.system.total = Some(8 << 30);
+        let rows = table(&s);
+        assert_eq!(rows[0].label, "CPU");
+        assert_eq!(rows[0].figure, "7.2%");
+        assert!(rows[0].detail.contains("wait --"));
+        assert_eq!(rows[1].figure, "3.0 GiB");
+        assert!(rows[1].detail.contains("of 8.0 GiB"));
+        // Every counter this sample does not carry reads as absent, not as 0.
+        for row in &rows[2..] {
+            assert_eq!(row.figure, "--", "{} invented a value", row.label);
+            assert_ne!(row.detail, "--");
+            assert!(!row.detail.is_empty());
+        }
+        assert!(rows[4].detail.contains("NVML"));
     }
 
     #[test]

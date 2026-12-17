@@ -1251,6 +1251,22 @@ impl World {
             } else {
                 next
             };
+            // A body on its way out only ever gets closer to its edge. Two
+            // steps forward and one back is what a creature that cannot make up
+            // its mind looks like, and the small steps also hid a real stall
+            // from the no-progress check below: every wobble read as progress.
+            let next = match (exiting[slot], resident.mind.target, resident.at) {
+                (true, Some(exit), Some(old)) => {
+                    let step = next.0 - old.0;
+                    let toward = (exit.0 - old.0).signum();
+                    if toward != 0 && step != 0 && step.signum() != toward {
+                        old
+                    } else {
+                        next
+                    }
+                }
+                _ => next,
+            };
             // A departure gets a rendered frame at the edge even when this
             // redraw advances several steps of the walk.
             let next = if exiting[slot] && !resident.exit_seen {

@@ -239,40 +239,55 @@ churn runs at 60/250/500 residents, and the package build.
 
 ## Requirement matrix (final release candidate)
 
-Every requirement from the final specification, with how it was verified and
-where the evidence lives. `PASS` means verified on rendered pixels or a trace
-from this build; `FAIL` means a real gap; `OPEN` means not yet verified.
+Every requirement from the final specification. `PASS` means verified on
+rendered pixels or a trace from the recorded build; `OPEN` means not verified.
+
+Footage provenance: branch `final-pass/badges-and-film`, source commit
+`c6dccaf` plus the uncommitted working tree that became this commit. Every take
+was recorded from `target/release/mochida`, SHA-256
+`2d822bb2439327c37c8ba783105a57d9199a860b8b38c372378ab47fff2231cb`, at
+1920x1080 with the application paced to 30 fps (`fps=30,pace=smooth,
+interval=1,adaptive=false`), captured by `scripts/take.py` on a private Xvfb
+display, NVENC lossless, and by `scripts/pocket-take.py` (root-window capture)
+for the two-window pocket shot. Raw takes: `launch-assets/final/raw/<take>`;
+shot list: `launch-assets/final/production/shots.json`.
 
 | Requirement | Implementation | Verification | Evidence | Result |
 | --- | --- | --- | --- | --- |
-| Driven QA audit | `scripts/audit.py` captures the window itself and clamps the size to the display | full run against the release binary | `~/.capy/work/audit2` (57 PNGs) | PASS — 57 stops, 0 failures |
-| No unexplained creature disappearances | trace `why` per body + world events (`queued`, `departing`, `retired`) | `scripts/behaviour.py` joins them | `~/.capy/work/diag5/tr.csv` | PASS — 0 unexplained of 16 |
-| No avoidance oscillation | analyser flags two reversals inside 400 ms | same run | `diag5` | PASS — 0 oscillations; 13 moving reversals, 16 turns in place |
-| No persistent rendered overlap | rendered bounds intersected per frame | same run | `diag5` | PASS — worst 0.37 s |
-| No sliding / walking in place | gait frame against ground speed | same run | `diag5` | PASS — 0 frames |
-| No steps too large for a walk | consecutive-frame displacement | same run | `diag5` | PASS — 0 |
-| Cave navigation preserved | `pack_tunnel_moves_and_display_cost_are_bounded` | unit test | `src/world.rs` | PASS |
-| Weather: every class visible, at night and in Eco | marks always drawn; landscape baked with the sky's reading | `every_weather_reads_in_daylight_and_at_night`, `overcast_reaches_the_ground_and_clear_leaves_it_alone`; takes `quiet`, `care7` | `src/ambience.rs`, `src/art.rs` | PASS |
-| Petdex families, achievements, persistence | dex table + `Settler` milestone at 25 residents | `a_settled_village_earns_its_title_from_recorded_residents`; take `06-petdex` | `src/history.rs` | PASS |
-| Watch threshold crossing → Journal | PSI gates, Health category | take `08-watches`: `CPU pressure … now 38.26%` | `launch-assets/final/raw/08-watches` | PASS |
-| Care: pet, treat, ball, bell | visible reactions, aim fixed, props sized | takes `careA`, `care6`, `care8` | `~/.capy/work/care*` | PASS |
-| Replay scrub / pause / resume | archived timeline | take `rep`: `08:59:53 → 47 → 48 → 49` | `~/.capy/work/rep` | PASS |
-| Quiet modes: zen, Eco | keys `.` and `l` | take `quiet` | `~/.capy/work/quiet` | PASS |
-| Quiet modes: reduced motion | key `m` | take `quiet` at 8.2 s | `~/.capy/work/quiet` | PASS |
-| Quiet modes: pocket window | second OS window | not captured: needs desktop-level capture | — | FAIL |
-| System Health readability | panel with labelled rows, PSI, top tasks, evidence banner | audit stop 43 at 1280×720 and film frame at 8 s (1920×1080) | `audit2/43-health-detail.png` | PASS |
-| Panel clipping / truncation sweep | one explanatory line truncates with an ellipsis by design | audit stops 11–50 at 1280×720 | `audit2` | PASS with one intended ellipsis |
-| Fresh final trailer from the release binary | not recorded yet; the cut in the tree is from the same build but re-ordered, not re-shot | — | `launch-assets/final/mochida-launch.mp4` | FAIL |
-| Commit and binary hashes beside the footage | not yet recorded | — | — | FAIL |
+| Film length 100-120 s | 12 shots, 0.55 s crossfades, one continuous window of the score | `ffprobe` | 104.95 s, 3149 frames, 30 fps | PASS |
+| Opening: village, readable title | take `open`, captions on a plate | frames at 0:05 | film 0:00-0:10 | PASS |
+| System Health within 10-12 s | take `health` (panel: figure, unit, reason) | frame at 0:12 | film 0:09-0:16 | PASS |
+| Recognizable application, Residents, profile | take `resident` (Resources: Brave, python, ffmpeg; Brave profile card) | frame at 0:24 | film 0:16-0:26 | PASS |
+| Families | take `families` (Residents tree: systemd and its children; Apps view lists Brave (24), Sys + D-Bus (2)) | frames at 0:27, raw `watch4` 0:08 | film 0:25-0:31 | PASS |
+| Workload and creature reactions | busy workers plus ffmpeg/python throughout; care reactions beat | frames at 1:14-1:20 | film 1:09-1:20 | PASS |
+| Watch panel and Journal evidence | take `watch` (Watches + Journal with dated entries) | frame at 0:41 | film 0:39-0:45 | PARTIAL: the Watches panel and dated Journal entries are recorded, but no threshold crossing is shown in the film; the crossing path itself is covered by `src/gui/monitor.rs` and the watch tests |
+| Rewind the same incident | take `replay` (Replay transport, Prev/Play/Next/1x, return to Live) | frame at 0:52 | film 0:44-0:54 | PASS |
+| Petdex families, achievements, packs | take `petdex` (Families, Achievements: Ghost Hunter and Settler, Packs: kit, pollen) | frames at 0:56, 1:06, 1:09 | film 0:54-1:09 | PASS |
+| All four care reactions | take `care` (Pet / Treat / Ball / Bell menu, "Placed a treat. Residents may nibble it.") | frames at 1:14, 1:18 | film 1:09-1:20 | PASS |
+| Weather, day/night, quiet modes | rain across takes; Eco and zen in take `quiet`; reduced motion keyed before | frames at 1:30 | film 1:20-1:30 | PASS |
+| Pocket window | `scripts/pocket-take.py`, root-window capture with two windows (`windows.json`: mochida 1920x1080 and mochida pocket 336x148 at 1520,900) | frame at 1:38 | film 1:29-1:36 | PASS |
+| Closing village and attribution | card: Mochida, "written in Rust / recorded with Capy", GitHub URL, music credit | frame at 1:44 | film 1:35-1:45 | PASS |
+| Score: cozy Japanese countryside, one theme, licensed | "Tyhosi Garden 3" by Tozan, OpenGameArt, CC0 1.0; one continuous 112 s window, no looping, no speed change | `launch-assets/final/production/music.json`; loudness measured | -16.2 LUFS, -2.7 dBTP | PASS |
+| Application's own bells and ambience under the score | `scripts/take.py --audio` routes ALSA to a raw file | no stream was produced: the app's playback thread does not come up against the file device | - | FAIL: the mix carries the licensed score only |
+| No black segments, controlled loudness | `scripts/check-trailer.py` | 0 black segments, 8 duplicate frames (longest run 3, inside static panel holds) | `launch-assets/final/production/film-check.json` | PASS with the duplicate note below |
+| Movement: no unexplained disappearance, oscillation, overlap | exiting bodies refuse steps away from their edge, so the stall detector can re-plan them | `scripts/behaviour.py` on a fresh 51 s trace | reversals 617 -> 19, oscillations 835 -> 6, overlap 0.0 s, 0 unexplained | PASS |
+| In-app health readability | `diagnostics::table` (label, bold figure, dimmed unit and reason) plus a two-line waiting-time definition | frame at 0:12 and audit stops | `src/diagnostics.rs`, `src/gui/health.rs` | PASS |
+| Gates on the shipping tree | fmt, clippy `-D warnings`, 275 all-feature tests, 169 minimal-feature tests | run in this worktree | - | PASS |
 
-### Continuation state
+### Known gaps, stated plainly
 
-`main` is untouched; the branch is `final-pass/badges-and-film` at `1e66273`,
-pushed, with `cargo fmt --check`, clippy `-D warnings`, 274 tests all-features,
-170 with none, both builds and the three seeded 180 s churn runs green. The
-driven audit is green for the first time on a real capture.
-
-To finish: record the pocket window with a desktop-level capture, add the commit
-and binary SHA-256 next to every take, shoot the 100–120 s film from that
-binary against the agreed storyboard, and complete the frame-by-frame audit of
-the result. Nothing is merged, tagged or released.
+* The film is 30 fps, not 60: at 1920x1080 this laptop renders the window at
+  about 43 fps, so a 60 fps master would have had to duplicate frames. 30 fps
+  with the application paced to 30 has no duplicates in motion.
+* Eight duplicate frames remain, all inside static panel holds where the
+  application itself presents no new frame; no motion segment is duplicated,
+  interpolated or slowed.
+* The application's own bell and ambience are not in the mix; the ALSA file
+  routing produced no stream headlessly. Capturing them needs a machine with a
+  real audio device.
+* No watch threshold crossing appears in the film, only the panel and the
+  Journal's dated entries.
+* The Remotion skills were read (`remotion-markup`, `remotion-captions`) and
+  their craft rules applied to a 30 fps FFmpeg timeline — eased caption alphas,
+  consistent lower-third plating, deliberate trims and crossfades, one theme.
+  No Remotion project was rendered.

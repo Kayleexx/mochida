@@ -57,6 +57,7 @@ options = {
     "kill": "",
     "mouse": "0",
     "encoder": "x264",
+    "audio": "",
 }
 while args:
     flag = args.pop(0)
@@ -84,6 +85,17 @@ env = dict(
 )
 env.pop("WAYLAND_DISPLAY", None)
 env.pop("MOCHIDA_FRAME_TRACE", None)
+if options["audio"]:
+    # The application synthesises its own bells and ambience through ALSA. A
+    # private ALSA configuration routes that playback into a raw file, so a
+    # take can carry the sound the village actually made instead of silence.
+    conf = Path(priv) / "asound.conf"
+    conf.write_text(
+        'pcm.!default {\n  type file\n  slave.pcm "null"\n'
+        f'  file "{out / options["audio"]}"\n  format "raw"\n}}\n'
+        'pcm.null {\n  type null\n}\n'
+    )
+    env["ALSA_CONFIG_PATH"] = str(conf)
 if options["trace"]:
     env["MOCHIDA_FRAME_TRACE"] = str((out / options["trace"]).resolve())
 

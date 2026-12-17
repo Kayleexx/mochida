@@ -1,5 +1,5 @@
 use super::*;
-use crate::diagnostics::{PSI, assess, readings};
+use crate::diagnostics::{PSI, assess, table};
 
 impl Stage {
     pub(super) fn health(&mut self, b: &mut Canvas, x: i32, y: i32, width: i32) {
@@ -47,12 +47,35 @@ impl Stage {
         );
         b.label(l + 8, baseline + step * 2, a.advice, INK, 1, w - 10);
         top += 3 * step + 5;
-        b.label(l, top, PSI, MOSS, 1, w);
-        top += step;
+        // The waiting-time definition is what keeps a busy machine from
+        // reading as a slow one, so it gets two lines instead of an ellipsis.
+        let columns = (w / 6).max(8) as usize;
+        let cut = PSI
+            .char_indices()
+            .take(columns)
+            .filter(|&(_, c)| c == ' ')
+            .last()
+            .map(|(i, _)| i);
+        match cut {
+            Some(at) => {
+                b.label(l, top, &PSI[..at], MOSS, 1, w);
+                b.label(l, top + step - 3, &PSI[at + 1..], MOSS, 1, w);
+                top += step * 2 - 3;
+            }
+            None => {
+                b.label(l, top, PSI, MOSS, 1, w);
+                top += step;
+            }
+        }
         let visible = if self.health_details { 5 } else { 2 };
-        for (name, value) in readings(&self.sample).into_iter().take(visible) {
-            b.text(l + 3, top, name, MOSS);
-            b.label(l + 41, top, &value, INK, 1, w - 41);
+        let figure_x = l + 46;
+        for row in table(&self.sample).into_iter().take(visible) {
+            b.text(l + 3, top, row.label, MOSS);
+            // A bold glyph is eight pixels wide, a plain one six.
+            let figure_w = row.figure.chars().count() as i32 * 8;
+            b.bold(figure_x, top, &row.figure, INK);
+            let detail_x = figure_x + figure_w.max(48) + 12;
+            b.label(detail_x, top, &row.detail, SHADE, 1, w - (detail_x - l));
             top += step;
         }
 
