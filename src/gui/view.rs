@@ -728,6 +728,7 @@ impl Stage {
         let (replay, field) = (self.historical(), self.tab == Tab::Field || self.zen);
         let clip = [0, 25, b.w, b.h - 24];
         if let Some(trace) = &mut self.trace {
+            let events = self.world.take_events();
             trace.begin(trace::Scene {
                 ms,
                 sample: &self.sample,
@@ -738,6 +739,7 @@ impl Stage {
                 view: self.view,
                 clip,
             });
+            trace.events(&events);
         }
         self.part(2, walk);
         self.visible = 0;
@@ -760,7 +762,7 @@ impl Stage {
             let t = y - size / 2;
             if l + size < 0 || l >= b.w || t + size < 25 || t > b.h - 24 {
                 if let Some(trace) = &mut self.trace {
-                    trace.actor(a, [l, t, size], None, clip, field);
+                    trace.actor(a, [l, t, size], None, clip, field, "culled");
                 }
                 continue;
             }
@@ -820,7 +822,7 @@ impl Stage {
             b.stamp(l, t, size, &pixels);
             self.bridge_foreground(b, a);
             if let Some(trace) = &mut self.trace {
-                trace.actor(a, [l, t, size], Some(&pixels), clip, field);
+                trace.actor(a, [l, t, size], Some(&pixels), clip, field, "drawn");
             }
             if let Some(p) = p.filter(|p| a.kind != 8 && !p.stale) {
                 if let Some(color) = world::accessory(p) {

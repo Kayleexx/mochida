@@ -135,6 +135,8 @@ pub struct World {
     simulated: u64,
     /// Bodies reused from the last update, so a face change is not a new body.
     carried: HashSet<Id>,
+    /// Why each body left the picture, for the trace: (ms, body, reason).
+    events: Vec<(u64, u64, &'static str)>,
     spirits: VecDeque<(u64, Actor)>,
 }
 
@@ -912,6 +914,7 @@ impl World {
                     .all(|&(side, row)| side != left || (row - y).abs() >= LANE)
             };
             if let Some((exit, detour)) = exit_target(from, left, r.actor.size, free) {
+                self.events.push((ms, r.body, "departing: lane claimed"));
                 r.begin_departure(ms, exit, detour);
                 claimed[count] = (left, exit.1);
                 count += 1;
@@ -1321,7 +1324,13 @@ impl World {
             // when a timer says its walk should have ended: stepping around
             // somebody on the way out may take a little longer, and a departure
             // that ends in the middle of the meadow is a disappearance.
-            .retain(|r| !r.retired(ms));
+            .retain(|r| {
+                let gone = r.retired(ms);
+                if gone {
+                    self.events.push((ms, r.body, "retired: walked out"));
+                }
+                !gone
+            });
         let elapsed = self.last.as_ref().map_or(0, |last| ms - last.2);
         let mut occupied = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
@@ -1608,6 +1617,7 @@ impl World {
             } else {
                 let mut waiting = prev.clone();
                 waiting.queue_departure(ms);
+                self.events.push((ms, waiting.body, "queued: process gone"));
                 live.push(waiting);
             }
         }
@@ -1636,7 +1646,13 @@ impl World {
     /// One JSON line per update when MOCHIDA_TRACE names a file: which bodies
     /// are drawn, which members they stand for, and which are drifting away.
     /// Only diagnostics; nothing in the village reads it.
-    fn trace(&self, time: u64, ms: u64) {
+    /// Why bodies left the picture since the last call, drained for the frame
+    /// trace so a disappearance can be explained and not merely counted.
+    pub fn take_events(&mut self) -> Vec<(u64, u64, &'static str)> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn trace(&mut self, time: u64, ms: u64) {
         let Some(path) = std::env::var_os("MOCHIDA_TRACE") else {
             return;
         };
@@ -1668,7 +1684,15 @@ impl World {
             }
             let _ = write!(line, "{{\"pid\":{},\"start\":{}}}", a.id.pid, a.id.start);
         }
+        line.push_str("],\"events\":[");
+        for (i, (at, body, why)) in self.events.iter().enumerate() {
+            if i > 0 {
+                line.push(',');
+            }
+            let _ = write!(line, "[{at},{body},\"{why}\"]");
+        }
         line.push_str("]}\n");
+        self.events.clear();
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)

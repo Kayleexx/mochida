@@ -28,6 +28,7 @@ pub(super) struct Presented {
     frame: String,
     number: usize,
     actors: usize,
+    events: Vec<(u64, u64, &'static str)>,
 }
 
 impl Presented {
@@ -82,7 +83,13 @@ impl Presented {
             frame: String::with_capacity(8192),
             number: 0,
             actors: 0,
+            events: Vec::new(),
         })
+    }
+
+    pub(super) fn events(&mut self, events: &[(u64, u64, &'static str)]) {
+        self.events.clear();
+        self.events.extend_from_slice(events);
     }
 
     pub(super) fn begin(&mut self, scene: Scene<'_>) {
@@ -115,6 +122,7 @@ impl Presented {
         pixels: Option<&[u32; 576]>,
         clip: [i32; 4],
         field: bool,
+        why: &'static str,
     ) {
         if self.actors != 0 {
             self.frame.push(',');
@@ -122,7 +130,7 @@ impl Presented {
         self.actors += 1;
         let _ = write!(
             self.frame,
-            "{{\"body\":{},\"origin\":{},\"pid\":{},\"start\":{},\"kind\":{},\"count\":{},\"life\":{},\"x\":{},\"y\":{},\"size\":{},\"frame\":{},\"ground\":[{},{}],\"stamp\":[{l},{t},{size}],\"bounds\":",
+            "{{\"body\":{},\"origin\":{},\"pid\":{},\"start\":{},\"kind\":{},\"count\":{},\"life\":{},\"x\":{},\"y\":{},\"size\":{},\"frame\":{},\"ground\":[{},{}],\"stamp\":[{l},{t},{size}],",
             a.body,
             a.origin,
             a.id.pid,
@@ -137,6 +145,7 @@ impl Presented {
             a.ground.0,
             a.ground.1,
         );
+        let _ = write!(self.frame, "\"why\":\"{why}\",\"bounds\":");
         let bounds = pixels.and_then(|pixels| {
             let ceil = |p: i32| (p * size + 23) / 24;
             let mut bb = [l + size, t + size, l, t];
@@ -175,6 +184,14 @@ impl Presented {
             return;
         }
         self.number += 1;
+        self.frame.push_str("],\"e\":[");
+        for (i, (ms, body, why)) in self.events.iter().enumerate() {
+            if i > 0 {
+                self.frame.push(',');
+            }
+            let _ = write!(self.frame, "[{ms},{body},\"{why}\"]");
+        }
+        self.events.clear();
         let _ = writeln!(
             self.frame,
             "],\"n\":{},\"us\":{us},\"sequence\":{},\"output\":[{width},{height},{scale}]}}",

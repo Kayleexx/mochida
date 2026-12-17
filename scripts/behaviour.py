@@ -71,16 +71,33 @@ def main(argv):
     resumes = []
     last_ms = {}
     reversals = []
+    turns = []
+    last_step = {}
     skate = 0
     walk_frames = 0
     life_seen = {}
     vanished = []
     seen_frames = {}
+    explained = {}
+    body_of = {}
 
     for frame in frames:
         ms = frame["ms"]
         actors = frame.get("a", [])
-        visible = [a for a in actors if a.get("visible")]
+        for at, body, why in frame.get("e", []):
+            explained.setdefault(body, []).append((at, why))
+        for a in actors:
+            # A farewell spirit is a cosmetic goodbye with its own identity
+            # space (origin 4, kind 8) and expires by design: it is not a
+            # resident leaving the frame.
+            if a.get("origin") or a.get("kind") == 8:
+                continue
+            key = (a["origin"], a["pid"], a["start"])
+            seen_frames[key] = (ms, a.get("why"), a.get("visible"))
+            body_of[key] = a.get("body", 0)
+        visible = [
+            a for a in actors if a.get("visible") and not a.get("origin") and a.get("kind") != 8
+        ]
         boxes = []
         for a in visible:
             key = (a["origin"], a["pid"], a["start"])
@@ -91,23 +108,32 @@ def main(argv):
             if prev is not None:
                 dx, dy = pos[0] - prev[0], pos[1] - prev[1]
                 step = math.hypot(dx, dy)
+                gap = ms - last_ms.get(key, ms)
                 # A walk is speed-limited; more than a sprite per frame is not
                 # a walk, it is a jump. Only consecutive frames can show one: a
                 # body that was simply not drawn for a while (behind a house,
                 # down in the caves) reappears where its walk has reached, and
                 # counting that as a jump would send a fix after a phantom.
-                gap = ms - last_ms.get(key, ms)
                 if gap <= 60 and step > max(6.0, a["size"] * 0.5):
                     teleports.append((ms, key, round(step, 1)))
                 elif gap > 60 and step > max(6.0, a["size"] * 0.5):
                     resumes.append((ms, key, round(gap)))
-                if step > 1.5:
+                if step > 1.5 and gap <= 60:
                     direction = math.atan2(dy, dx)
                     before = last_dir.get(key)
                     if before is not None:
                         delta = abs((direction - before + math.pi) % (2 * math.pi) - math.pi)
                         if delta > math.radians(120) and step > 2.0:
-                            reversals.append((ms, key, round(math.degrees(delta))))
+                            # A body that reverses while it is walking is what a
+                            # reader reads as unnatural. One that stops and sets
+                            # off the other way is choosing a new destination.
+                            (reversals if before_step > 1.5 else turns).append(
+                                (ms, key, round(math.degrees(delta)))
+                            )
+                    before_step, before_ms = last_step.get(key, (0.0, 0))
+                    last_step[key] = (step, ms)
+                    if ms - before_ms > 60:
+                        before_step = 0.0
                     last_dir[key] = direction
                     walk_frames += 1
                     # A walk cycle advances one step every 190 ms of travel at
@@ -118,7 +144,6 @@ def main(argv):
                 life_seen[(key, "frame")] = a["frame"]
             last_pos[key] = pos
             last_ms[key] = ms
-            seen_frames[key] = ms
             life_seen[(key, "life")] = a["life"]
 
         keys = [k for k, _ in boxes]
@@ -156,11 +181,18 @@ def main(argv):
             if ended:
                 del overlap_since[pair]
 
-    for key, ms in seen_frames.items():
-        if frames[-1]["ms"] - ms > 1200 and life_seen.get((key, "life")) != 4:
-            # Only a body that was still an active resident is unexplained; a
-            # departure is supposed to leave.
-            vanished.append((key[1], round((frames[-1]["ms"] - ms) / 1000.0, 1)))
+    for key, (ms, why, drawn) in seen_frames.items():
+        if frames[-1]["ms"] - ms <= 1200 or life_seen.get((key, "life")) == 4:
+            continue
+        # A body that was last seen culled had walked off the canvas, which is
+        # how a village lets a resident go. One that was last seen painted, on
+        # canvas, and then is never mentioned again was dropped from the frame.
+        body = body_of.get(key, 0)
+        if body in explained:
+            reason = explained[body][-1][1].split(":")[0]
+        else:
+            reason = "culled" if why == "culled" else ("blank" if not drawn else "unexplained")
+        vanished.append((key[1], round((frames[-1]["ms"] - ms) / 1000.0, 1), reason))
 
     duration = (frames[-1]["ms"] - frames[0]["ms"]) / 1000.0
     report = {
@@ -173,13 +205,21 @@ def main(argv):
         "teleports": len(teleports),
         "teleport_samples": teleports[:5],
         "resumes_after_absence": len(resumes),
-        "reversals": len(reversals),
+        "reversals_while_moving": len(reversals),
+        "turns_in_place": len(turns),
         "reversal_samples": reversals[:5],
         "walk_frames": walk_frames,
         "sliding_frames": skate,
-        "left_frame_while_alive": len(vanished),
+        "disappearances": len(vanished),
+        "unexplained_disappearances": sum(1 for v in vanished if v[2] == "unexplained"),
+        "vanished_by_reason": {},
+    
         "vanished_samples": vanished[:5],
     }
+    by_reason = {}
+    for item in vanished:
+        by_reason[item[2]] = by_reason.get(item[2], 0) + 1
+    report["vanished_by_reason"] = by_reason
     if as_json:
         print(json.dumps(report, indent=2))
     else:

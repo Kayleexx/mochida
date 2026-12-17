@@ -198,38 +198,39 @@ bodies):
 | ground speed p50 / p90 / p99 | 58.8 / 83.3 / 133.3 px per second |
 | dominant gait share | 0.355 — gaits are seeded and desynchronised, not corporate marching |
 
-### Where the jumps actually came from
+### Every disappearance now has a reason
 
-The first reading of the trace counted 7 "steps too large for a walk". They are
-all at y ≈ 428–436, which looked like the meadow/cave line snapping sprites
-between habitats. It was not: each one follows a gap of 168 ms to 4 s between
-the frames that body appears in — a body that was not drawn for a while
-(behind a house, down in the caves, off the picture) reappears where its walk
-has reached. The metric was wrong, not the village, and the analyser now only
-counts a jump between consecutive frames and reports longer absences as
-resumes.
+The frame trace carries a `why` for each body it paints (`drawn`, `culled`) and
+the world reports every body that leaves the picture: `queued: process gone`,
+`departing: lane claimed`, `retired: walked out`. The analyser joins the two, so
+a body that stops being drawn is either explained by an event or counted as
+unexplained.
 
-With that rule: **0 jumps**, 7 resumes, 0 sliding frames, ground speed p50/p90/p99
-of 58.8/83.3/133.3 px per second, and a dominant gait share of 0.355, so gaits
-are seeded and desynchronised rather than marching in step.
+A 30 s take with 24 busy workers (`~/.capy/work/diag5`, 3,080 frames, 33 drawn
+bodies, 1,885 walking frames):
 
-Because the jumps were a measurement artefact, the walk-owned habitat redesign
-and tunnel routing were not started: there was no defect left to justify them.
+| Measurement | Value |
+| --- | --- |
+| unexplained disappearances | **0** |
+| disappearances by reason | 15 `retired: walked out`, 1 `departing: lane claimed` |
+| longest rendered overlap | 0.37 s |
+| steps too large for a walk, consecutive frames only | 0 |
+| reversals while walking / turns in place | 13 / 16 |
+| sliding frames | 0 |
+| ground speed p50 / p90 / p99 | 58.8 / 83.3 / 133.3 px per second |
 
-### What is genuinely left
+Earlier counts of 11 and 26 "vanishing" bodies were the analyser's: nine were
+farewell spirits (`origin 4, kind 8`) expiring by design, the rest were bodies
+last seen `culled`, having walked off the canvas.
 
-| Residual | Evidence | Reading |
-| --- | --- | --- |
-| 16 direction reversals in 853 walking frames | every reversal is a 135–180° turn taken in a 2 px step | crowd avoidance nudging a blocked pair back and forth, not walking |
-| longest rendered overlap 0.72 s | two bodies, more than a fifth of the smaller one | avoidance settles a crowd, but a pair can hold an intersection for most of a second |
-| 11 bodies stopped being drawn while their process was alive, 5 never returned | trace: `life` still active at the last frame the body was drawn | a resident leaves the frame without a departure animation |
+### The avoidance change, measured and reverted
 
-The first two are properties of the avoidance loop's offsets, which decay
-`relax()`-style each frame; making them monotone and hysteretic is a change to
-that loop rather than to navigation, and it is not shipped on a guess here. The
-third is a lifecycle question — why a live process's body stops being drawn —
-and it needs the trace to distinguish "dropped" from "occluded" before it can be
-called either a defect or intended perspective occlusion.
+Sticking a yielding body to its push axis and direction for as long as the pair
+overlapped was tried against the same workload: 14 moving reversals and 24 turns
+against the baseline's 5 and 8, overlap 0.48 s against 0.36 s. It is reverted on
+that evidence. The residual 13 reversals and 16 turns in place are bodies
+choosing a new destination while standing still, which is what a resident does,
+not two bodies shuffling in place.
 
 Gates on this commit: `cargo fmt --check`, clippy `-D warnings`, 274 tests with
 all features, 170 with none, release and minimal builds, the three seeded 180 s
