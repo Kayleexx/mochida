@@ -1,0 +1,99 @@
+{
+  "source_commit": "01b026d89296ef5f74e7797a11d45c651c2ac353",
+  "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
+  "archive_sha256": "c1c2bcae937465be5517d8fb1adbd32393605f1fa1dfbef4e5254027dacba806",
+  "film_sha256": "7be1f213e14556b5c1b5d7ea54ab178606e6b6aef120eea576b6911ca435734b",
+  "retained_takes_note": "The older take summaries do not all carry a binary hash. The GPU take is identified in the Capy handoff, and its recorded build hash was independently matched to the recovered Capy binary.",
+  "takes": {
+    "open": {
+      "recording_sha256": "23ad9e3ac90e9ef692c86615114b9f1f976689ed8aba5e4d6cb3ac7026a058e5",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "gpu2": {
+      "recording_sha256": "b443ea9498f9a8454c15ad760105391b629fd3159742fe4dc421c9b44608c5b0",
+      "binary_sha256": "d81232df910c2b94dfd64f1c7df472ff4648646f70f1ba09579045277ac46b61",
+      "provenance": "retained Capy take"
+    },
+    "resident": {
+      "recording_sha256": "9e8df180fabd3a2c0cf3c1f844dc879930739deb37a1afc73a3e8913185c4a64",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "famb": {
+      "recording_sha256": "22e0776f3e8d2c84ba2fc4ec71e1ef471d32cdf7444eba72734ea8feb4a614e1",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "lineage": {
+      "recording_sha256": "db924a95b8c0daedded7d0c45ff5510fe5caf0c9b52c1ff0d5ed1a3ba6198e59",
+      "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
+      "provenance": "release-candidate capture"
+    },
+    "workload": {
+      "recording_sha256": "adea331ecba44def9236ee2da6a57e032edf3800d0944f5a3a6ef4d1dde4cba5",
+      "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
+      "provenance": "release-candidate capture"
+    },
+    "incident": {
+      "recording_sha256": "43f49fbd197a58ba57c60734b79489db7c071f13e9d4a1cf400f51c09e87f5d3",
+      "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
+      "provenance": "release-candidate capture"
+    },
+    "pet-final": {
+      "recording_sha256": "4cd56b5feff92263764a63a58a7f79691a272500f197afec28cc583a5de2ecd5",
+      "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
+      "provenance": "release-candidate capture"
+    },
+    "treatA": {
+      "recording_sha256": "977b188668cd1fab831b37bf0019e6655a3e2907e5a6d0d93f560630d57217a9",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "ball-final": {
+      "recording_sha256": "300c5bd2092ba74edea58b1024aa94db498a6337253ab3894a28a2beefe453fa",
+      "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
+      "provenance": "release-candidate capture"
+    },
+    "bellA": {
+      "recording_sha256": "9f1fb2b24e6c6c35c3e8a8a205e9ba1872dbf8c6ca4bdca3f72185c5f3bb38ac",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "petdex": {
+      "recording_sha256": "29703af9d9050d7b0ff29b6354a2dc8c70249b4afd0b99143e17bf733e80ade5",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "packs-isolated": {
+      "recording_sha256": "d1b4e5f491230f55ea43493eb7b9b839b82ce1f6df73b7a44c5992eaabb7753e",
+      "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
+      "provenance": "release-candidate capture"
+    },
+    "quiet": {
+      "recording_sha256": "2d4fe9ce3f545608190576f679c5734fbe278ba8141c94e6607b7f2347bba20c",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "rest2": {
+      "recording_sha256": "94b26bab879b71c5eb5c61e5b675756cc6455ca6a32931dbb97c277f63c540d7",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "zen": {
+      "recording_sha256": "6762eff7d34bcc47432ea4168d36af0d67852d5b316ed93de24948af766efddc",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    },
+    "pocket-editor": {
+      "recording_sha256": "4e79eaba85772911ad1ea9b1c543d51f38e04fbb12f8dd9a689903770672a0a3",
+      "binary_sha256": "987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d",
+      "provenance": "release-candidate capture"
+    },
+    "night": {
+      "recording_sha256": "f3e9afc50056caedabdeb57fe56243a478ead8aef20a8d5e4fca189bc0694a6d",
+      "binary_sha256": null,
+      "provenance": "retained Capy take"
+    }
+  }
+}

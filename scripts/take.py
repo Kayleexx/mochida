@@ -26,7 +26,6 @@ Arguments:
   --busy N           busy worker processes started alongside the quiet ones
   --spawn "t:N,..." start N busy workers at second offset t of the recording
   --kill T           stop every worker started with --spawn at second T
-  --trace NAME       write the application frame trace to NAME in OUT
   --mouse 1          draw the pointer into the take (default 0, a clean frame)
   --keys also accepts `t:type:text` to type into a focused field
 

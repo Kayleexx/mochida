@@ -5,7 +5,76 @@ was checked, how, and what it produced. Nothing is marked done without evidence.
 No release is published and no tag is pushed in this pass: the film and this
 evidence go to the person first.
 
-## Preserved from 0.2.0
+## Release candidate · 2026-12-17
+
+Source tree `01b026d89296ef5f74e7797a11d45c651c2ac353` (x86_64, Arch,
+Rust 1.96.1). The extracted and locally built binaries match.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| `target/mochida-x86_64-linux.tar.gz` | `c1c2bcae937465be5517d8fb1adbd32393605f1fa1dfbef4e5254027dacba806` |
+| `bin/mochida` inside the tarball | `987590db634df5cdfb7c5e91c0038bb5ecf98310e6e8ce32cbe68bc1361ad17d` |
+| `launch-assets/final/mochida-launch.mp4` | `7be1f213e14556b5c1b5d7ea54ab178606e6b6aef120eea576b6911ca435734b` |
+
+The production manifest lists the sources and hashes per take. New shots use
+the candidate binary. Good footage from the Capy handoff was retained. Some of
+those takes lack per-take binary hashes. The recovered Capy binary has SHA-256
+`d81232df910c2b94dfd64f1c7df472ff4648646f70f1ba09579045277ac46b61`, matching the
+handoff GPU take. The footage spans runs, so process counts change at cuts.
+
+| Gate | Status | Evidence |
+| --- | --- | --- |
+| PR #17 public review | PASS | Process UID, PSS, I/O and GPU show neutral `--` when absent. None of those fields carries a failure reason. The profile test distinguishes an absent reading from a measured zero. |
+| Default, all, minimal, Clippy and formatting | PASS | Default/all each passed 276 unit and 2 integration tests. Minimal passed 170 unit and 2 integration tests. Default release, minimal build and GUI-only check succeeded. Minimal builds emit six dead-code warnings from the GUI health table. |
+| Churn | PASS | Seeded 180 s runs at 60/250/500 passed. A 25.1 s rendered live trace recorded 51 appearances and 47 disappearances with zero continuity problems, jumps, oscillations or unexplained disappearances. The longest sprite-bounds overlap lasted 2.96 s with four logical pixels of horizontal intersection between two crowd sprites. That is bounding-box evidence. |
+| Package and fallback | PASS | Desktop file validated, staged install/run/uninstall retained the user database. The extracted default binary ran headless with NVML libraries, device nodes and sysfs hidden. `doctor` reported NVML compiled, zero devices. It also ran in a driverless Ubuntu 24.04 container. On Arch and the RTX 5050 Laptop GPU, the same binary reported NVML GPU 13% and VRAM 1.9 of 8.0 GiB. |
+| Native display protocols and window lifecycle | PASS | Arch Xvfb audit 57 stops, zero failures. Extracted tarball passed Ubuntu 24.04 X11 and native Wayland under nested Weston (52 surface commits and clean quit). Arch X11 at render scale 2 presented at 1280×720 and 900×600, survived unmap/remap, opened and closed the pocket, then exited via Q. A bare Ubuntu image needs the runtime X11 libraries listed in README. |
+| Configuration and retention | PASS | Malformed TOML fails validation. The packaged app started with safe defaults and history disabled, left the invalid file untouched and created no SQLite file. Driven restart checked saved state. History tests covered pruning, size and time bounds, and persistence of discoveries. |
+| Resource use and capture | PASS | 1080p30 NVENC idle capture used 43% of one logical core for the recorder and 7% for Mochida over 8 s. Recorder CPU was 31% of a core during the CPU-pressure session. The motion demonstration uses twelve actual busy processes. Pet/ball presentation p50 was 33.33 ms, p95 at most 33.47 ms, with no missed application slots. Raw startup gaps were trimmed. |
+| Desktop notification delivery | BLOCKED | No notification daemon on the private X11 capture session. Mochida reported the timeout and still recorded the crossing in the Journal. |
+| Other Linux environments | BLOCKED | Other GPU vendors, native NVIDIA configurations, physical fractional Wayland scaling and additional distributions were outside this run. Hardware results apply to the RTX 5050 Laptop GPU on this Arch system. |
+| Additional Capy review details | BLOCKED | GitHub exposes one review thread. The review summary references three Capy-only findings whose details were unavailable there. |
+
+### Freeze investigation and final picture
+
+In the prior 107 s export, the apparent freeze at 45–47 s is the paused replay
+transport. At 47–49 s, raw `petA` shows a switch into the static Residents
+panel, which the crop disguised and whose toast it clipped. The following
+treat shot has a changing village in the raw take. Raw capture timestamps
+also show short startup gaps. A separate harness reproduction exposed two
+captures choosing the same X display number. Xvfb now allocates the display
+itself and failed recorder processes fail the take. The new pet shot selects
+a real resident using presented bounds, with the shot staying in Village.
+
+The final film is 116.5 s, H.264 1920×1080 at constant 30 fps (3,495 frames),
+AAC stereo at 48 kHz, −16.9 LUFS and −2.5 dBTP. The full export was decoded
+and screened with contact sheets and quarter-second samples of the interaction
+section. No black intervals were detected. At 45–49.5 s, Watches and Journal are
+intentional static holds. The replay transport advances at 49.5–56 s and
+the scene has no near-identical runs of 450 ms at −80 dB in the village
+region. The more permissive −47 dB scan also marks low-motion intervals. The
+post-1:25 reduced-motion, Eco and rest holds are intentional. All shots use
+hard cuts and aspect-preserving framing, with captions in the lower matte.
+
+| Film time | Status | Visible evidence |
+| --- | --- | --- |
+| 0:00–0:14 | PASS | Day village and System Health, including measured GPU/VRAM. |
+| 0:14–0:33.5 | PASS | Brave profile, Residents, app families, parent profile and process tree. Meadow, mill, pond, bridge and tunnels are visible. |
+| 0:33.5–0:42.5 | PASS | Real CPU workload and changes in the village as workers start and stop. |
+| 0:42.5–0:56 | PASS | CPU pressure watch, Journal at 14:25:27 (12.60% after three scans over 2%), then replay visibly crosses 14:25:27. |
+| 0:56–1:14 | PASS | Pet reaction and hearts, treat and gathering/eating, ball and nearby reactions, bell gathering. |
+| 1:14–1:25 | PASS | Petdex Families, observed Achievements and Packs. |
+| 1:25–1:45.5 | PASS | Reduced motion, Eco, rest, zen, and the pocket following a pinned process beside Mousepad. |
+| 1:45.5–1:56.5 | PASS | Rain at night, live closing picture, Capy ambassador disclosure and music credit. |
+
+Music is “Wholesome” by Kevin MacLeod, edited to fit under CC BY 4.0.
+Application audio is absent from the mix. [Composer’s license listing](https://incompetech.com/music/royalty-free/index.html?isrc=USUAN1900022)
+Local test logs and frame sheets are under `target/final-qa/`. Raw captures
+and production files are under `launch-assets/final/`.
+
+## Prior passes
+
+### Preserved from 0.2.0
 
 | Improvement | Evidence it still holds |
 | --- | --- |
@@ -237,7 +306,7 @@ Gates on this commit: `cargo fmt --check`, clippy `-D warnings`, 274 tests with
 all features, 170 with none, release and minimal builds, the three seeded 180 s
 churn runs at 60/250/500 residents, and the package build.
 
-## Requirement matrix (final release candidate)
+## Capy handoff requirement matrix
 
 Final pass. Footage provenance: commit `9ea2e86` plus this pass's working tree,
 recorded from `target/release/mochida`, SHA-256
