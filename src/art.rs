@@ -954,6 +954,52 @@ impl Canvas<'_> {
     }
 }
 
+/// Bake the sky's own reading into the landscape, so the ground and trees
+/// answer to Rain, Fog and Wind as clearly as the marks above them do. The
+/// landscape is rebuilt on the change and cached, so this costs nothing per
+/// frame.
+pub fn tint(land: &mut [u32], weather: &str) {
+    let (r, g, b, w) = match weather {
+        "Rain" => (98u32, 120, 142, 46),
+        "Fog" => (214, 221, 221, 60),
+        "Wind" => (226, 206, 176, 20),
+        _ => return,
+    };
+    let width = crate::terrain::W as usize;
+    for (i, pixel) in land.iter_mut().enumerate() {
+        // The sky takes a heavier veil than the ground, which is what makes an
+        // overcast read as weather rather than a colour cast.
+        let weight = if i / width < 300 { w + w / 2 } else { w };
+        let mix = |shift: u32, target: u32| {
+            (((*pixel >> shift & 255) * (256 - weight) + target * weight) >> 8) << shift
+        };
+        *pixel = mix(0, b) | mix(8, g) | mix(16, r);
+    }
+}
+
+#[cfg(test)]
+mod tint_tests {
+    use super::{landscape, tint};
+
+    #[test]
+    fn overcast_reaches_the_ground_and_clear_leaves_it_alone() {
+        let clear = landscape(false);
+        for weather in ["Rain", "Fog", "Wind"] {
+            let mut land = clear.clone();
+            tint(&mut land, weather);
+            let changed = clear.iter().zip(&land).filter(|(a, b)| a != b).count();
+            assert!(
+                changed * 100 > clear.len() * 95,
+                "{weather} only repainted {changed} of {} pixels",
+                clear.len()
+            );
+        }
+        let mut land = clear.clone();
+        tint(&mut land, "Clear");
+        assert_eq!(land, clear, "a clear sky must not tint the village");
+    }
+}
+
 pub fn landscape(night: bool) -> Vec<u32> {
     let mut pixels = vec![0; (W * H) as usize];
     let mut c = Canvas {

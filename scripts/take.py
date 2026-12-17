@@ -18,7 +18,8 @@ Arguments:
   --fps N            recorder frame rate (application fps is set through --config)
   --config k=v,...   preferences written to config.toml before launch
   --keys "t:key,..." key presses (xdotool names) at second offsets from the
-                     start of the recording; `t:click:X@Y` clicks a point
+                     start of the recording; `t:click:X@Y` clicks a point and
+                     `t:move:X@Y` only points at one
   --binary PATH      application binary (default target/release/mochida)
   --busy N           busy worker processes started alongside the quiet ones
   --spawn "t:N,..." start N busy workers at second offset t of the recording
@@ -55,6 +56,7 @@ options = {
     "spawn": "",
     "kill": "",
     "mouse": "0",
+    "encoder": "x264",
 }
 while args:
     flag = args.pop(0)
@@ -191,10 +193,13 @@ try:
             "-draw_mouse", options["mouse"],
             "-i", f"{display}+{x},{y}",
             "-t", f"{seconds}",
-            "-c:v", "libx264",
-            "-preset", "veryfast",
-            "-qp", "0",
-            "-pix_fmt", "yuv444p",
+            *(
+                ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "constqp",
+                 "-qp", "0", "-pix_fmt", "yuv444p", "-surfaces", "8"]
+                if options["encoder"] == "nvenc"
+                else ["-c:v", "libx264", "-preset", "veryfast", "-qp", "0",
+                      "-pix_fmt", "yuv444p"]
+            ),
             str(out / "take.mkv"),
         ],
         env=env,
@@ -227,6 +232,9 @@ try:
                 keys.remove((at, chord))
                 if chord.startswith("type:"):
                     sp.run(["xdotool", "type", "--delay", "60", chord[5:]], env=env)
+                elif chord.startswith("move:"):
+                    cx, cy = (int(v) for v in chord[5:].split("@"))
+                    sp.run(["xdotool", "mousemove", "--window", win, str(cx), str(cy)], env=env)
                 elif chord.startswith("click:"):
                     cx, cy = (int(v) for v in chord[6:].split("@"))
                     sp.run(["xdotool", "mousemove", "--window", win, str(cx), str(cy)], env=env)

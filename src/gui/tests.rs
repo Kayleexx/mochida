@@ -1022,3 +1022,57 @@ fn watching_a_selected_process_records_its_lifetime() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn props_scale_with_the_zoom_so_they_read_at_1080p() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.cursor = (480, 400);
+    ui.drop_treat();
+    assert_eq!(ui.village.treats.len(), 1, "notice: {}", ui.notice);
+    let count = |ui: &mut Stage, zoom: i32| {
+        ui.view = (0, 0, zoom, 0, 0);
+        let mut b = crate::paint::Canvas::new(960 * zoom, 540 * zoom);
+        ui.draw(&mut b);
+        b.data.iter().filter(|&&c| c == 0xd94a5a).count()
+    };
+    let small = count(&mut ui, 1);
+    let large = count(&mut ui, 2);
+    assert!(
+        small >= 20,
+        "a treat must be a berry, not a 6 pixel speck: got {small}"
+    );
+    assert!(
+        large >= small,
+        "props must not shrink as the field grows: {small} then {large}"
+    );
+    Ok(())
+}
+
+#[test]
+fn care_chosen_from_the_popover_lands_on_the_last_aim() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    let mut b = crate::paint::Canvas::new(960, 540);
+    ui.draw(&mut b);
+    ui.village.aim = Some((420, 330));
+    ui.village.popover = true;
+    ui.cursor = (440, 516);
+    ui.drop_treat();
+    assert_eq!(ui.village.treats.len(), 1, "notice: {}", ui.notice);
+    assert_eq!(
+        (ui.village.treats[0].x, ui.village.treats[0].y),
+        (420, 330),
+        "a treat picked from the popover lands where the caretaker aimed, not under the button"
+    );
+    ui.cursor = (500, 380);
+    ui.drop_treat();
+    assert_eq!(
+        (ui.village.treats[1].x, ui.village.treats[1].y),
+        (500, 380),
+        "over open meadow the live pointer still wins"
+    );
+    Ok(())
+}

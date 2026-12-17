@@ -610,6 +610,21 @@ impl Stage {
     }
 
     fn field(&mut self, b: &mut Canvas, ms: u64) {
+        // Navigation (27), the notice band (30) and the care popover (26) all
+        // sit over the meadow, so aiming stops above them.
+        self.chrome_from = b.h - 64;
+        let want = if self.cfg.weather {
+            Some(self.sample.weather.clone())
+        } else {
+            None
+        };
+        if self.land_weather != want {
+            self.land = crate::art::landscape(self.cfg.night);
+            if let Some(weather) = &want {
+                crate::art::tint(&mut self.land, weather);
+            }
+            self.land_weather = want;
+        }
         self.refresh_lookup();
         let z = self.zoom;
         let span = (b.w / z, b.h / z);
@@ -690,7 +705,7 @@ impl Stage {
         // while every number on screen still belongs to the archived moment.
         let fixed = self.cfg.reduced_motion;
         let ambient = std::time::Instant::now();
-        if !fixed && !self.cfg.low_power {
+        if !fixed {
             crate::ambience::decorate(
                 b,
                 (mx - ox * z, my - oy * z),
@@ -698,6 +713,7 @@ impl Stage {
                 ms,
                 self.cfg.night,
                 self.cfg.weather.then_some(self.sample.weather.as_str()),
+                !self.cfg.low_power,
             );
         }
         self.part(7, ambient);
@@ -850,7 +866,11 @@ impl Stage {
         // in landscape coordinates like the actors they sit beside.
         let ms = self.ms();
         if !self.historical() {
-            if let Some(aim) = self.pointer_landscape().filter(|at| super::meadow(*at)) {
+            // A pointer resting on the popover or the bar is not aiming at the
+            // meadow, so it must not overwrite the last real aim.
+            if !self.over_ui()
+                && let Some(aim) = self.pointer_landscape().filter(|at| super::meadow(*at))
+            {
                 self.village.aim = Some(aim);
             }
         } else {
@@ -860,20 +880,32 @@ impl Stage {
         }
         crate::behaviour::expire(&mut self.village.treats, ms);
         crate::behaviour::expire(&mut self.village.toys, ms);
+        // Props are drawn in screen pixels, so they scale with the field: a
+        // four pixel berry is a stray mark beside a resident at 2x.
+        // The field fits into a logical canvas that the presenter then scales,
+        // so a prop sized in single canvas pixels reads as a dot on a 1080p
+        // screen. Size props against the sprite scale instead.
+        let s = (z + 1).max(2);
         for toy in &self.village.toys {
             let x = (toy.x - ox) * z + mx;
             let y = (toy.y - oy) * z + my;
-            b.fill(x - 2, y - 2, 5, 5, INK);
-            b.fill(x - 1, y - 1, 3, 3, MILK);
-            b.fill(x, y - 1, 1, 1, MILK);
+            let phase = (ms / 90 % 8) as i32;
+            let bounce = (4 - (phase - 4).abs()) * s / 2;
+            let y = y - bounce;
+            b.fill(x - 3 * s, y - 3 * s, 7 * s, 7 * s, INK);
+            b.fill(x - 2 * s, y - 2 * s, 5 * s, 5 * s, MILK);
+            b.fill(x - s, y - 2 * s, 2 * s, s, 0xe46a86);
+            b.fill(x - 2 * s, y + 2 * s, 5 * s, s, 0xd8cdb8);
+            b.fill(x - s, y, s, s, 0xe46a86);
         }
         let mut eaten = [false; crate::behaviour::MAX_TREATS];
         for (slot, treat) in self.village.treats.iter().enumerate() {
             let x = (treat.x - ox) * z + mx;
             let y = (treat.y - oy) * z + my;
-            b.fill(x - 2, y - 1, 5, 4, INK);
-            b.fill(x - 1, y, 3, 2, 0xd94a5a);
-            b.fill(x - 1, y - 2, 3, 1, 0x5f8a4a);
+            b.fill(x - 2 * s, y - s, 5 * s, 4 * s, INK);
+            b.fill(x - s, y, 3 * s, 2 * s, 0xd94a5a);
+            b.fill(x - s, y, s, s, 0xf2a0a8);
+            b.fill(x - s, y - 2 * s, 3 * s, s, 0x5f8a4a);
             if let Some(a) = actors
                 .iter()
                 .find(|a| a.kind != 8 && crate::behaviour::near((a.x, a.y), (treat.x, treat.y), 9))
@@ -909,11 +941,11 @@ impl Stage {
             let x = (mote.x - ox) * z + mx + ((mote.seed % 7) as i32 - 3) * z;
             let y = (mote.y - oy) * z + my - rise * z;
             let pink = 0xe46a86;
-            b.fill(x, y + 1, 2, 1, pink);
-            b.fill(x + 3, y + 1, 2, 1, pink);
-            b.fill(x, y + 2, 5, 2, pink);
-            b.fill(x + 1, y + 4, 3, 1, pink);
-            b.fill(x + 2, y + 5, 1, 1, pink);
+            b.fill(x, y + s, 2 * s, s, pink);
+            b.fill(x + 3 * s, y + s, 2 * s, s, pink);
+            b.fill(x, y + 2 * s, 5 * s, 2 * s, pink);
+            b.fill(x + s, y + 4 * s, 3 * s, s, pink);
+            b.fill(x + 2 * s, y + 5 * s, s, s, pink);
         }
         self.village.motes = motes;
         self.village
@@ -924,9 +956,9 @@ impl Stage {
             // obvious without covering the village or the guide bubble.
             let (cx, cy) = self.cursor;
             if cx > 0 && cy > 24 {
-                b.fill(cx + 6, cy + 6, 5, 4, INK);
-                b.fill(cx + 7, cy + 7, 3, 2, 0xe46a86);
-                b.fill(cx + 8, cy + 5, 1, 2, 0xe46a86);
+                b.fill(cx + 6, cy + 6, 5 * s, 4 * s, INK);
+                b.fill(cx + 6 + s, cy + 6 + s, 3 * s, 2 * s, 0xe46a86);
+                b.fill(cx + 6 + 2 * s, cy + 4 + s, s, 2 * s, 0xe46a86);
             }
         }
         if let Some((x, y, name)) = tip {

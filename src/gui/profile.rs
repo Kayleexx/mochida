@@ -110,25 +110,22 @@ impl Stage {
             lines.push(format!(
                 "State {}   UID {}",
                 p.state,
-                value_or_why(p.uid, "no permission")
+                value_or_why(p.uid, "no access")
             ));
             lines.push(format!(
                 "PSS: {}",
-                value_or_why(p.pss.map(memory), "needs the same user or root")
+                value_or_why(p.pss.map(memory), "same user or root")
             ));
             lines.push(format!(
                 "Disk I/O: {}",
-                value_or_why(
-                    p.io.map(|n| format!("{}/s", memory(n))),
-                    "needs root for /proc/PID/io"
-                )
+                value_or_why(p.io.map(|n| format!("{}/s", memory(n))), "needs root")
             ));
             lines.push(format!(
                 "GPU: {}",
                 value_or_why(
                     p.gpu
                         .map(|n| format!("{:.2} ms / last DRM poll", n as f64 / 1e6)),
-                    "no per-process GPU counter here"
+                    "no counter"
                 )
             ));
             lines.push(if p.stale || (!self.replay && self.stale) {
@@ -217,7 +214,7 @@ impl Stage {
             b.bold(
                 left,
                 y + 82,
-                &value_or_why(p.cpu.map(|n| format!("{n:.1}%")), "no CPU reading"),
+                &value_or_why(p.cpu.map(|n| format!("{n:.1}%")), "no reading"),
                 INK,
             );
             b.bold(left + 119, y + 82, &memory(p.rss), INK);

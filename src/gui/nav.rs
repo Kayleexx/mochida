@@ -94,6 +94,18 @@ impl Stage {
         if self.quiet && !self.notice.is_empty() {
             b.label(left, 12, &self.notice, MOSS, 1, end - left - 2);
         } else if village {
+            // The sky is the classifier's own output, so the village names it
+            // even while pressure chips take the space behind it.
+            let sky = format!(
+                "{} / {}",
+                self.sample.weather,
+                if self.cfg.low_power { "Eco" } else { "Normal" }
+            );
+            let skyw = sky.len() as i32 * 6;
+            if self.cfg.weather && left + skyw + 8 < end {
+                b.label(left, 12, &sky, MOSS, 1, skyw);
+                left += skyw + 8;
+            }
             if !self.cfg.indicators.is_empty() && left + 43 < end {
                 b.text(left, 12, "System", MOSS);
                 left += 43;

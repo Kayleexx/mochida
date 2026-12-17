@@ -1446,6 +1446,9 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         previous_land: None,
         sprites: std::collections::HashMap::new(),
         land_key: None,
+        land_weather: None,
+        chrome_from: i32::MAX,
+
         trace: trace::Presented::open(),
         left_village: None,
         noted_slow: None,
@@ -1833,6 +1836,11 @@ struct Stage {
     workers: Workers,
     cfg: Config,
     land: Vec<u32>,
+    land_weather: Option<String>,
+    /// Canvas row where the bottom chrome (navigation bar, care popover and
+    /// notice band) begins. Care aimed below it belongs to the panel.
+    chrome_from: i32,
+
     hits: Vec<Hit>,
     input: input::Input,
     browser: context::Browser,
@@ -2529,8 +2537,33 @@ impl Stage {
 
     /// Where care lands: the point under the pointer while it is over the
     /// meadow, otherwise the last meadow point the pointer was over.
+    /// True while the pointer rests on a control drawn over the village, such
+    /// as the care popover or the navigation bar.
+    fn over_ui(&self) -> bool {
+        if self.cursor.1 >= self.chrome_from {
+            return true;
+        }
+        self.hits.iter().any(|h| {
+            h.contains(self.cursor)
+                && matches!(
+                    h.action,
+                    Action::Care(_)
+                        | Action::Open(_)
+                        | Action::Key(_)
+                        | Action::Save
+                        | Action::Watch(_)
+                        | Action::WatchPressure
+                        | Action::Metric(_)
+                )
+        })
+    }
     fn world_cursor(&self) -> Option<(i32, i32)> {
+        // The care popover sits over the meadow, so the point under its buttons
+        // is not where the caretaker was looking: fall back to the last open
+        // meadow aim rather than dropping a treat behind the panel.
+        let over_ui = self.over_ui();
         self.pointer_landscape()
+            .filter(|_| !over_ui)
             .filter(|at| meadow(*at))
             .or(self.village.aim)
     }
@@ -3042,6 +3075,7 @@ impl Stage {
             }
             'n' => {
                 self.cfg.night = !self.cfg.night;
+                self.land_weather = None;
                 let old = std::mem::replace(&mut self.land, art::landscape(self.cfg.night));
                 self.previous_land =
                     (!self.cfg.reduced_motion && !self.cfg.low_power && !self.replay)
