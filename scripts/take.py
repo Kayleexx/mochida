@@ -58,6 +58,7 @@ options = {
     "mouse": "0",
     "encoder": "x264",
     "audio": "",
+    "extra": "",
 }
 while args:
     flag = args.pop(0)
@@ -143,6 +144,10 @@ try:
         else:
             lines.append(f'{key} = "{text}"')
     lines = [line for line in lines if line]
+    if options["extra"]:
+        # A table this script does not model, such as the watch rules, is
+        # appended verbatim so a take can start from a real configuration.
+        lines.append(Path(options["extra"]).read_text().rstrip())
     (cfg_dir / "config.toml").write_text("\n".join(lines) + "\n")
 
     # A quiet, steady population so the village has residents to draw, plus a

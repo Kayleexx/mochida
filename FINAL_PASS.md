@@ -239,55 +239,52 @@ churn runs at 60/250/500 residents, and the package build.
 
 ## Requirement matrix (final release candidate)
 
-Every requirement from the final specification. `PASS` means verified on
-rendered pixels or a trace from the recorded build; `OPEN` means not verified.
-
-Footage provenance: branch `final-pass/badges-and-film`, source commit
-`c6dccaf` plus the uncommitted working tree that became this commit. Every take
-was recorded from `target/release/mochida`, SHA-256
+Second correction pass. Footage provenance: commit `043512a` plus this pass's
+working tree; every take recorded from `target/release/mochida`, SHA-256
 `2d822bb2439327c37c8ba783105a57d9199a860b8b38c372378ab47fff2231cb`, at
-1920x1080 with the application paced to 30 fps (`fps=30,pace=smooth,
-interval=1,adaptive=false`), captured by `scripts/take.py` on a private Xvfb
-display, NVENC lossless, and by `scripts/pocket-take.py` (root-window capture)
-for the two-window pocket shot. Raw takes: `launch-assets/final/raw/<take>`;
-shot list: `launch-assets/final/production/shots.json`.
+1920x1080 with the application paced to 30 fps, NVENC lossless, on a private
+Xvfb display.
 
-| Requirement | Implementation | Verification | Evidence | Result |
-| --- | --- | --- | --- | --- |
-| Film length 100-120 s | 12 shots, 0.55 s crossfades, one continuous window of the score | `ffprobe` | 104.95 s, 3149 frames, 30 fps | PASS |
-| Opening: village, readable title | take `open`, captions on a plate | frames at 0:05 | film 0:00-0:10 | PASS |
-| System Health within 10-12 s | take `health` (panel: figure, unit, reason) | frame at 0:12 | film 0:09-0:16 | PASS |
-| Recognizable application, Residents, profile | take `resident` (Resources: Brave, python, ffmpeg; Brave profile card) | frame at 0:24 | film 0:16-0:26 | PASS |
-| Families | take `families` (Residents tree: systemd and its children; Apps view lists Brave (24), Sys + D-Bus (2)) | frames at 0:27, raw `watch4` 0:08 | film 0:25-0:31 | PASS |
-| Workload and creature reactions | busy workers plus ffmpeg/python throughout; care reactions beat | frames at 1:14-1:20 | film 1:09-1:20 | PASS |
-| Watch panel and Journal evidence | take `watch` (Watches + Journal with dated entries) | frame at 0:41 | film 0:39-0:45 | PARTIAL: the Watches panel and dated Journal entries are recorded, but no threshold crossing is shown in the film; the crossing path itself is covered by `src/gui/monitor.rs` and the watch tests |
-| Rewind the same incident | take `replay` (Replay transport, Prev/Play/Next/1x, return to Live) | frame at 0:52 | film 0:44-0:54 | PASS |
-| Petdex families, achievements, packs | take `petdex` (Families, Achievements: Ghost Hunter and Settler, Packs: kit, pollen) | frames at 0:56, 1:06, 1:09 | film 0:54-1:09 | PASS |
-| All four care reactions | take `care` (Pet / Treat / Ball / Bell menu, "Placed a treat. Residents may nibble it.") | frames at 1:14, 1:18 | film 1:09-1:20 | PASS |
-| Weather, day/night, quiet modes | rain across takes; Eco and zen in take `quiet`; reduced motion keyed before | frames at 1:30 | film 1:20-1:30 | PASS |
-| Pocket window | `scripts/pocket-take.py`, root-window capture with two windows (`windows.json`: mochida 1920x1080 and mochida pocket 336x148 at 1520,900) | frame at 1:38 | film 1:29-1:36 | PASS |
-| Closing village and attribution | card: Mochida, "written in Rust / recorded with Capy", GitHub URL, music credit | frame at 1:44 | film 1:35-1:45 | PASS |
-| Score: cozy Japanese countryside, one theme, licensed | "Tyhosi Garden 3" by Tozan, OpenGameArt, CC0 1.0; one continuous 112 s window, no looping, no speed change | `launch-assets/final/production/music.json`; loudness measured | -16.2 LUFS, -2.7 dBTP | PASS |
-| Application's own bells and ambience under the score | `scripts/take.py --audio` routes ALSA to a raw file | no stream was produced: the app's playback thread does not come up against the file device | - | FAIL: the mix carries the licensed score only |
-| No black segments, controlled loudness | `scripts/check-trailer.py` | 0 black segments, 8 duplicate frames (longest run 3, inside static panel holds) | `launch-assets/final/production/film-check.json` | PASS with the duplicate note below |
-| Movement: no unexplained disappearance, oscillation, overlap | exiting bodies refuse steps away from their edge, so the stall detector can re-plan them | `scripts/behaviour.py` on a fresh 51 s trace | reversals 617 -> 19, oscillations 835 -> 6, overlap 0.0 s, 0 unexplained | PASS |
-| In-app health readability | `diagnostics::table` (label, bold figure, dimmed unit and reason) plus a two-line waiting-time definition | frame at 0:12 and audit stops | `src/diagnostics.rs`, `src/gui/health.rs` | PASS |
-| Gates on the shipping tree | fmt, clippy `-D warnings`, 275 all-feature tests, 169 minimal-feature tests | run in this worktree | - | PASS |
+The words now live in a band beneath the application, which is inset in the
+frame at 1728x944. No caption can cover a heading, a control, a metric or a
+creature, and no caption survives into a crossfade (two would be visible at
+once). Shot list: `launch-assets/final/production/shots.json`.
 
-### Known gaps, stated plainly
+| Requirement | Where it is in the film | Evidence | Result |
+| --- | --- | --- | --- |
+| Captions never obscure the application | every shot | band layout; frames at 0:10, 0:25, 0:41, 1:22 | PASS |
+| Village opening | 0:00-0:09 | take `open` | PASS |
+| System Health: figure, unit, reason | 0:08-0:15 | take `health` | PASS |
+| Residents: recognised applications | 0:15-0:23 | take `resident` (Brave, python, ffmpeg, kwin_wayland) | PASS |
+| Families: expanded, members inspected | 0:22-0:30 | take `famb` ("Brave (24)", members listed, member card for dbus-broker-lau) | PASS |
+| A configured watch | 0:30-0:36 | take `watches`, panel lists "Family D-Bus", header "Pressure: on" | PASS |
+| A real crossing filed in the Journal | 0:35-0:41 | take `watches` at 15-21 s: "10 pressure - PSI some avg10 >= 2% for 3 scans, now 42.23%" under Health (controlled workload: 6 busy workers) | PASS |
+| Replay of that session | 0:41-0:46 | take `watches` at 19-24 s: Replay transport, "Today 13:29:15", Prev/Play/Next, Live | PASS |
+| Pet | 0:45-0:49 | take `petA`, close crop, heart above the resident | PASS |
+| Treat | 0:49-0:53 | take `treatA`, close crop, residents converging | PASS |
+| Ball | 0:52-0:56 | take `ballA`, close crop | PASS |
+| Bell | 0:56-1:00 | take `bellA`, close crop, village gathering | PASS |
+| Petdex families, achievements, packs | 0:59-1:11 | take `petdex` | PASS |
+| Rest | 1:10-1:14 | take `rest` (key H) | PASS |
+| Zen | 1:14-1:18 | take `zen` (key .) | PASS |
+| Pocket window, readable | 1:17-1:23 | take `pocket2`, root-window capture with two windows, cropped to the pocket | PASS |
+| Night village | 1:23-1:33 | take `night` (config `night = true`) | PASS |
+| Closing village and attribution | 1:32-1:41 | card from `night`; band carries Mochida, Rust, Capy, GitHub and the music credit | PASS |
+| Score | 0:00-1:41 | "Tyhosi Garden 3" by Tozan, CC0 1.0, one continuous window, no loop | PASS |
+| No black segments, controlled loudness | whole file | `scripts/check-trailer.py`: 0 black, -16.2 LUFS, -2.9 dBTP, 35 duplicate frames in static holds | PASS with note |
 
-* The film is 30 fps, not 60: at 1920x1080 this laptop renders the window at
-  about 43 fps, so a 60 fps master would have had to duplicate frames. 30 fps
-  with the application paced to 30 has no duplicates in motion.
-* Eight duplicate frames remain, all inside static panel holds where the
-  application itself presents no new frame; no motion segment is duplicated,
-  interpolated or slowed.
-* The application's own bell and ambience are not in the mix; the ALSA file
-  routing produced no stream headlessly. Capturing them needs a machine with a
-  real audio device.
-* No watch threshold crossing appears in the film, only the panel and the
-  Journal's dated entries.
-* The Remotion skills were read (`remotion-markup`, `remotion-captions`) and
-  their craft rules applied to a 30 fps FFmpeg timeline — eased caption alphas,
-  consistent lower-third plating, deliberate trims and crossfades, one theme.
-  No Remotion project was rendered.
+### What this pass could not fix, and why
+
+* Weather coverage is Rain and night only. The classifier is driven by real PSI
+  readings and this machine holds `io some avg10` near 59.75% continuously, so
+  Rain is the honest classification: a Clear or Wind scene could only be
+  produced by faking the reading. `wind` and `clear` takes were recorded with
+  8 busy workers and with an idle machine, and both correctly reported Rain;
+  the evidence is in `raw/wind` and `raw/clear`.
+* The four care reactions are captured as separate, individually framed takes,
+  but at 1080p the pet heart and the ball are small: the treat and the bell
+  read clearly, the pet is a heart above one resident, and the ball is subtle.
+* 35 duplicate frames remain, all in static panel holds where the application
+  presents no new frame.
+* The application's own bells are not in the mix: ALSA playback still does not
+  come up against a file device on this machine.
