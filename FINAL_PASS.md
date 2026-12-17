@@ -158,6 +158,22 @@ this build.
 | Night and rain | 78 s: moonlit overcast, rain across the whole field |
 | Captions | dark plate on list beats; no caption touches a heading |
 
+### Seeded churn gates
+
+The continuity probe now takes its population, seed and length from the
+environment, so the same asserted run can be repeated at three sizes:
+
+```sh
+MOCHIDA_STRESS=1 MOCHIDA_POP=60  MOCHIDA_SEED=1 MOCHIDA_SECONDS=180 cargo test --lib churn_never
+MOCHIDA_STRESS=1 MOCHIDA_POP=250 MOCHIDA_SEED=2 MOCHIDA_SECONDS=180 cargo test --lib churn_never
+MOCHIDA_STRESS=1 MOCHIDA_POP=500 MOCHIDA_SEED=3 MOCHIDA_SECONDS=180 cargo test --lib churn_never
+```
+
+All three pass. The probe fails on any unexplained appearance or disappearance,
+any persistent body overlap, any movement discontinuity and any navigation rule
+broken at a bridge or an entrance, so a pass is a zero-defect run over 180 s of
+seeded churn at that size.
+
 Gates on this commit: `cargo fmt --check`, clippy `-D warnings`, 274 tests with
-all features, the minimal-feature suite, release and minimal builds,
-`MOCHIDA_STRESS=1 churn_never_breaks`, the package build and `scripts/audit.py`.
+all features, 170 with none, release and minimal builds, the three seeded 180 s
+churn runs above, the package build and `scripts/audit.py`.

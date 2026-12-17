@@ -2832,13 +2832,25 @@ mod tests {
         if std::env::var_os("MOCHIDA_STRESS").is_none() {
             return;
         }
-        const SAMPLES: u64 = 400;
-        const FRAMES: u64 = 5;
-        const STEP_MS: u64 = 100;
-        let mut rng = 0x5eed_1234_9abc_def0u64;
+        // The probe takes a starting population and a seed from the
+        // environment, so the same run can be repeated at three sizes:
+        // `MOCHIDA_POP=500 MOCHIDA_SEED=3 MOCHIDA_SECONDS=180`.
+        let number = |key: &str, fallback: u64| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(fallback)
+        };
+        let seconds = number("MOCHIDA_SECONDS", 40);
+        let population = number("MOCHIDA_POP", 48);
+        let seed = number("MOCHIDA_SEED", 0x5eed_1234_9abc_def0);
+        let frames = 5;
+        let step_ms = 100;
+        let samples = seconds * 1000 / step_ms;
+        let mut rng = seed;
         let mut next_pid = 1u32;
         let mut procs: Vec<Proc> = Vec::new();
-        for _ in 0..48 {
+        for _ in 0..population {
             procs.push(process(next_pid));
             next_pid += 1;
         }
@@ -2857,7 +2869,7 @@ mod tests {
         let mut history: std::collections::HashMap<u64, Vec<u64>> =
             std::collections::HashMap::new();
         let mut warmup = true;
-        for sample_index in 0..SAMPLES {
+        for sample_index in 0..samples {
             // Seeded churn: births, deaths and regroups, plus two storms.
             let storm = sample_index % 131 == 97;
             let births = if storm { 6 } else { churn_rng(&mut rng) % 4 };
@@ -2904,10 +2916,10 @@ mod tests {
                     }
                 }
             }
-            for frame in 0..FRAMES {
+            for frame in 0..frames {
                 // Frames cover the whole span between two samples, so nothing
                 // moves unobserved between them.
-                let at = ms + frame * STEP_MS;
+                let at = ms + frame * step_ms;
                 world.simulate(at);
                 let drawn = world.display(at, false);
                 if warmup {
@@ -2969,7 +2981,7 @@ mod tests {
                             };
                             assert!(
                                 step <= budget,
-                                "body {} jumped {step} px in {STEP_MS} ms ({:?} -> {:?})",
+                                "body {} jumped {step} px in {step_ms} ms ({:?} -> {:?})",
                                 a.body,
                                 (old.x, old.y),
                                 (a.x, a.y)
@@ -3058,9 +3070,10 @@ mod tests {
             "a village whose processes are all gone empties: {} bodies left",
             world.live.len()
         );
+        let floor = 1_250 * seconds;
         assert!(
-            drawn_bodies > 50_000,
-            "the run drew a village: {drawn_bodies}"
+            drawn_bodies > floor,
+            "the run drew a village: {drawn_bodies}, expected over {floor}"
         );
     }
 
