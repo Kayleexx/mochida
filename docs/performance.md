@@ -580,7 +580,7 @@ offer.
 The launch candidate is checked with formatting, strict all-feature Clippy,
 default and all-feature builds and tests, minimal-feature tests and build,
 seeded churn, and the 57-stop driven GUI audit. The final run and artifact
-hashes are recorded in the launch film's production manifest.
+hashes were recorded in the release production manifest, kept in Git history.
 
 The earlier Ubuntu 24.04 candidate passed native Wayland under nested Weston
 and X11, with clean shutdown. Its Arch X11 checks exercised scaling at two

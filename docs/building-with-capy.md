@@ -69,8 +69,8 @@ identity picked at button-down while the resident moves.
 
 The new production used short KWin PipeWire window takes and an RTX 5050
 NVENC H.264 capture. The edit keeps the captured timestamps, genuine history
-playback and original music. Capture and verification live in `scripts/take.py`,
-`scripts/build-film.py` and `scripts/check-trailer.py`.
+playback and original music. The capture and edit scripts, and the videos, are
+kept in Git history rather than in the current tree.
 
 ## Stabilization after v0.1.1
 
@@ -142,5 +142,5 @@ What survived review and what did not is on the record in
 life, the seeded stir for sleeping residents and notice expiry all shipped; an
 attempt to re-tune the budget guard's rate selection measured *worse* (13 → 10
 fps at idle) and was reverted rather than kept. The trailer was cut from native
-60 fps takes and scored with `check-trailer.py`, which counts duplicated frames
-instead of trusting the export.
+60 fps takes and scored by counting duplicated frames instead of trusting the
+export.

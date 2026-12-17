@@ -71,6 +71,22 @@ OUT SECONDS` checks the rendered frames under live churn.
 
 ![residents, applications first](docs/residents.png)
 
+## command line
+
+```sh
+mochida --headless --samples 5   # live JSON Lines, no window
+mochida status                   # what this machine can report (also: doctor)
+mochida diagnose                 # plain-language reading of the current load
+mochida benchmark                # collector timing
+mochida config validate          # also: config defaults
+mochida packs list               # also: install, activate, export, remove, reset
+mochida history summary          # also: export PATH, clear --yes, reset-all --yes
+```
+
+`mochida --help` lists every option, including `--low-power`, `--no-history`,
+`--reduced-motion`, `--no-audio` and `--companion`. Example content packs are in
+[`packs/`](packs).
+
 ## sound
 
 Sound starts off. Enable it in Settings with `6`, then `s`. Open Preferences

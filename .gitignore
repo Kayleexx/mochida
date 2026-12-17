@@ -11,12 +11,4 @@ __pycache__/
 *.trace
 *.log
 /captures/
-/launch-assets/*
-!/launch-assets/final/
-/launch-assets/final/*
-!/launch-assets/final/mochida-launch.mp4
-!/launch-assets/final/production/
-/launch-assets/final/production/*
-!/launch-assets/final/production/build.json
-!/launch-assets/final/production/music.json
-!/launch-assets/final/production/shots.json
+/launch-assets/
