@@ -69,8 +69,10 @@ def loudness(path):
 
 
 def black(path):
+    """blackdetect reports at info level, so the run must not quieten it."""
     out = sp.run(
-        ["ffmpeg", "-v", "error", "-i", str(path), "-vf", "blackdetect=d=0.1:pix_th=0.02", "-an", "-f", "null", "-"],
+        ["ffmpeg", "-hide_banner", "-loglevel", "info", "-i", str(path),
+         "-vf", "blackdetect=d=0.1:pix_th=0.02", "-an", "-f", "null", "-"],
         capture_output=True,
         text=True,
     ).stderr
@@ -124,6 +126,8 @@ def main():
             if current > 1:
                 duplicates += current - 1
             current = 1
+    if current > 1:
+        duplicates += current - 1
 
     report = {
         "file": str(parsed.file),
