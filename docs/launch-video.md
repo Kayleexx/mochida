@@ -138,8 +138,8 @@ frame anywhere in the footage.
 python3 scripts/take.py launch-assets/0.2.0/raw/05-replay --seconds 12 --settle 75 \
   --size 1920x1080 --fps 60 --config fps=60,pace=smooth,interval=1,adaptive=false \
   --busy 3 --keys "1.5:r,3.5:space"
-python3 launch-assets/0.2.0/production/build-trailer.py
-python3 launch-assets/0.2.0/production/check-trailer.py launch-assets/0.2.0/mochida-launch.mp4 --outro 5
+python3 scripts/build-trailer.py
+python3 scripts/check-trailer.py launch-assets/0.2.0/mochida-launch.mp4 --outro 5
 ```
 
 The check on the shipped file reports 0 duplicated frames before the card, a
