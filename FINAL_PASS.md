@@ -113,3 +113,51 @@ seeded run at each of three process counts.
 
 Source fixes, regression tests, measurements, feature matrix, scripts, raw takes
 and the film are in the tree. The PR is proposed; nothing is released.
+
+## Phase 10 — the corrective pass
+
+Every item below was reproduced in a native frame, traced to a cause in the
+code, fixed, covered by a test, and then re-checked in a fresh 1080p take.
+
+| Defect | Cause | Fix | Cover |
+| --- | --- | --- | --- |
+| Rain never rendered while it rained | `ambience::decorate` ran only outside the power budget, and the classifier only calls Rain under the pressure that turns that budget down | weather marks always draw; only the decorative extras stay behind the budget | `every_weather_reads_in_daylight_and_at_night` requires >150 contrasting sky pixels per weather, at both zooms, day and night |
+| Weather invisible on the ground | only thin marks were drawn, in colours close to the backdrop | the landscape is baked with the sky's reading on each change: Rain cools and darkens (heavier above the horizon), Fog lifts a pale veil, Wind warms | `overcast_reaches_the_ground_and_clear_leaves_it_alone` |
+| The village never named its sky | the header showed weather only on list tabs | the sky is named in the village header too, ahead of the pressure chips | take `quiet` frame: `Rain / Eco  System [CPU 100.0%]` with rain falling |
+| Treat, ball and hearts read as specks | props were drawn in single logical pixels, then scaled by the presenter | props are sized against the sprite scale, with berry silhouette, leaf, highlight, roll and bouncing ball | `props_scale_with_the_zoom_so_they_read_at_1080p` |
+| Care landed behind its own popover | the world cursor preferred the point under the popover button | pointer positions over UI hits and the bottom chrome are ignored; the last real meadow aim stands | `care_chosen_from_the_popover_lands_on_the_last_aim` |
+| Watch alarms were invisible under Health | alarms were filed in the journal's Resources category | alarms are Health readings | `a_watch_alarm_lands_in_health` |
+| A pending Petdex read looked like an empty Petdex | the empty state ignored a read in flight | "Reading the archive" while a read is pending | empty state in `gui/view.rs` |
+| Achievements were empty on a normal desktop | all three milestones needed a compiler, a zombie or a seven-day-old process | a fourth, earned milestone: `Settler`, recorded once 25 distinct residents are in the Petdex | `a_settled_village_earns_its_title_from_recorded_residents` |
+| Captions collided with panel headings | light ink with a drop shadow, set over pale panels | list beats set their captions in a dark plate at the panel's foot | frames 64 s and 78 s of the new cut |
+
+Recorder overhead: the pipeline encoded lossless H.264 in software. It now uses
+NVENC lossless `constqp 0`; measured **0.64 cores against 2.37** for the same
+1080p60 capture on this machine (`/tmp/measure3.py` method: sum of utime+stime
+across the ffmpeg process over five seconds).
+
+Verified interactions in native takes: replay entered, paused, stepped back,
+stepped forward, resumed (`Today 08:59:53 → 47 → 48 → 49`); Eco with rain still
+falling; zen; the four care tools; pressure watch armed by its own button and
+crossed by real load, recorded in Health as `CPU pressure · PSI some avg10 >=
+15% for 4 scans, now 38.26%` and `IO pressure · 38.26%` (IO: `now 37.40%`).
+
+### The new film
+
+`launch-assets/final/mochida-launch.mp4` — 89.5 s, 1920×1080, 60 fps, 5,370
+frames, AAC 48 kHz stereo, −16.9 LUFS, −5.8 dBTP, cut from ten takes recorded on
+this build.
+
+| Check | Result |
+| --- | --- |
+| Duplicated frames before the closing card | 0, longest run 1 |
+| Black segments | none |
+| Still time outside the closing card | 11.87 s, longest single hold 1.0 s |
+| Where the stills fall | Petdex, Journal and the closing card — list panels that are static by nature |
+| Threshold crossing on screen | 64 s: `CPU pressure · PSI some avg10 >= 15% for 4 scans, now 38.26%` |
+| Night and rain | 78 s: moonlit overcast, rain across the whole field |
+| Captions | dark plate on list beats; no caption touches a heading |
+
+Gates on this commit: `cargo fmt --check`, clippy `-D warnings`, 274 tests with
+all features, the minimal-feature suite, release and minimal builds,
+`MOCHIDA_STRESS=1 churn_never_breaks`, the package build and `scripts/audit.py`.

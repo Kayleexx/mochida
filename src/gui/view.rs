@@ -344,6 +344,10 @@ impl Stage {
                     "No events in this sample"
                 } else if !self.cfg.history {
                     "History disabled"
+                } else if self.pending.is_some() || self.waited.is_some() {
+                    // A read in flight is not an empty archive: showing
+                    // "No entries yet" over a pending answer reads as a defect.
+                    "Reading the archive"
                 } else {
                     "No entries yet"
                 },
@@ -375,6 +379,7 @@ impl Stage {
                         "The Architect" => (1, "Observed a build tool in the workshop."),
                         "Ghost Hunter" => (6, "Observed a zombie process."),
                         "The Immortal" => (2, "Observed a process at least seven days old."),
+                        "Settler" => (0, "Recorded twenty-five distinct residents."),
                         _ => (0, "Recorded discovery."),
                     };
                     b.stamp(left, j, 23, &art::sprite(kind, 2, 0, false, 0));

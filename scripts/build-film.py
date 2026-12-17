@@ -59,9 +59,25 @@ def draw(caption, size, x, y, start, end, font=FONT):
     )
 
 
+def plate(y, start, end, height=58):
+    """A dark band behind a caption, so a line can sit over a pale panel."""
+    return (
+        f"drawbox=x=64:y={y - 12}:w=iw-128:h={height}:color={SHADOW}:t=fill:"
+        f"enable='{commas(f'between(t,{start},{end})')}'"
+    )
+
+
 def overlays(shot):
     parts = []
     for line in shot.get("lines", []):
+        if line.get("plate"):
+            parts.append(
+                plate(
+                    line.get("y", 150),
+                    line.get("from", 0.0),
+                    line.get("to", shot["seconds"]),
+                )
+            )
         parts.append(
             draw(
                 line["text"],
