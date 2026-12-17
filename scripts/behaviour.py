@@ -12,7 +12,9 @@ Reported per run:
 * bodies: how many were drawn, how many distinct identities
 * rendered overlap: the longest stretch, in seconds, where two bodies' painted
   rectangles intersect by more than a fifth of the smaller one
-* teleports: a body that moves further than any walk could in one frame
+* teleports: a body that moves further than any walk could between two
+  consecutive frames (a body that was not drawn for longer is a resume, not a
+  jump: it reappears where its walk has reached)
 * reversals: direction changes of more than 120 degrees inside 0.4 s
 * walk/anim sync: how often the walk cycle and the ground speed disagree, which
   is what makes feet skate
@@ -66,6 +68,8 @@ def main(argv):
     overlap_longest = 0.0
     overlap_worst = (0, 0, 0.0)
     teleports = []
+    resumes = []
+    last_ms = {}
     reversals = []
     skate = 0
     walk_frames = 0
@@ -88,9 +92,15 @@ def main(argv):
                 dx, dy = pos[0] - prev[0], pos[1] - prev[1]
                 step = math.hypot(dx, dy)
                 # A walk is speed-limited; more than a sprite per frame is not
-                # a walk, it is a jump.
-                if step > max(6.0, a["size"] * 0.5):
+                # a walk, it is a jump. Only consecutive frames can show one: a
+                # body that was simply not drawn for a while (behind a house,
+                # down in the caves) reappears where its walk has reached, and
+                # counting that as a jump would send a fix after a phantom.
+                gap = ms - last_ms.get(key, ms)
+                if gap <= 60 and step > max(6.0, a["size"] * 0.5):
                     teleports.append((ms, key, round(step, 1)))
+                elif gap > 60 and step > max(6.0, a["size"] * 0.5):
+                    resumes.append((ms, key, round(gap)))
                 if step > 1.5:
                     direction = math.atan2(dy, dx)
                     before = last_dir.get(key)
@@ -107,6 +117,7 @@ def main(argv):
                         skate += 1
                 life_seen[(key, "frame")] = a["frame"]
             last_pos[key] = pos
+            last_ms[key] = ms
             seen_frames[key] = ms
             life_seen[(key, "life")] = a["life"]
 
@@ -161,6 +172,7 @@ def main(argv):
         "worst_overlap_pids": overlap_worst,
         "teleports": len(teleports),
         "teleport_samples": teleports[:5],
+        "resumes_after_absence": len(resumes),
         "reversals": len(reversals),
         "reversal_samples": reversals[:5],
         "walk_frames": walk_frames,

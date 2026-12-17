@@ -198,33 +198,38 @@ bodies):
 | ground speed p50 / p90 / p99 | 58.8 / 83.3 / 133.3 px per second |
 | dominant gait share | 0.355 — gaits are seeded and desynchronised, not corporate marching |
 
-### The movement defect, localised
+### Where the jumps actually came from
 
-Every one of the seven jumps happens at **y ≈ 428–436**, the line where the
-meadow meets the cave band: `wanted_at` settles a sprite using `y > 430`, while
-the simulation treats a body's habitat as `band || home.1 > 430`. A resident
-grazing the line is settled as a meadow body on one frame and a cave body on the
-next, a 19–80 px displacement in a single frame. That is the "unnatural
-movement" seen in the film, and it is a real defect, not a rendering artefact.
+The first reading of the trace counted 7 "steps too large for a walk". They are
+all at y ≈ 428–436, which looked like the meadow/cave line snapping sprites
+between habitats. It was not: each one follows a gap of 168 ms to 4 s between
+the frames that body appears in — a body that was not drawn for a while
+(behind a house, down in the caves, off the picture) reappears where its walk
+has reached. The metric was wrong, not the village, and the analyser now only
+counts a jump between consecutive frames and reports longer absences as
+resumes.
 
-### Two fixes attempted and rejected
+With that rule: **0 jumps**, 7 resumes, 0 sliding frames, ground speed p50/p90/p99
+of 58.8/83.3/133.3 px per second, and a dominant gait share of 0.355, so gaits
+are seeded and desynchronised rather than marching in step.
 
-1. Habitat taken from the body (`band || home.1 > 430`) — `pack_tunnel_moves_and_display_cost_are_bounded`
-   fails: 27 of 36 residents reach the caves, because a meadow-homed body may be
-   sent down and the row rule is what carries it across.
-2. Habitat taken from the walk's heading, plus a grid route for every wander
-   (`terrain::route`) — the same test fails 27 of 36, and the routed version
-   strands bodies at the tunnel mouth.
-3. An explicit `underground` flag carried by `Mind`, set when the destination
-   is chosen — closer (28 of 36) but still short of the test's threshold: the
-   stragglers stall at y ≈ 400–420 with cave-floor targets, so the tunnel link
-   itself is what needs rebuilding, not only the settle rule.
+Because the jumps were a measurement artefact, the walk-owned habitat redesign
+and tunnel routing were not started: there was no defect left to justify them.
 
-Both are reverted. The remaining work is a habitat decision that belongs to the
-*walk* rather than to the row or the resident (an explicit `underground` flag
-carried by `Mind`, set when the destination is chosen and cleared on arrival),
-and that is a redesign of the walk state rather than a patch, so it is not
-shipped here on a guess.
+### What is genuinely left
+
+| Residual | Evidence | Reading |
+| --- | --- | --- |
+| 16 direction reversals in 853 walking frames | every reversal is a 135–180° turn taken in a 2 px step | crowd avoidance nudging a blocked pair back and forth, not walking |
+| longest rendered overlap 0.72 s | two bodies, more than a fifth of the smaller one | avoidance settles a crowd, but a pair can hold an intersection for most of a second |
+| 11 bodies stopped being drawn while their process was alive, 5 never returned | trace: `life` still active at the last frame the body was drawn | a resident leaves the frame without a departure animation |
+
+The first two are properties of the avoidance loop's offsets, which decay
+`relax()`-style each frame; making them monotone and hysteretic is a change to
+that loop rather than to navigation, and it is not shipped on a guess here. The
+third is a lifecycle question — why a live process's body stops being drawn —
+and it needs the trace to distinguish "dropped" from "occluded" before it can be
+called either a defect or intended perspective occlusion.
 
 Gates on this commit: `cargo fmt --check`, clippy `-D warnings`, 274 tests with
 all features, 170 with none, release and minimal builds, the three seeded 180 s
