@@ -348,7 +348,11 @@ pub(crate) fn table(s: &Sample) -> [Reading; 5] {
                     figure(d.total_bytes)
                 )
             }),
-            "No NVML device answered. Task DRM time is a separate reading.",
+            if cfg!(feature = "nvml") {
+                "No NVML device answered. Task DRM time is a separate reading."
+            } else {
+                "Built without the nvml feature, so there is no device reader."
+            },
         ),
     ]
 }
@@ -528,7 +532,39 @@ mod tests {
             assert_ne!(row.detail, "--");
             assert!(!row.detail.is_empty());
         }
-        assert!(rows[4].detail.contains("NVML"));
+        assert!(
+            rows[4].detail.contains("NVML") || rows[4].detail.contains("nvml feature"),
+            "{}",
+            rows[4].detail
+        );
+    }
+
+    #[test]
+    fn the_gpu_row_says_whether_the_reader_or_the_device_is_missing() {
+        let s = Sample::default();
+        let rows = table(&s);
+        assert_eq!(rows[4].label, "GPU");
+        assert_eq!(rows[4].figure, "--");
+        if cfg!(feature = "nvml") {
+            assert!(rows[4].detail.contains("NVML"));
+        } else {
+            assert!(rows[4].detail.contains("nvml feature"));
+        }
+        // A device reading is shown with the same units nvidia-smi reports.
+        let s = Sample {
+            devices: vec![crate::model::Device {
+                index: 0,
+                busy_percent: Some(7),
+                used_bytes: Some(2 << 30),
+                total_bytes: Some(8 << 30),
+                compute: None,
+                graphics: None,
+            }],
+            ..Sample::default()
+        };
+        let rows = table(&s);
+        assert_eq!(rows[4].figure, "7%");
+        assert!(rows[4].detail.contains("2.0 GiB of 8.0 GiB"));
     }
 
     #[test]

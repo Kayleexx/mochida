@@ -27,9 +27,9 @@ ROOT = REPO / "launch-assets" / "final"
 WORK = ROOT / "production" / "segments"
 FONT = "/usr/share/fonts/noto/NotoSansMono-Regular.ttf"
 BOLD = "/usr/share/fonts/noto/NotoSansMono-Bold.ttf"
-MUSIC = ROOT / "production" / "tyhosi-garden-3.ogg"
+MUSIC = ROOT / "production" / "wholesome.mp3"
 W, H, FPS = 1920, 1080, 30
-FRAME_W, FRAME_H = 1728, 944
+FRAME_W, FRAME_H = 1840, 1002
 BAND = H - FRAME_H
 INK = "0xffedc9"
 DIM = "0xd9c4a5"
@@ -217,7 +217,7 @@ def main():
             "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
             "-movflags", "+faststart",
             "-metadata", "title=Mochida launch",
-            "-metadata", "comment=Recorded from the release binary; Tyhosi Garden 3 by Tozan (CC0 1.0)",
+            "-metadata", "comment=Recorded from the release binary; \"Wholesome\" by Kevin MacLeod (incompetech.com), CC BY 4.0",
             str(ROOT / "mochida-launch.mp4"),
         ],
         check=True,

@@ -239,52 +239,71 @@ churn runs at 60/250/500 residents, and the package build.
 
 ## Requirement matrix (final release candidate)
 
-Second correction pass. Footage provenance: commit `043512a` plus this pass's
-working tree; every take recorded from `target/release/mochida`, SHA-256
-`2d822bb2439327c37c8ba783105a57d9199a860b8b38c372378ab47fff2231cb`, at
-1920x1080 with the application paced to 30 fps, NVENC lossless, on a private
-Xvfb display.
+Final pass. Footage provenance: commit `9ea2e86` plus this pass's working tree,
+recorded from `target/release/mochida`, SHA-256
+`d81232df910c2b94dfd64f1c7df472ff4648646f70f1ba09579045277ac46b61`, at
+1920x1080 with the application paced to 30 fps, NVENC lossless on a private Xvfb
+display. The film is 107.1 s, 30 fps, 3,213 frames, -15.9 LUFS, -1.7 dBTP, no
+black segments.
 
-The words now live in a band beneath the application, which is inset in the
-frame at 1728x944. No caption can cover a heading, a control, a metric or a
-creature, and no caption survives into a crossfade (two would be visible at
-once). Shot list: `launch-assets/final/production/shots.json`.
+### GPU telemetry: root cause and fix
 
-| Requirement | Where it is in the film | Evidence | Result |
+The panel said "no NVML device answered" while `nvidia-smi` reported the RTX
+5050 at 10% and 2152 MiB. The reader was never compiled in: `nvml` is an
+optional cargo feature and `default = ["gui", "audio"]`, so every release build
+and `scripts/package.sh` shipped a binary with no NVML code at all, while
+`cargo test --all-features` passed because the tests enabled it. `default` now
+includes `nvml`, and when the feature is absent the panel says so ("Built
+without the nvml feature, so there is no device reader") instead of blaming the
+driver. Verified on the real machine: GPU 10%, VRAM 1.9 GiB of 8.0 GiB, in the
+same frame as `nvidia-smi`. Regression test:
+`diagnostics::tests::the_gpu_row_says_whether_the_reader_or_the_device_is_missing`.
+
+### Music
+
+"Tyhosi Garden 3" is gone. The film now uses "Wholesome" by Kevin MacLeod
+(incompetech.com), CC BY 4.0, 363 s, measured 80 BPM — warm piano and light bell
+phrasing, one continuous window with a natural opening and ending, no looping,
+no speed change. Attribution is on the closing card and in
+`launch-assets/final/production/music.json` with the licence URL.
+
+### Framing
+
+The application is inset at 1840x1002 with a 78 px band for the words, so the
+footage is larger than the previous pass and no caption touches the UI. Text
+panels are never cropped: System Health, Resources, Residents, Families,
+Watches, Journal, Petdex, rest, zen and the pocket window are shown whole.
+Only the four village care beats are framed tighter (1400x787, inside the field
+with the chrome intact), and the closing wordmark sits in the night sky with the
+credits in the band.
+
+| Requirement | Film timestamps | Evidence | Result |
 | --- | --- | --- | --- |
-| Captions never obscure the application | every shot | band layout; frames at 0:10, 0:25, 0:41, 1:22 | PASS |
 | Village opening | 0:00-0:09 | take `open` | PASS |
-| System Health: figure, unit, reason | 0:08-0:15 | take `health` | PASS |
-| Residents: recognised applications | 0:15-0:23 | take `resident` (Brave, python, ffmpeg, kwin_wayland) | PASS |
-| Families: expanded, members inspected | 0:22-0:30 | take `famb` ("Brave (24)", members listed, member card for dbus-broker-lau) | PASS |
-| A configured watch | 0:30-0:36 | take `watches`, panel lists "Family D-Bus", header "Pressure: on" | PASS |
-| A real crossing filed in the Journal | 0:35-0:41 | take `watches` at 15-21 s: "10 pressure - PSI some avg10 >= 2% for 3 scans, now 42.23%" under Health (controlled workload: 6 busy workers) | PASS |
-| Replay of that session | 0:41-0:46 | take `watches` at 19-24 s: Replay transport, "Today 13:29:15", Prev/Play/Next, Live | PASS |
-| Pet | 0:45-0:49 | take `petA`, close crop, heart above the resident | PASS |
-| Treat | 0:49-0:53 | take `treatA`, close crop, residents converging | PASS |
-| Ball | 0:52-0:56 | take `ballA`, close crop | PASS |
-| Bell | 0:56-1:00 | take `bellA`, close crop, village gathering | PASS |
-| Petdex families, achievements, packs | 0:59-1:11 | take `petdex` | PASS |
-| Rest | 1:10-1:14 | take `rest` (key H) | PASS |
-| Zen | 1:14-1:18 | take `zen` (key .) | PASS |
-| Pocket window, readable | 1:17-1:23 | take `pocket2`, root-window capture with two windows, cropped to the pocket | PASS |
-| Night village | 1:23-1:33 | take `night` (config `night = true`) | PASS |
-| Closing village and attribution | 1:32-1:41 | card from `night`; band carries Mochida, Rust, Capy, GitHub and the music credit | PASS |
-| Score | 0:00-1:41 | "Tyhosi Garden 3" by Tozan, CC0 1.0, one continuous window, no loop | PASS |
-| No black segments, controlled loudness | whole file | `scripts/check-trailer.py`: 0 black, -16.2 LUFS, -2.9 dBTP, 35 duplicate frames in static holds | PASS with note |
+| System Health with CPU, RAM, swap, disk and GPU | 0:08-0:17 | take `gpu2`: CPU 34.4%, RAM 4.0 GiB of 14.9 GiB, swap 7.3 GiB, disk 12.1 KiB/s, GPU 10% / VRAM 1.9 GiB of 8.0 GiB | PASS |
+| Recognisable residents | 0:16-0:25 | take `resident` (Brave, python, ffmpeg) | PASS |
+| Families and members | 0:24-0:33 | take `famb` (Brave (24), members, member card) | PASS |
+| Watch configured | 0:31-0:37 | take `watches` (Pressure: on, Family D-Bus) | PASS |
+| Crossing filed in the Journal | 0:36-0:42 | take `watches` 15-21 s (CPU pressure 1.5% for 3 scans, now 42.23%) | PASS |
+| Rewind the same session | 0:41-0:46 | take `watches` 19-24 s (Replay transport, Live) | PASS |
+| Pet, treat, ball, bell | 0:45-1:00 | takes `petA`, `treatA`, `ballA`, `bellA`, each with its own framed beat | PASS |
+| Petdex families, achievements, packs | 0:59-1:12 | take `petdex` | PASS |
+| Rest | 1:11-1:13 | take `rest2` (key H) | PASS |
+| Zen | 1:14-1:18 | take `zen` | PASS |
+| Pocket window | 1:17-1:24 | take `pocket2`, whole frame with the pocket beside the village | PASS |
+| Night village | 1:23-1:33 | take `night` | PASS |
+| Closing card | 1:32-1:47 | wordmark, "Your computer, as a village.", open source / Rust / Capy / GitHub, music credit | PASS |
+| Captions never cover the UI | every shot | band layout, verified frame by frame | PASS |
 
-### What this pass could not fix, and why
+### Remaining honest limits
 
-* Weather coverage is Rain and night only. The classifier is driven by real PSI
-  readings and this machine holds `io some avg10` near 59.75% continuously, so
-  Rain is the honest classification: a Clear or Wind scene could only be
-  produced by faking the reading. `wind` and `clear` takes were recorded with
-  8 busy workers and with an idle machine, and both correctly reported Rain;
-  the evidence is in `raw/wind` and `raw/clear`.
-* The four care reactions are captured as separate, individually framed takes,
-  but at 1080p the pet heart and the ball are small: the treat and the bell
-  read clearly, the pet is a heart above one resident, and the ball is subtle.
-* 35 duplicate frames remain, all in static panel holds where the application
+* Weather is Rain and night only. `io some avg10` on this machine sits near
+  59–60% continuously, so the classifier's Rain is the true reading; Wind and
+  Clear takes were recorded under 8 busy workers and on an idle machine and both
+  correctly reported Rain.
+* The application's own bells are still not in the mix: ALSA playback does not
+  come up against a file device here.
+* 75 duplicate frames remain, all inside static panel holds where the app
   presents no new frame.
-* The application's own bells are not in the mix: ALSA playback still does not
-  come up against a file device on this machine.
+* The pet and ball reactions are visible but small even in the tighter framing;
+  treat and bell read clearly.
