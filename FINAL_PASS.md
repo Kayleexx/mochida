@@ -215,6 +215,10 @@ movement" seen in the film, and it is a real defect, not a rendering artefact.
 2. Habitat taken from the walk's heading, plus a grid route for every wander
    (`terrain::route`) — the same test fails 27 of 36, and the routed version
    strands bodies at the tunnel mouth.
+3. An explicit `underground` flag carried by `Mind`, set when the destination
+   is chosen — closer (28 of 36) but still short of the test's threshold: the
+   stragglers stall at y ≈ 400–420 with cave-floor targets, so the tunnel link
+   itself is what needs rebuilding, not only the settle rule.
 
 Both are reverted. The remaining work is a habitat decision that belongs to the
 *walk* rather than to the row or the resident (an explicit `underground` flag
