@@ -11,6 +11,7 @@ a ``matrix.md`` with what was exercised and whether the app stayed healthy.
 
 import os
 from pathlib import Path
+import shutil
 import subprocess as sp
 import sys
 import tempfile
@@ -58,7 +59,25 @@ def grab(tag):
     global previous_image
     time.sleep(0.4)
     path = out / (tag + ".png")
-    sp.run(["scrot", "-o", "-w", win, str(path)], check=True)
+    if shutil.which("scrot"):
+        sp.run(["scrot", "-o", "-w", win, str(path)], check=True)
+    else:
+        geometry = {}
+        for line in sp.check_output(
+            ["xdotool", "getwindowgeometry", "--shell", win], text=True
+        ).splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                geometry[key.strip()] = value.strip()
+        sp.run(
+            [
+                "ffmpeg", "-loglevel", "error", "-y", "-f", "x11grab",
+                "-video_size", f"{geometry['WIDTH']}x{geometry['HEIGHT']}",
+                "-i", f"{os.environ.get('DISPLAY', ':0')}+{geometry['X']},{geometry['Y']}",
+                "-frames:v", "1", str(path),
+            ],
+            check=True,
+        )
     image = Image.open(path).convert("L").resize((320, 180))
     moved = None
     if previous_image is not None:

@@ -144,9 +144,10 @@ crossed by real load, recorded in Health as `CPU pressure · PSI some avg10 >=
 
 ### The new film
 
-`launch-assets/final/mochida-launch.mp4` — 89.5 s, 1920×1080, 60 fps, 5,370
+`launch-assets/final/mochida-launch.mp4` — 88.5 s, 1920×1080, 60 fps, 5,370
 frames, AAC 48 kHz stereo, −16.9 LUFS, −5.8 dBTP, cut from ten takes recorded on
-this build.
+this build. System Health now opens Act I (4.5 s in) instead of arriving at 0:31:
+the shots were re-ordered, no footage was re-recorded or re-timed.
 
 | Check | Result |
 | --- | --- |
@@ -154,8 +155,8 @@ this build.
 | Black segments | none |
 | Still time outside the closing card | 11.87 s, longest single hold 1.0 s |
 | Where the stills fall | Petdex, Journal and the closing card — list panels that are static by nature |
-| Threshold crossing on screen | 64 s: `CPU pressure · PSI some avg10 >= 15% for 4 scans, now 38.26%` |
-| Night and rain | 78 s: moonlit overcast, rain across the whole field |
+| Threshold crossing on screen | 63 s: `CPU pressure · PSI some avg10 >= 15% for 4 scans, now 38.26%` |
+| Night and rain | 76 s: moonlit overcast, rain across the whole field |
 | Captions | dark plate on list beats; no caption touches a heading |
 
 ### Seeded churn gates
