@@ -458,3 +458,38 @@ Collect per-frame and sampler timing with `MOCHIDA_FRAME_TIMING=1`.
 Summarize the log and window capture with `python3 scripts/pacing.py --log
 frames.log --capture take.mkv`. Each motion take is retained separately.
 Static panels and Pocket have different update cadences by design.
+
+## Post-v0.1.1 stabilization probe
+
+A matched native Wayland probe on the Arch KDE machine used a fresh profile,
+Smooth mode, the same 1280×720 configured window, no recorder and audio
+disabled. After four seconds of warm-up, it sampled application CPU and RSS
+for fourteen seconds. These are software-buffer submit intervals.
+
+| Build | p50 | p95 | p99 | CPU, one core | Median RSS |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Installed v0.1.1 | 33.333 ms | 33.382 ms | 33.732 ms | 5.64% | 25.28 MiB |
+| Stabilization candidate before the habitat carry fix | 33.333 ms | 33.361 ms | 33.490 ms | 5.07% | 25.84 MiB |
+
+The application logs timestamp successful submissions with
+`MOCHIDA_FRAME_TIMING=1`. Use `python3 scripts/pacing.py --log frames.log --skip 4`
+to reproduce the percentiles. For the continuity probe, give
+`MOCHIDA_FRAME_TRACE` a new file path and then run `python3 scripts/continuity.py
+frames.jsonl`. The continuity trace measures accepted positions and projected
+sprite rectangles. Use the PipeWire capture to measure actual presentation
+intervals and review the rendered motion.
+
+At 1920×1080, the first native capture measured 26.02 FPS with a 42 ms
+p95 interval. Submission took 0.874 ms p95, and total work exceeded the
+previous Smooth budget. The final code limits partial presentation copies
+to the damaged columns and gives Smooth 40 ms per second, while the
+Eco and Balanced budgets remain 3 and 9 ms. The scene still adapts
+to sustained work.
+
+The matching window-only NVENC village take averaged 30.0 FPS at
+33 / 34 / 34 ms (p50 / p95 / p99) with no intervals above 50 ms.
+During that take Mochida averaged 6.22% of one logical core and ended
+at 37.10 MiB RSS. The recorder used 17.45% of one logical core.
+The separate 200-second churn diagnostic used a 1288×761 window and
+measured 33 / 42 / 43 ms, with 40 intervals above 50 ms. It was used to
+find a bank-edge footprint defect that a centre-point check missed.

@@ -24,14 +24,17 @@ capture, so there is no live sound synchronization in the soundtrack.
 
 ```sh
 ffmpeg -v error -f lavfi -i color=s=1280x720:r=30 -t 2 -c:v h264_nvenc -f null -
-gst-launch-1.0 -e pipewiresrc path="$node" do-timestamp=false ! queue \
-  ! videoconvert ! video/x-raw,format=NV12 ! nvh264enc preset=p4 zerolatency=true \
+gst-launch-1.0 -e pipewiresrc target-object="$serial" do-timestamp=false \
+  stream-properties=props,node.dont-fallback=true,node.dont-reconnect=true \
+  ! video/x-raw ! queue ! videoconvert ! video/x-raw,format=NV12 ! nvh264enc preset=p4 zerolatency=true \
   ! h264parse ! matroskamux ! filesink location=take.mkv
 python3 scripts/pacing.py --log frames.log --capture take.mkv
 ```
 
-Here `node` comes from the window capture session. The KDE native workflow
-used its window UUID to open a screencast node. OBS can select the same
+The KDE workflow uses the owned window’s UUID to open a screencast node.
+Resolve its PipeWire object serial with `pw-dump`. Check that the node was
+created by KWin, confirm the recorder links to it and inspect one decoded
+frame before collecting takes. OBS can select the same
 window through the portal. [KDE window screencasting](https://api.kde.org/legacy/plasma/plasma-workspace/html/classScreencastingRequest.html)
 
 ## Edit and inspect
@@ -70,3 +73,23 @@ The export runs 88.599 seconds at 1288×760 with 2,526 video frames and a
 approximately 8 fps update cadence. The soundtrack measured −20.8 LUFS
 integrated and −9.5 dBTP. Both the selected and alternate raw takes were
 retained locally under `launch-assets/0.1.1/raw`.
+
+## v0.1.2 production
+
+The launch edit keeps the authored village and uses verified 1920×1080
+KWin window takes. Before recording, a disposable pipeline confirmed an
+active link to the requested KWin source. The capture specifies video
+caps and disables PipeWire source fallback and reconnection. App care
+sounds come from a dedicated PipeWire sink monitor and are mixed under
+Meadow at Dusk.
+
+Motion cuts use a single captured frame per output frame. Panel holds and
+Pocket retain their native presentation intervals on the 30 FPS edit
+timeline. The watch scene shows a real CPU watch crossed by a rehearsal
+process, with the corresponding Linux desktop notification checked on
+D-Bus. The historical take uses observations saved by Mochida during the
+recording sessions.
+
+The local `launch-assets/0.1.2` directory retains the approved raw takes,
+shot list, score generator and export settings. The separately retained
+qualification recording and timing report document the native churn run.

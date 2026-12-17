@@ -9,7 +9,7 @@ process.
 
 ![the village at noon](docs/valley-day.png)
 
-Mochida was built with Capy. I am a Capy Ambassador.
+Mochida was built with Capy. I am a Capy Ambassador and receive Capy Max free.
 [Read the build notes](docs/building-with-capy.md).
 
 ## what it does

@@ -244,37 +244,34 @@ impl Canvas {
         dest: &mut [u32],
         stride: usize,
         k: usize,
-        (_, y0, _, y1): (i32, i32, i32, i32),
+        (x0, y0, x1, y1): (i32, i32, i32, i32),
     ) {
+        let width = self.w as usize;
         let first = y0.max(0) as usize;
-        let last = (y1 as usize).min(self.h as usize);
-        let start = first * self.w as usize;
-        if first >= last || start >= self.data.len() || dest.is_empty() {
+        let last = y1.clamp(0, self.h) as usize;
+        let left = x0.clamp(0, self.w) as usize;
+        let right = x1.clamp(0, self.w) as usize;
+        let x = left * k;
+        let end = (right * k).min(stride);
+        if first >= last || x >= end {
             return;
         }
-        let source = &self.data[start..(last * self.w as usize).min(self.data.len())];
-        // A canvas is rounded up to the window when it is scaled down, so the
-        // band may reach past the presented buffer: the destination is clipped
-        // here, a row at a time, while every source row still gets its pixels.
+        let source = &self.data[first * width..last * width];
         let offset = (first * k * stride).min(dest.len());
-        let target = &mut dest[offset..];
         for (src, rows) in source
-            .chunks_exact(self.w as usize)
-            .zip(target.chunks_mut(stride * k))
+            .chunks_exact(width)
+            .zip(dest[offset..].chunks_mut(stride * k))
         {
             let visible = rows.len().min(stride);
-            let Some((top, rest)) = rows.split_at_mut_checked(visible) else {
-                break;
-            };
-            let src = &src[..visible.min(src.len())];
-            if visible < stride {
-                for (d, c) in top.chunks_mut(k).zip(src) {
-                    d.fill(*c)
-                }
+            let (top, rest) = rows.split_at_mut(visible);
+            let end = end.min(visible);
+            if x >= end {
                 break;
             }
+            let top = &mut top[x..end];
+            let src = &src[left..right];
             match k {
-                1 => top.copy_from_slice(src),
+                1 => top.copy_from_slice(&src[..top.len()]),
                 2 => stretch::<2>(src, top),
                 3 => stretch::<3>(src, top),
                 4 => stretch::<4>(src, top),
@@ -285,7 +282,7 @@ impl Canvas {
                 }
             }
             for line in rest.chunks_exact_mut(stride) {
-                line.copy_from_slice(top)
+                line[x..end].copy_from_slice(top);
             }
         }
     }
@@ -435,6 +432,28 @@ mod tests {
             [7, 7, 7, 7, 7, 7, 7, 7, 7, 0],
             "every row that has a source is written, and nothing past the buffer"
         );
+    }
+
+    #[test]
+    fn a_band_updates_only_the_damaged_columns() {
+        let mut canvas = Canvas::new(4, 3);
+        canvas.data = (1..=12).collect();
+        for scale in 1..=4 {
+            let stride = 4 * scale - 1;
+            let mut dest = vec![0; stride * scale * 3];
+            canvas.expand_band(&mut dest, stride, scale, (1, 1, 4, 2));
+            for (i, &pixel) in dest.iter().enumerate() {
+                let (x, y) = (i % stride / scale, i / stride / scale);
+                assert_eq!(
+                    pixel,
+                    if y == 1 && x >= 1 {
+                        canvas.data[4 + x]
+                    } else {
+                        0
+                    }
+                );
+            }
+        }
     }
 
     #[test]

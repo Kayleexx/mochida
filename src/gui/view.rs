@@ -548,6 +548,34 @@ impl Stage {
         art::sprite(p.kind, seed, frame, sleep, mood)
     }
 
+    fn bridge_foreground(&self, b: &mut Canvas, a: &crate::world::Actor) {
+        use crate::terrain::{BRIDGE_HALF, BRIDGE_X, BRIDGE_Y, W, front_rail, on_bridge};
+        let foot = a.ground.1 + a.size / 3;
+        if a.kind == 8 || !on_bridge(a.ground.0, foot) {
+            return;
+        }
+        let (ox, oy, z, mx, my) = self.view;
+        let half = (a.size + 1) / 2;
+        for wy in (a.y - half).max(BRIDGE_Y - 7)..=(a.y + half).min(BRIDGE_Y + 26) {
+            for wx in (a.x - half).max(BRIDGE_X - BRIDGE_HALF - 1)
+                ..=(a.x + half).min(BRIDGE_X + BRIDGE_HALF + 1)
+            {
+                if front_rail(wx, wy) {
+                    let index = (wy * W + wx) as usize;
+                    let pixel = self.land[index];
+                    let pixel = self.previous_land.as_ref().map_or(pixel, |(old, start)| {
+                        twilight(
+                            old[index],
+                            pixel,
+                            (start.elapsed().as_millis() / 75).min(16) as u32,
+                        )
+                    });
+                    b.fill((wx - ox) * z + mx, (wy - oy) * z + my, z, z, pixel);
+                }
+            }
+        }
+    }
+
     fn field(&mut self, b: &mut Canvas, ms: u64) {
         self.refresh_lookup();
         let z = self.zoom;
@@ -639,7 +667,20 @@ impl Stage {
         self.landmarks(b, (mx - ox * z, my - oy * z), z);
         let walk = std::time::Instant::now();
         let actors = self.world.display(ms, fixed);
-        crate::world::trace_frame(ms, &actors, self.historical());
+        let (replay, field) = (self.historical(), self.tab == Tab::Field || self.zen);
+        let clip = [0, 25, b.w, b.h - 24];
+        if let Some(trace) = &mut self.trace {
+            trace.begin(trace::Scene {
+                ms,
+                sample: &self.sample,
+                replay,
+                fixed,
+                field,
+                initialized: self.world.initialized(),
+                view: self.view,
+                clip,
+            });
+        }
         self.part(2, walk);
         self.visible = 0;
         let mut tip = None;
@@ -650,6 +691,9 @@ impl Stage {
             let l = x - size / 2;
             let t = y - size / 2;
             if l + size < 0 || l >= b.w || t + size < 25 || t > b.h - 24 {
+                if let Some(trace) = &mut self.trace {
+                    trace.actor(a, [l, t, size], None, clip, field);
+                }
                 continue;
             }
             self.visible += 1;
@@ -706,6 +750,10 @@ impl Stage {
                 crate::ambience::pose(a, &mut pixels, ms)
             }
             b.stamp(l, t, size, &pixels);
+            self.bridge_foreground(b, a);
+            if let Some(trace) = &mut self.trace {
+                trace.actor(a, [l, t, size], Some(&pixels), clip, field);
+            }
             if let Some(p) = p.filter(|p| a.kind != 8 && !p.stale) {
                 if let Some(color) = world::accessory(p) {
                     b.fill(x - 3, t + size / 4, 6, 3, INK);

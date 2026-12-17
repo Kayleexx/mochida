@@ -71,6 +71,22 @@ The new production used short KWin PipeWire window takes and an RTX 5050
 NVENC H.264 capture. The edit keeps the captured timestamps, genuine history
 playback and original music. [Capture and verification](launch-video.md)
 
+## Stabilization after v0.1.1
+
+Codex found that incomplete samples could remove visible residents and
+that the pointer could use a planned position instead of the displayed
+sprite. Partial enumerations now hold the visible membership. Farewells
+require absence from a complete sample and start at the displayed pose.
+The bridge and house outlines share their authored coordinates with
+navigation. The original sprite artwork, placement anchors and animation
+poses still define the village. Creature placement now checks ground
+contact against the river, bridge and fences. Arrivals and departures
+keep their identities, use bounded movement and reserve separate exit lanes.
+
+The continuity verifier reads timestamped buffer submissions, including the
+accepted positions, camera transforms and sprite stamps. A native
+PipeWire capture is needed to verify compositor presentation and audio.
+
 ## Reproduce locally
 
 Install the Linux build prerequisites from the README. Add `--offline` to
