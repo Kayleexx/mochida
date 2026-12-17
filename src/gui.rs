@@ -662,6 +662,7 @@ impl App {
         if !self.compact && !self.ui.resting && !self.ui.cfg.reduced_motion && !self.ui.historical()
         {
             self.ui.world.simulate(scene_ms);
+            self.ui.update_care(scene_ms);
         }
         let simulation = sim_start.elapsed().as_micros();
         self.canvas.next_frame();
@@ -1446,6 +1447,9 @@ fn initial_stage(cfg: Config, data: PathBuf, companion: bool, silent: bool) -> R
         previous_land: None,
         sprites: std::collections::HashMap::new(),
         land_key: None,
+        land_weather: None,
+        chrome_from: i32::MAX,
+
         trace: trace::Presented::open(),
         left_village: None,
         noted_slow: None,
@@ -1744,9 +1748,10 @@ pub(super) struct Village {
     treats: Vec<crate::behaviour::Prop>,
     toys: Vec<crate::behaviour::Prop>,
     motes: Vec<crate::behaviour::Mote>,
-    gather: Option<(Instant, (i32, i32), Vec<Id>)>,
+    gather: Option<(Instant, (i32, i32), usize)>,
     aim: Option<(i32, i32)>,
     popover: bool,
+    notice: bool,
     next: u64,
 }
 
@@ -1761,6 +1766,7 @@ impl Default for Village {
             gather: None,
             aim: None,
             popover: false,
+            notice: false,
             next: 1,
         }
     }
@@ -1833,6 +1839,11 @@ struct Stage {
     workers: Workers,
     cfg: Config,
     land: Vec<u32>,
+    land_weather: Option<String>,
+    /// Canvas row where the bottom chrome (navigation bar, care popover and
+    /// notice band) begins. Care aimed below it belongs to the panel.
+    chrome_from: i32,
+
     hits: Vec<Hit>,
     input: input::Input,
     browser: context::Browser,
@@ -1928,6 +1939,7 @@ impl Stage {
         self.request(Job::Save(Box::new(self.cfg.clone())))
     }
     fn alert(&mut self, text: impl Into<String>) {
+        self.village.notice = false;
         self.notice = text.into();
         self.quiet = false;
         self.until = Instant::now() + Duration::from_secs(4)
@@ -1936,6 +1948,7 @@ impl Stage {
     /// Say something small in the header instead of a toast over the meadow:
     /// frame pacing notices should not cover the village they are about.
     fn alert_quiet(&mut self, text: impl Into<String>) {
+        self.village.notice = false;
         self.notice = text.into();
         self.quiet = true;
         self.until = Instant::now() + Duration::from_secs(4)
@@ -2511,7 +2524,12 @@ impl Stage {
             return;
         }
         self.typing = false;
-        self.alert(tool.hint());
+        self.care_notice(tool.hint());
+    }
+
+    fn care_notice(&mut self, text: impl Into<String>) {
+        self.alert(text);
+        self.village.notice = true;
     }
 
     /// The pointer in landscape coordinates, with no memory of earlier aims.
@@ -2529,8 +2547,34 @@ impl Stage {
 
     /// Where care lands: the point under the pointer while it is over the
     /// meadow, otherwise the last meadow point the pointer was over.
+    /// True while the pointer rests on a control drawn over the village, such
+    /// as the care popover or the navigation bar.
+    fn over_ui(&self) -> bool {
+        if self.cursor.1 >= self.chrome_from {
+            return true;
+        }
+        self.hits.iter().any(|h| {
+            h.contains(self.cursor)
+                && matches!(
+                    h.action,
+                    Action::Care(_)
+                        | Action::Idle
+                        | Action::Open(_)
+                        | Action::Key(_)
+                        | Action::Save
+                        | Action::Watch(_)
+                        | Action::WatchPressure
+                        | Action::Metric(_)
+                )
+        })
+    }
     fn world_cursor(&self) -> Option<(i32, i32)> {
+        // The care popover sits over the meadow, so the point under its buttons
+        // is not where the caretaker was looking: fall back to the last open
+        // meadow aim rather than dropping a treat behind the panel.
+        let over_ui = self.over_ui();
         self.pointer_landscape()
+            .filter(|_| !over_ui)
             .filter(|at| meadow(*at))
             .or(self.village.aim)
     }
@@ -2557,30 +2601,12 @@ impl Stage {
                 .pets
                 .retain(|_, at| now.duration_since(*at) < Duration::from_secs(8));
         }
-        self.village.pets.insert(key, now);
         let ms = self.ms();
-        let at = self
-            .world
-            .cosmetic(ms, self.cfg.reduced_motion, id)
-            .unwrap_or((0, 0));
-        self.world.react(id, 1, ms, 1_800);
-        // It comes to the hand that pets it rather than only smiling from where
-        // it happened to stand.
-        if let Some(aim) = self.pointer_landscape() {
-            self.world.gather(&[id], aim, ms);
-        }
-        for n in 0..2u64 {
-            crate::behaviour::push_mote(
-                &mut self.village.motes,
-                crate::behaviour::Mote {
-                    x: at.0 + (n as i32 - 1) * 5 + 2,
-                    y: at.1 - 12,
-                    born: ms + n * 90,
-                    seed: key ^ n,
-                },
-                ms,
-            );
-        }
+        let Some(anchor) = self.world.pet(id, ms) else {
+            return self.alert("That resident is busy or out of reach.");
+        };
+        self.village.pets.insert(key, now);
+        self.care_hearts(anchor, ms, key);
         self.invalidate();
         #[cfg(feature = "audio")]
         self.audio.cue(0);
@@ -2590,7 +2616,74 @@ impl Stage {
             .iter()
             .find(|p| p.id == id)
             .map_or("friend".to_string(), |p| self.label_of(p));
-        self.alert(mascot_line(key, &name, Note::Friend));
+        self.care_notice(mascot_line(key, &name, Note::Friend));
+    }
+
+    fn care_hearts(&mut self, anchor: (Id, u64), ms: u64, seed: u64) {
+        for n in 0..2u64 {
+            crate::behaviour::push_mote(
+                &mut self.village.motes,
+                crate::behaviour::Mote {
+                    anchor,
+                    x: n as i32 * 15 - 7,
+                    y: 0,
+                    born: ms + n * 210,
+                    seed: seed ^ n,
+                },
+                ms,
+            );
+        }
+    }
+
+    fn invite_care(&mut self, kind: world::CareKind, token: u64, at: (i32, i32), ms: u64) -> usize {
+        if self.cfg.reduced_motion {
+            return 0;
+        }
+        self.world.invite(kind, token, at, ms, |id| {
+            self.sample.procs.iter().any(|p| p.id == id && !p.stale)
+        })
+    }
+
+    /// Consume contact results outside paint. An unrelated sprite passing
+    /// through the prop cannot eat it or move it.
+    fn update_care(&mut self, ms: u64) {
+        use world::CareKind::{Ball, Treat};
+        let mut eaten = None;
+        self.village.treats.retain(|prop| {
+            if let Some((id, body, _)) = self.world.care_contact(Treat, prop.id) {
+                eaten = Some(((id, body), prop.id));
+                false
+            } else {
+                ms < prop.until && (!prop.claimed || self.world.care_pending(Treat, prop.id))
+            }
+        });
+        if let Some((anchor, seed)) = eaten {
+            self.care_hearts(anchor, ms, seed);
+            self.care_notice("A resident ate the treat.");
+        }
+        let mut played = None;
+        self.village.toys.retain_mut(|toy| {
+            if let Some((id, body, from)) = self.world.care_contact(Ball, toy.id) {
+                let start = (toy.x, toy.y);
+                let direction = if from.0 <= toy.x { 1 } else { -1 };
+                toy.roll = [direction * 30, -direction * 25, direction * 15]
+                    .into_iter()
+                    .find(|dx| {
+                        crate::terrain::reachable(start, (toy.x + dx, toy.y))
+                            && (0..crate::terrain::W).contains(&(toy.x + dx))
+                    })
+                    .unwrap_or(0);
+                toy.x += toy.roll;
+                toy.born = ms;
+                toy.claimed = false;
+                played = Some(((id, body), toy.id));
+            }
+            ms < toy.until && (!toy.claimed || self.world.care_pending(Ball, toy.id))
+        });
+        if let Some((anchor, seed)) = played {
+            self.care_hearts(anchor, ms, seed);
+            self.care_notice("A resident played with the ball.");
+        }
     }
 
     fn drop_treat(&mut self) {
@@ -2607,37 +2700,20 @@ impl Stage {
         }
         let id = self.village.next;
         self.village.next += 1;
+        let claimed = self.invite_care(world::CareKind::Treat, id, (x, y), ms) > 0;
         self.village.treats.push(crate::behaviour::Prop {
             id,
             x,
             y,
             born: ms,
             until: ms + crate::behaviour::TREAT_MS,
+            claimed,
+            roll: 0,
         });
-        let near: Vec<Id> = self
-            .sample
-            .procs
-            .iter()
-            .filter(|p| !p.stale)
-            .filter_map(|p| {
-                let reduced = self.cfg.reduced_motion;
-                self.world
-                    .cosmetic(self.ms(), reduced, p.id)
-                    .map(|at| (p.id, at))
-            })
-            .filter(|(_, at)| crate::behaviour::near(*at, (x, y), 130))
-            .take(3)
-            .map(|(id, _)| id)
-            .collect();
-        for id in &near {
-            self.world.react(*id, 2, ms, 3_600);
-        }
-        // They walk to the treat and eat it where it lies.
-        self.world.gather(&near, (x, y), ms);
         self.invalidate();
         #[cfg(feature = "audio")]
         self.audio.cue(1);
-        self.alert("Placed a treat. Residents may nibble it.");
+        self.care_notice("Placed a treat.");
     }
 
     fn place_toy(&mut self) {
@@ -2650,47 +2726,37 @@ impl Stage {
         let ms = self.ms();
         crate::behaviour::expire(&mut self.village.toys, ms);
         let at = (x, y);
-        if let Some(toy) = self.village.toys.first_mut() {
-            toy.x = at.0;
-            toy.y = at.1;
-            toy.until = ms + crate::behaviour::TOY_MS;
-            self.invalidate();
-            #[cfg(feature = "audio")]
-            self.audio.cue(2);
-            return self.alert("Moved the ball.");
+        let old = self.village.toys.pop();
+        if let Some(toy) = old {
+            self.world.cancel_care(world::CareKind::Ball, toy.id, ms);
         }
-        let id = self.village.next;
-        self.village.next += 1;
+        let id = old.map_or_else(
+            || {
+                let id = self.village.next;
+                self.village.next += 1;
+                id
+            },
+            |toy| toy.id,
+        );
+        let claimed = self.invite_care(world::CareKind::Ball, id, at, ms) > 0;
         self.village.toys.push(crate::behaviour::Prop {
             id,
-            x: at.0,
-            y: at.1,
+            x,
+            y,
             born: ms,
             until: ms + crate::behaviour::TOY_MS,
+            claimed,
+            roll: 0,
         });
-        let playful: Vec<Id> = self
-            .sample
-            .procs
-            .iter()
-            .filter(|p| !p.stale)
-            .filter_map(|p| {
-                let reduced = self.cfg.reduced_motion;
-                self.world
-                    .cosmetic(ms, reduced, p.id)
-                    .map(|pos| (p.id, pos))
-            })
-            .filter(|(_, pos)| crate::behaviour::near(*pos, at, 150))
-            .take(3)
-            .map(|(id, _)| id)
-            .collect();
-        for id in &playful {
-            self.world.react(*id, 1, ms, 3_600);
-        }
-        self.world.gather(&playful, at, ms);
+        let moved = old.is_some();
         self.invalidate();
         #[cfg(feature = "audio")]
         self.audio.cue(2);
-        self.alert("Put down the ball.");
+        self.care_notice(if moved {
+            "Moved the ball."
+        } else {
+            "Put down the ball."
+        });
     }
 
     fn ring_bell(&mut self) {
@@ -2706,36 +2772,19 @@ impl Stage {
         {
             return self.alert("The bell is still echoing.");
         }
-        let center = self.world_cursor().unwrap_or((0, 0));
-        let at = center;
-        let mut near: Vec<(Id, i32)> = self
-            .sample
-            .procs
-            .iter()
-            .filter(|p| !p.stale)
-            .filter_map(|p| {
-                let reduced = self.cfg.reduced_motion;
-                self.world
-                    .cosmetic(ms, reduced, p.id)
-                    .map(|pos| (p.id, pos))
-            })
-            .map(|(id, pos)| (id, (pos.0 - at.0).abs() + (pos.1 - at.1).abs() * 2))
-            .filter(|(_, distance)| *distance <= 320)
-            .collect();
-        near.sort_unstable_by_key(|(_, distance)| *distance);
-        let ids: Vec<Id> = near.into_iter().take(6).map(|(id, _)| id).collect();
-        if ids.is_empty() {
-            return self.alert("Nobody is close enough to hear the bell.");
-        }
-        self.world.gather(&ids, at, ms);
-        for id in &ids {
-            self.world.react(*id, 1, ms, 2_000);
-        }
-        self.village.gather = Some((Instant::now(), at, ids));
+        let Some(at) = self.world_cursor() else {
+            return self.alert("Point at the meadow first.");
+        };
+        let count = self.invite_care(world::CareKind::Bell, 0, at, ms);
+        self.village.gather = Some((Instant::now(), at, count));
         self.invalidate();
         #[cfg(feature = "audio")]
         self.audio.cue(3);
-        self.alert("You rang the bell. A few residents wander over.");
+        self.care_notice(if count == 0 {
+            "You rang the bell."
+        } else {
+            "You rang the bell. A few residents wander over."
+        });
     }
 
     fn escape(&mut self) {
@@ -2747,6 +2796,7 @@ impl Stage {
         }
         if self.village.popover {
             self.village.popover = false;
+            self.village.tool = Tool::Inspect;
             return;
         }
         if self.browser.menu.take().is_some() {
@@ -2790,16 +2840,19 @@ impl Stage {
             }
             Action::Care(1) => {
                 self.village.popover = false;
+                self.village.tool = Tool::Inspect;
                 self.open(Tab::Field);
                 self.drop_treat()
             }
             Action::Care(2) => {
                 self.village.popover = false;
+                self.village.tool = Tool::Inspect;
                 self.open(Tab::Field);
                 self.place_toy()
             }
             Action::Care(3) => {
                 self.village.popover = false;
+                self.village.tool = Tool::Inspect;
                 self.open(Tab::Field);
                 self.ring_bell()
             }
@@ -2879,6 +2932,9 @@ impl Stage {
             }
             'o' if self.tab == Tab::Field => {
                 self.village.popover = !self.village.popover;
+                if !self.village.popover {
+                    self.village.tool = Tool::Inspect;
+                }
                 self.zen = false;
                 self.invalidate()
             }
@@ -3042,6 +3098,7 @@ impl Stage {
             }
             'n' => {
                 self.cfg.night = !self.cfg.night;
+                self.land_weather = None;
                 let old = std::mem::replace(&mut self.land, art::landscape(self.cfg.night));
                 self.previous_land =
                     (!self.cfg.reduced_motion && !self.cfg.low_power && !self.replay)

@@ -66,6 +66,7 @@ pub fn decorate(
     ms: u64,
     night: bool,
     weather: Option<&str>,
+    detail: bool,
 ) {
     let mut field = Field {
         canvas: b,
@@ -74,97 +75,101 @@ pub fn decorate(
     };
     let t = (ms / 110 % 1_000_000) as i32;
     let glint = if night { 0x85acda } else { 0xd8ffef };
-    for (x, y) in [
-        (505, 268),
-        (538, 281),
-        (575, 295),
-        (548, 307),
-        (564, 316),
-        (544, 325),
-        (609, 375),
-        (628, 384),
-        (602, 394),
-        (629, 400),
-        (652, 407),
-        (681, 415),
-        (704, 421),
-    ] {
-        let cycle = (t + x) % 18;
-        let w = (9 - cycle).abs();
-        let left = x + cycle / 3 - w / 2;
-        field.mark(left, y, w, 1, glint);
-        field.mark(left + 4, y + 2, w / 2, 1, glint);
-    }
-    let windy = weather == Some("Wind");
-    let leaf = if night { 0x729b96 } else { 0xd0e874 };
-    for (x, y) in [
-        (535, 317),
-        (527, 329),
-        (579, 384),
-        (574, 391),
-        (586, 404),
-        (626, 418),
-        (654, 378),
-        (658, 393),
-        (223, 370),
-        (334, 346),
-        (401, 366),
-        (486, 391),
-        (698, 370),
-        (814, 403),
-    ] {
-        let dx = sway(t + x / 8, if windy { 4 } else { 2 });
-        for i in 0..3 {
-            field.mark(x + i * 3 + dx / 2, y - 3 + i, 1, 3, leaf);
-            field.mark(x + i * 3 + dx, y - 5 + i, 2, 2, leaf);
-        }
-    }
-    if night {
+    if detail {
         for (x, y) in [
-            (230, 296),
-            (524, 353),
-            (650, 347),
-            (774, 312),
-            (849, 349),
-            (923, 349),
+            (505, 268),
+            (538, 281),
+            (575, 295),
+            (548, 307),
+            (564, 316),
+            (544, 325),
+            (609, 375),
+            (628, 384),
+            (602, 394),
+            (629, 400),
+            (652, 407),
+            (681, 415),
+            (704, 421),
         ] {
-            field.glow(x, y, (12, 12), 0xffba56, 62 + sway(t + x, 24));
-            field.mark(x - 2, y - 1, 2, 3, 0xffed9a);
+            let cycle = (t + x) % 18;
+            let w = (9 - cycle).abs();
+            let left = x + cycle / 3 - w / 2;
+            field.mark(left, y, w, 1, glint);
+            field.mark(left + 4, y + 2, w / 2, 1, glint);
         }
-        for i in 0..14 {
-            let x = 22 + (i * 197) % 910 + sway(t / 2 + i * 5, 9);
-            let y = 266 + (i * i * 43) % 146 + sway(t / 3 + i * 7, 6);
-            let pulse = sway(t + i * 7, 65);
-            field.glow(x, y, (5, 5), 0xffdf56, 80 + pulse);
-            if pulse > -30 {
-                field.mark(x, y, 2, 1, 0xfffbbb);
+        let windy = weather == Some("Wind");
+        let leaf = if night { 0x729b96 } else { 0xd0e874 };
+        for (x, y) in [
+            (535, 317),
+            (527, 329),
+            (579, 384),
+            (574, 391),
+            (586, 404),
+            (626, 418),
+            (654, 378),
+            (658, 393),
+            (223, 370),
+            (334, 346),
+            (401, 366),
+            (486, 391),
+            (698, 370),
+            (814, 403),
+        ] {
+            let dx = sway(t + x / 8, if windy { 4 } else { 2 });
+            for i in 0..3 {
+                field.mark(x + i * 3 + dx / 2, y - 3 + i, 1, 3, leaf);
+                field.mark(x + i * 3 + dx, y - 5 + i, 2, 2, leaf);
             }
         }
-    } else {
-        for i in 0..22 {
-            let age = (t + i * 47) % 201;
-            let x = (i * 173 + age * if windy { 3 } else { 1 } + sway(t / 2 + i, 6)) % 960;
-            let y = 124 + (i * 73) % 98 + age;
-            field.mark(x, y, 2, 1, 0xffadc1);
-            field.mark(x + 1, y + 1, 1 + (age / 4) % 2, 1, 0xffe1d9);
+        if night {
+            for (x, y) in [
+                (230, 296),
+                (524, 353),
+                (650, 347),
+                (774, 312),
+                (849, 349),
+                (923, 349),
+            ] {
+                field.glow(x, y, (12, 12), 0xffba56, 62 + sway(t + x, 24));
+                field.mark(x - 2, y - 1, 2, 3, 0xffed9a);
+            }
+            for i in 0..14 {
+                let x = 22 + (i * 197) % 910 + sway(t / 2 + i * 5, 9);
+                let y = 266 + (i * i * 43) % 146 + sway(t / 3 + i * 7, 6);
+                let pulse = sway(t + i * 7, 65);
+                field.glow(x, y, (5, 5), 0xffdf56, 80 + pulse);
+                if pulse > -30 {
+                    field.mark(x, y, 2, 1, 0xfffbbb);
+                }
+            }
+        } else {
+            for i in 0..22 {
+                let age = (t + i * 47) % 201;
+                let x = (i * 173 + age * if windy { 3 } else { 1 } + sway(t / 2 + i, 6)) % 960;
+                let y = 124 + (i * 73) % 98 + age;
+                field.mark(x, y, 2, 1, 0xffadc1);
+                field.mark(x + 1, y + 1, 1 + (age / 4) % 2, 1, 0xffe1d9);
+            }
         }
     }
     let tick = (ms / 40 % 1_000_000) as i32;
     match weather {
         Some("Rain") => {
-            for i in 0..120 {
+            for i in 0..240 {
                 let x = (i * 223 + tick) % 960;
                 let y = (i * i * 41 + tick * 6) % 422;
-                let c = if night { 0x839ec5 } else { 0xbddcea };
-                field.mark(x, y, 1, 3, c);
-                field.mark(x + 1, y + 3, 1, 3, c);
+                // The sky is pale, so daylight rain has to be darker than it
+                // is bright to read as rain at all.
+                let c = if night { 0x9fb7d8 } else { 0x7d9fc4 };
+                field.mark(x, y, 1, 4, c);
+                field.mark(x + 1, y + 4, 1, 3, c);
             }
         }
         Some("Wind") => {
             for i in 0..36 {
                 let x = (i * 151 + tick * 4) % 960;
                 let y = 95 + (i * i * 19) % 310 + sway(t + i, 3);
-                let c = if night { 0x95accb } else { 0xfff4d7 };
+                let c = if night { 0xa9bed8 } else { 0xc9ac86 };
                 field.mark(x, y, 8 + i % 9, 1, c);
                 field.mark(x - 5, y + 1, 4, 1, c);
             }
@@ -173,8 +178,8 @@ pub fn decorate(
             for i in 0..23 {
                 let x = (i * 173 + tick / 2) % 1200 - 120;
                 let y = 180 + (i * i * 47) % 209 + sway(t / 3 + i, 3);
-                field.glow(x, y, (68 + i % 4 * 13, 7 + i % 6), 0xd7e5e4, 54);
-                field.glow(x + 19, y - 6, (38, 9), 0xd7e5e4, 27);
+                field.glow(x, y, (68 + i % 4 * 13, 7 + i % 6), 0xcfdcdd, 86);
+                field.glow(x + 19, y - 6, (38, 9), 0xcfdcdd, 44);
             }
         }
         _ => {}
@@ -224,12 +229,59 @@ mod tests {
     };
 
     #[test]
+    fn every_weather_reads_in_daylight_and_at_night() {
+        for night in [false, true] {
+            for weather in ["Rain", "Wind", "Fog"] {
+                for zoom in [1, 2] {
+                    let mut clear = Canvas::new(960, 430);
+                    let mut sky = Canvas::new(960, 430);
+                    decorate(&mut clear, (0, 0), zoom, 7300, night, None, true);
+                    decorate(&mut sky, (0, 0), zoom, 7300, night, Some(weather), true);
+                    let changed = clear
+                        .data
+                        .iter()
+                        .zip(&sky.data)
+                        .filter(|(a, b)| {
+                            let (a, b) = (*a, *b);
+                            let d = |shift: u32| a >> shift & 255;
+                            let e = |shift: u32| b >> shift & 255;
+                            (d(0) as i32 - e(0) as i32).abs()
+                                + (d(8) as i32 - e(8) as i32).abs()
+                                + (d(16) as i32 - e(16) as i32).abs()
+                                > 24
+                        })
+                        .count();
+                    assert!(
+                        changed > 150,
+                        "{weather} at zoom {zoom} night {night} only changed {changed} pixels"
+                    );
+                    // A failing contrast reading is only debuggable next to the
+                    // picture, so set MOCHIDA_WEATHER_SHOTS to keep them.
+                    if let Some(dir) = std::env::var_os("MOCHIDA_WEATHER_SHOTS") {
+                        let name = format!(
+                            "{}-{}-z{zoom}.ppm",
+                            weather.to_lowercase(),
+                            if night { "night" } else { "day" }
+                        );
+                        let mut ppm = format!("P6\n{} {}\n255\n", sky.w, sky.h).into_bytes();
+                        for c in &sky.data {
+                            ppm.extend_from_slice(&[(c >> 16) as u8, (c >> 8) as u8, *c as u8]);
+                        }
+                        std::fs::create_dir_all(&dir).ok();
+                        std::fs::write(std::path::Path::new(&dir).join(name), ppm).ok();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn effects_are_world_anchored_and_clip_at_zoom() {
         for weather in [None, Some("Wind"), Some("Fog"), Some("Rain")] {
             let mut full = Canvas::new(1920, 1080);
             let mut crop = Canvas::new(263, 175);
-            decorate(&mut full, (0, 0), 2, 7100, true, weather);
-            decorate(&mut crop, (-991, -633), 2, 7100, true, weather);
+            decorate(&mut full, (0, 0), 2, 7100, true, weather, true);
+            decorate(&mut crop, (-991, -633), 2, 7100, true, weather, true);
             assert!(crop.data.iter().any(|&c| c != 0));
             for (i, row) in crop.data.chunks_exact(crop.w as usize).enumerate() {
                 let start = (i + 633) * 1920 + 991;
@@ -242,7 +294,7 @@ mod tests {
     fn pressure_is_opt_in_and_caves_are_sheltered() {
         let render = |weather| {
             let mut b = Canvas::new(960, 540);
-            decorate(&mut b, (0, 0), 1, u64::MAX, false, weather);
+            decorate(&mut b, (0, 0), 1, u64::MAX, false, weather, true);
             assert!(b.data[430 * 960..].iter().all(|&c| c == 0));
             b.data
         };

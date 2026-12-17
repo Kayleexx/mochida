@@ -81,6 +81,45 @@ pub struct Actor {
     pub members: Vec<Id>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CareKind {
+    Pet,
+    Treat,
+    Ball,
+    Bell,
+}
+
+impl CareKind {
+    fn arrival(self) -> &'static str {
+        match self {
+            Self::Pet => "care: pet",
+            Self::Treat => "care: treat ate",
+            Self::Ball => "care: ball played",
+            Self::Bell => "care: bell arrived",
+        }
+    }
+
+    fn reaction(self) -> (u8, u64) {
+        match self {
+            Self::Pet => (1, 950),
+            Self::Treat => (2, 1_300),
+            Self::Ball => (3, 950),
+            Self::Bell => (1, 1_150),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Care {
+    kind: CareKind,
+    token: u64,
+    until: u64,
+    arrived: bool,
+    reported: bool,
+    walked: u32,
+    replanned: bool,
+}
+
 #[derive(Clone)]
 struct Resident {
     /// A body's own identity, kept across every change of the process or face
@@ -102,6 +141,7 @@ struct Resident {
     /// Set when a prior frame showed the body at the edge of the village.
     exit_seen: bool,
     mind: Mind,
+    care: Option<Care>,
     /// Where the body was actually drawn last, so the next frame can only be a
     /// walking step away: nothing ever snaps across the meadow.
     at: Option<(i32, i32)>,
@@ -135,6 +175,8 @@ pub struct World {
     simulated: u64,
     /// Bodies reused from the last update, so a face change is not a new body.
     carried: HashSet<Id>,
+    /// Why each body left the picture, for the trace: (ms, body, reason).
+    events: Vec<(u64, u64, &'static str)>,
     spirits: VecDeque<(u64, Actor)>,
 }
 
@@ -613,6 +655,7 @@ impl Resident {
             slot: None,
             at: None,
             travel_fraction: 0.0,
+            care: None,
             nudge: (0, 0),
             personality: Personality::of(seed),
         }
@@ -665,6 +708,7 @@ impl Resident {
 
     /// Wait for an exit at the last drawn position.
     fn queue_departure(&mut self, ms: u64) {
+        self.care = None;
         let from = self.drawn(ms);
         self.life = Life::Departing;
         self.actor.x = from.0;
@@ -704,7 +748,9 @@ impl Resident {
     /// reaction, whatever process now stands behind it: a sample is not a
     /// reason to teleport a resident or restart its routine.
     fn carry(&mut self, prev: &Self) {
+        self.actor.seed = prev.actor.seed;
         self.mind = prev.mind;
+        self.care = prev.care;
         self.home = prev.home;
         self.personality = prev.personality;
         self.life = prev.life;
@@ -713,6 +759,7 @@ impl Resident {
         self.travel_fraction = prev.travel_fraction;
         self.waypoints.clone_from(&prev.waypoints);
         self.last_progress = prev.last_progress;
+        self.exit_seen = prev.exit_seen;
         self.slot = prev.slot;
         self.band = prev.band;
         self.actor.mood = prev.actor.mood;
@@ -810,15 +857,77 @@ impl Resident {
         16.0 + 20.0 * self.speed()
     }
 
+    fn start_care(
+        &mut self,
+        kind: CareKind,
+        token: u64,
+        target: (i32, i32),
+        now: u64,
+        route: Vec<(i32, i32)>,
+    ) {
+        let from = self.drawn(now);
+        self.at = Some(from);
+        self.nudge = (0, 0);
+        self.travel_fraction = 0.0;
+        self.waypoints = route.into();
+        self.last_progress = now;
+        self.slot = Some(target);
+        self.mind = Mind::settled(self.actor.seed, from, now);
+        self.mind.routine = Routine::Greet;
+        self.mind.target = Some(target);
+        self.mind.pace = 56.0;
+        self.mind.until = now + behaviour::walk_ms(from, target, self.mind.pace);
+        self.mind.next = u64::MAX;
+        self.care = Some(Care {
+            kind,
+            token,
+            until: now + 5_500,
+            arrived: false,
+            reported: false,
+            walked: 0,
+            replanned: false,
+        });
+    }
+
+    fn finish_care(&mut self, ms: u64) {
+        let at = self.drawn(ms);
+        self.care = None;
+        self.waypoints.clear();
+        self.nudge = (0, 0);
+        self.mind = Mind::settled(self.actor.seed, at, ms);
+        self.mind.next = ms + 350;
+        self.slot = Some(at);
+    }
+
+    fn reach_care(&mut self, ms: u64, at: (i32, i32)) -> Option<&'static str> {
+        let care = self.care.as_mut()?;
+        if care.arrived {
+            return None;
+        }
+        care.arrived = true;
+        let (mood, duration) = care.kind.reaction();
+        care.until = ms + duration;
+        self.mind.from = at;
+        self.mind.target = None;
+        self.mind.until = ms;
+        self.mind.react(mood, ms, duration);
+        Some(care.kind.arrival())
+    }
+
     fn phase_at(&self, elapsed: u64) -> f32 {
         (self.phase + elapsed as f32 * 0.001 * self.speed()).fract()
     }
 
     fn display_pose(&self, elapsed: u64, ms: u64) -> (i32, i32) {
         let (x, y) = self.drawn(ms);
-        let phase = self.phase_at(elapsed);
+        let phase = self.care.map_or_else(
+            || self.phase_at(elapsed),
+            |care| (care.walked % 16) as f32 / 16.0,
+        );
         let wave = (phase - 0.5).abs() * 4.0 - 1.0;
         let bob = match self.state {
+            _ if self.care.is_some_and(|care| care.arrived) => 0,
+            _ if self.care.is_some() => -(wave.abs() * 1.3).round() as i32,
             'T' | 't' | 'D' => 0,
             _ if self.actor.sleep => (wave * 0.8).round() as i32,
             _ if self.mind.walking(ms) => -(wave.abs() * 1.4).round() as i32,
@@ -858,6 +967,14 @@ impl Resident {
             'D' => a.frame %= 2,
             _ if !a.sleep && self.mind.walking(ms) => a.frame = ((ms / 170) % 4) as u8,
             _ => (),
+        }
+        if let Some(care) = self.care {
+            a.sleep = false;
+            a.frame = if care.arrived {
+                0
+            } else {
+                (care.walked / 4 % 4) as u8
+            };
         }
         a
     }
@@ -912,6 +1029,7 @@ impl World {
                     .all(|&(side, row)| side != left || (row - y).abs() >= LANE)
             };
             if let Some((exit, detour)) = exit_target(from, left, r.actor.size, free) {
+                self.events.push((ms, r.body, "departing: lane claimed"));
                 r.begin_departure(ms, exit, detour);
                 claimed[count] = (left, exit.1);
                 count += 1;
@@ -954,6 +1072,22 @@ impl World {
         if count == 0 {
             return;
         }
+        for resident in &mut self.live {
+            if let Some(care) = resident.care
+                && ms >= care.until
+            {
+                resident.finish_care(ms);
+                self.events.push((
+                    ms,
+                    resident.body,
+                    if care.arrived {
+                        "care: finished"
+                    } else {
+                        "care: timed out"
+                    },
+                ));
+            }
+        }
         let mut walked = [(0i32, 0i32); BODIES];
         let mut offset = [(0i32, 0i32); BODIES];
         let mut gap = [0i32; BODIES];
@@ -965,7 +1099,7 @@ impl World {
             current[slot] = resident.drawn(ms);
             sizes[slot] = resident.actor.size;
             exiting[slot] = resident.walking_out();
-            walked[slot] = if exiting[slot] {
+            walked[slot] = if exiting[slot] || resident.care.is_some() {
                 current[slot]
             } else {
                 resident.mind.position(ms, resident.home)
@@ -1057,7 +1191,7 @@ impl World {
         }
         let step = (dt as i32 * 90 / 1000).clamp(1, 12);
         for (slot, resident) in self.live.iter_mut().take(count).enumerate() {
-            if exiting[slot] {
+            if exiting[slot] || resident.care.is_some() {
                 continue;
             }
             let want = (
@@ -1108,12 +1242,29 @@ impl World {
                 };
                 resident.at = Some(from);
             }
+            if resident.care.is_some_and(|care| care.arrived) {
+                placed[index] = current[slot];
+                continue;
+            }
             let want = resident
                 .waypoints
                 .front()
                 .copied()
                 .unwrap_or_else(|| resident.wanted_at(ms));
-            let pace = resident.mind.pace.max(resident.pace()).max(36.0);
+            let pace = if resident.care.is_some() {
+                let from = current[slot];
+                let away = (want.0 - from.0).abs().max((want.1 - from.1).abs());
+                let elapsed = ms.saturating_sub(resident.mind.start);
+                let ramp = (elapsed as f32 / 280.0).clamp(0.25, 1.0);
+                let arrival = if resident.waypoints.len() == 1 {
+                    (away as f32 / 14.0).clamp(0.25, 1.0)
+                } else {
+                    1.0
+                };
+                resident.mind.pace * ramp.min(arrival)
+            } else {
+                resident.mind.pace.max(resident.pace()).max(36.0)
+            };
             let distance = (pace * dt as f32 / 1000.0 + resident.travel_fraction).min(40.0);
             let step = distance as i32;
             resident.travel_fraction = distance.fract();
@@ -1195,6 +1346,7 @@ impl World {
                 landed
             };
             let next = if !exiting[slot]
+                && resident.care.is_none()
                 && let Some(old) = resident.at
             {
                 let penalty = |p: (i32, i32)| {
@@ -1248,6 +1400,22 @@ impl World {
             } else {
                 next
             };
+            // A body on its way out only ever gets closer to its edge. Two
+            // steps forward and one back is what a creature that cannot make up
+            // its mind looks like, and the small steps also hid a real stall
+            // from the no-progress check below: every wobble read as progress.
+            let next = match (exiting[slot], resident.mind.target, resident.at) {
+                (true, Some(exit), Some(old)) => {
+                    let step = next.0 - old.0;
+                    let toward = (exit.0 - old.0).signum();
+                    if toward != 0 && step != 0 && step.signum() != toward {
+                        old
+                    } else {
+                        next
+                    }
+                }
+                _ => next,
+            };
             // A departure gets a rendered frame at the edge even when this
             // redraw advances several steps of the walk.
             let next = if exiting[slot] && !resident.exit_seen {
@@ -1262,10 +1430,14 @@ impl World {
                 if next != old {
                     resident.last_progress = ms;
                 } else if !replanned
+                    && resident.care.is_none_or(|care| !care.replanned)
                     && ms.saturating_sub(resident.last_progress) >= 600
                     && let Some(target) = resident.mind.target
                 {
                     replanned = true;
+                    if let Some(care) = &mut resident.care {
+                        care.replanned = true;
+                    }
                     resident.last_progress = ms;
                     let route = crate::terrain::route(old, target, resident.actor.size, |p| {
                         clear_space(old, p)
@@ -1280,11 +1452,21 @@ impl World {
                     }
                 }
             }
+            if let Some(care) = &mut resident.care {
+                care.walked += (next.0 - current[slot].0)
+                    .abs()
+                    .max((next.1 - current[slot].1).abs()) as u32;
+            }
             placed[index] = next;
             current[slot] = next;
             resident.at = Some(next);
             if resident.waypoints.front() == Some(&next) {
                 resident.waypoints.pop_front();
+                if resident.waypoints.is_empty()
+                    && let Some(event) = resident.reach_care(ms, next)
+                {
+                    self.events.push((ms, resident.body, event));
+                }
             }
         }
     }
@@ -1321,7 +1503,13 @@ impl World {
             // when a timer says its walk should have ended: stepping around
             // somebody on the way out may take a little longer, and a departure
             // that ends in the middle of the meadow is a disappearance.
-            .retain(|r| !r.retired(ms));
+            .retain(|r| {
+                let gone = r.retired(ms);
+                if gone {
+                    self.events.push((ms, r.body, "retired: walked out"));
+                }
+                !gone
+            });
         let elapsed = self.last.as_ref().map_or(0, |last| ms - last.2);
         let mut occupied = HashSet::with_capacity(LIVE);
         let mut batches = Vec::with_capacity(LIVE);
@@ -1485,6 +1673,15 @@ impl World {
                 resident.continue_from(prev, elapsed, ms);
                 resident.carry(prev);
                 let reclassified = prev.actor.kind != kind || prev.band != (home == MOLE);
+                if resident.care.is_some()
+                    && (reclassified
+                        || id != prev.actor.id
+                        || resident.actor.members != prev.actor.members)
+                {
+                    resident.finish_care(ms);
+                    self.events
+                        .push((ms, resident.body, "care: identity changed"));
+                }
                 if reclassified {
                     // The village classifies this process differently now, but
                     // it is the same body: it keeps its identity, its place in
@@ -1607,7 +1804,12 @@ impl World {
                 live.push(prev.clone());
             } else {
                 let mut waiting = prev.clone();
+                if waiting.care.is_some() {
+                    self.events
+                        .push((ms, waiting.body, "care: resident departed"));
+                }
                 waiting.queue_departure(ms);
+                self.events.push((ms, waiting.body, "queued: process gone"));
                 live.push(waiting);
             }
         }
@@ -1629,6 +1831,9 @@ impl World {
         self.live = live;
         self.start_departures(ms);
         self.carried = carried;
+        if self.events.len() > BODIES * 8 {
+            self.events.drain(..self.events.len() - BODIES * 8);
+        }
         self.trace(s.time, ms);
         self.last = Some((s.boot.clone(), s.time, ms));
     }
@@ -1636,7 +1841,13 @@ impl World {
     /// One JSON line per update when MOCHIDA_TRACE names a file: which bodies
     /// are drawn, which members they stand for, and which are drifting away.
     /// Only diagnostics; nothing in the village reads it.
-    fn trace(&self, time: u64, ms: u64) {
+    /// Why bodies left the picture since the last call, drained for the frame
+    /// trace so a disappearance can be explained and not merely counted.
+    pub fn take_events(&mut self) -> Vec<(u64, u64, &'static str)> {
+        std::mem::take(&mut self.events)
+    }
+
+    fn trace(&mut self, time: u64, ms: u64) {
         let Some(path) = std::env::var_os("MOCHIDA_TRACE") else {
             return;
         };
@@ -1668,7 +1879,15 @@ impl World {
             }
             let _ = write!(line, "{{\"pid\":{},\"start\":{}}}", a.id.pid, a.id.start);
         }
+        line.push_str("],\"events\":[");
+        for (i, (at, body, why)) in self.events.iter().enumerate() {
+            if i > 0 {
+                line.push(',');
+            }
+            let _ = write!(line, "[{at},{body},\"{why}\"]");
+        }
         line.push_str("]}\n");
+        self.events.clear();
         if let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -1708,7 +1927,8 @@ impl World {
                 }
                 continue;
             }
-            if ms < resident.mind.next || !resident.waypoints.is_empty() {
+            if resident.care.is_some() || ms < resident.mind.next || !resident.waypoints.is_empty()
+            {
                 continue;
             }
             let at = resident.mind.position(ms, resident.home);
@@ -1844,63 +2064,130 @@ impl World {
         }
     }
 
-    /// A cosmetic reaction (content, nibbling, delight) for one resident.
-    /// Returns false when the identity is no longer on the map.
-    pub fn react(&mut self, id: Id, mood: u8, now: u64, hold_ms: u64) -> bool {
-        let Some(index) = index(&self.positions, id) else {
-            return false;
-        };
-        if let Some(resident) = self.live.get_mut(index) {
-            resident.mind.react(mood, now, hold_ms);
-            return true;
+    /// Hold a pet reaction on the body that was clicked, at its accepted pose.
+    pub fn pet(&mut self, id: Id, now: u64) -> Option<(Id, u64)> {
+        let resident = self.live.get_mut(index(&self.positions, id)?)?;
+        if resident.life_at(now) != Life::Active || resident.care.is_some() {
+            return None;
         }
-        false
+        let at = resident.drawn(now);
+        resident.start_care(CareKind::Pet, 0, at, now, Vec::new());
+        if let Some(event) = resident.reach_care(now, at) {
+            self.events.push((now, resident.body, event));
+        }
+        Some((resident.actor.id, resident.body))
     }
 
-    /// Send a bounded set of residents towards one point (the village bell).
-    pub fn gather(&mut self, ids: &[Id], at: (i32, i32), now: u64) {
-        for (n, id) in ids.iter().enumerate() {
-            let Some(index) = index(&self.positions, *id) else {
-                continue;
-            };
-            let Some(resident) = self.live.get_mut(index) else {
-                continue;
-            };
-            if resident.life_at(now) != Life::Active {
-                continue;
+    /// Offer care once to each visible body, preferring nearby eligible
+    /// residents and reserving distinct reachable standing positions.
+    pub fn invite(
+        &mut self,
+        kind: CareKind,
+        token: u64,
+        at: (i32, i32),
+        now: u64,
+        eligible: impl Fn(Id) -> bool,
+    ) -> usize {
+        const CONTACT: [(i32, i32); 5] = [(0, 0), (-10, 0), (10, 0), (0, -10), (0, 10)];
+        const RING: [(i32, i32); 8] = [
+            (-42, 0),
+            (42, 0),
+            (0, -37),
+            (0, 37),
+            (-38, -34),
+            (38, -34),
+            (-38, 34),
+            (38, 34),
+        ];
+        let bell = kind == CareKind::Bell;
+        let distance = |a: (i32, i32), b: (i32, i32)| (a.0 - b.0).abs().max((a.1 - b.1).abs());
+        let mut choices: Vec<_> = self
+            .live
+            .iter()
+            .enumerate()
+            .filter_map(|(slot, r)| {
+                let from = r.drawn(now);
+                let d = distance(from, at);
+                (r.life_at(now) == Life::Active
+                    && r.care.is_none()
+                    && from.1 < crate::terrain::CAVE_TOP
+                    && d <= if bell { 150 } else { 105 }
+                    && eligible(r.actor.id))
+                .then_some((d, r.body, slot))
+            })
+            .collect();
+        choices.sort_unstable();
+        let mut count = 0;
+        for (_, _, slot) in choices {
+            let r = &self.live[slot];
+            let from = r.drawn(now);
+            let size = r.actor.size;
+            let offsets = if bell { &RING[..] } else { &CONTACT[..] };
+            let mut targets: Vec<_> = offsets.iter().map(|&(x, y)| (at.0 + x, at.1 + y)).collect();
+            targets.sort_by_key(|&p| distance(from, p));
+            let route = targets.into_iter().find_map(|target| {
+                if target.1 >= crate::terrain::CAVE_TOP
+                    || !crate::terrain::sprite_supported(target.0, target.1, size)
+                    || !self.live.iter().enumerate().all(|(n, other)| {
+                        n == slot || {
+                            let clearance = ((size + other.actor.size) * 3 + 7) / 8 + 5;
+                            distance(other.drawn(now), target) >= clearance
+                                && other.slot.is_none_or(|p| distance(p, target) >= clearance)
+                        }
+                    })
+                {
+                    return None;
+                }
+                // Near-side slots are attempted first. A long bridge detour
+                // is unsuitable for a quick care reaction.
+                let route = crate::terrain::route(from, target, size, |_| true);
+                let length: i32 = std::iter::once(from)
+                    .chain(route.iter().copied())
+                    .zip(route.iter().copied())
+                    .map(|(a, b)| distance(a, b))
+                    .sum();
+                (!route.is_empty() && length <= if bell { 140 } else { 90 })
+                    .then_some((target, route))
+            });
+            if let Some((target, route)) = route {
+                let r = &mut self.live[slot];
+                r.start_care(kind, token, target, now, route);
+                self.events.push((now, r.body, "care: approaching"));
+                count += 1;
+                if count == if bell { 4 } else { 1 } {
+                    break;
+                }
             }
-            let from = resident.drawn(now);
-            let underground = from.1 > 430;
-            let mut ring = (
-                at.0 + (n as i32 - 2) * 24,
-                at.1 + if n < 3 { -14 } else { 14 },
-            );
-            if underground {
-                ring.1 = ring.1.max(455);
-            } else if ring.1 > 420 {
-                ring.1 = 415;
+        }
+        count
+    }
+
+    pub fn care_pending(&self, kind: CareKind, token: u64) -> bool {
+        self.live.iter().any(|r| {
+            r.care
+                .is_some_and(|care| care.kind == kind && care.token == token)
+        })
+    }
+
+    pub fn care_contact(&mut self, kind: CareKind, token: u64) -> Option<(Id, u64, (i32, i32))> {
+        self.live.iter_mut().find_map(|r| {
+            let care = r.care.as_mut()?;
+            if care.kind != kind || care.token != token || !care.arrived || care.reported {
+                return None;
             }
-            // A ring is a destination like any other: it has to be ground the
-            // body may stand on and ground it can walk to, so a gathering never
-            // ends with somebody in the river or inside a house.
-            let ring =
-                crate::terrain::settle_sprite(ring.0, ring.1, underground, resident.actor.size);
-            let target = ring;
-            resident.waypoints =
-                crate::terrain::route(from, target, resident.actor.size, |_| true).into();
-            resident.nudge = (0, 0);
-            resident.slot = Some(ring);
-            resident.mind.routine = Routine::Greet;
-            resident.mind.from = from;
-            resident.mind.target = Some(target);
-            resident.mind.start = now;
-            resident.mind.pace = resident.pace();
-            resident.mind.until =
-                now.saturating_add(behaviour::walk_ms(from, target, resident.mind.pace));
-            resident.mind.next = resident
-                .mind
-                .until
-                .saturating_add(behaviour::stagger(resident.actor.seed, now / 1_000));
+            care.reported = true;
+            Some((r.actor.id, r.body, r.at.unwrap_or(r.mind.from)))
+        })
+    }
+
+    pub fn cancel_care(&mut self, kind: CareKind, token: u64, now: u64) {
+        for r in &mut self.live {
+            if r.care
+                .is_some_and(|care| care.kind == kind && care.token == token)
+            {
+                r.finish_care(now);
+                self.events.push((now, r.body, "care: cancelled"));
+            }
         }
     }
 
@@ -1978,7 +2265,9 @@ impl World {
                 actors.push(spirit);
             }
         }
-        actors.sort_unstable_by_key(|a| (a.y, a.id));
+        // The feet determine depth. Bobbing and a changing group
+        // representative cannot bring a body in front of its neighbour.
+        actors.sort_unstable_by_key(|a| (a.ground.1, a.body, a.id));
         actors
     }
 }
@@ -2128,6 +2417,119 @@ mod tests {
             procs: (1..=n).map(process).collect(),
             ..Sample::default()
         }
+    }
+
+    #[test]
+    fn seeded_care_keeps_contact_and_gathering_distinct() -> std::result::Result<(), &'static str> {
+        let mut s = chain(9);
+        let mut w = World::default();
+        let start = 1_000;
+        w.update(&s, start);
+        if w.live.len() < 6 {
+            return Err("fixture requires six residents");
+        }
+        let positions = [
+            (372, 381),
+            (411, 374),
+            (459, 383),
+            (498, 375),
+            (526, 394),
+            (529, 326),
+            (645, 360),
+            (322, 405),
+            (695, 407),
+        ];
+        for (r, at) in w.live.iter_mut().zip(positions) {
+            let at = crate::terrain::settle_sprite(at.0, at.1, false, r.actor.size);
+            r.at = Some(at);
+            r.band = false;
+            r.home = at;
+            r.slot = Some(at);
+            r.mind = Mind::settled(r.actor.seed, at, start);
+            r.mind.next = 9_000;
+        }
+        let ids: Vec<_> = w.live.iter().map(|r| r.actor.id).collect();
+        let aim = |w: &World, index: usize, dx: i32| {
+            let (x, y) = w.live[index].drawn(start);
+            (x + dx, y)
+        };
+        let treat = aim(&w, 1, 15);
+        let ball = aim(&w, 2, 17);
+        let bell = (515, 354);
+        let now = start + 32;
+        w.pet(ids[0], now)
+            .ok_or("pet fixture cannot acquire body")?;
+        assert_eq!(
+            w.invite(CareKind::Treat, 1, treat, now, |id| id == ids[1]),
+            1
+        );
+        assert_eq!(w.invite(CareKind::Ball, 2, ball, now, |id| id == ids[2]), 1);
+        assert!(w.invite(CareKind::Bell, 3, bell, now, |id| ids[3..6].contains(&id)) > 0);
+        let targets: std::collections::HashSet<_> = w
+            .live
+            .iter()
+            .filter(|r| r.care.is_some_and(|c| c.kind == CareKind::Bell))
+            .filter_map(|r| r.slot)
+            .collect();
+        assert_eq!(
+            targets.len(),
+            w.live
+                .iter()
+                .filter(|r| r.care.is_some_and(|c| c.kind == CareKind::Bell))
+                .count()
+        );
+        let now = start + 32;
+        let mut largest = 0;
+        let mut overlaps = 0;
+        let mut bites = 0;
+        let mut playing = 0;
+        let mut bells = 0;
+        let mut previous: Vec<_> = w.display(now, false);
+        for frame in 1..=215u64 {
+            let now = now + frame * 25;
+            if frame == 60 {
+                let gone = ids[ids.len() - 1];
+                s.procs.retain(|p| p.id != gone);
+                s.time += 1;
+                w.update(&s, now);
+            }
+            w.simulate(now);
+            let actors = w.display(now, false);
+            for (i, a) in actors.iter().enumerate().filter(|(_, a)| a.origin == 0) {
+                if let Some(old) = previous.iter().find(|b| a.body == b.body) {
+                    largest = largest.max(
+                        (a.ground.0 - old.ground.0)
+                            .abs()
+                            .max((a.ground.1 - old.ground.1).abs()),
+                    );
+                }
+                for b in actors.iter().skip(i + 1).filter(|b| b.origin == 0) {
+                    let d = (a.ground.0 - b.ground.0)
+                        .abs()
+                        .max((a.ground.1 - b.ground.1).abs());
+                    if d < 12 {
+                        overlaps += 1;
+                    }
+                }
+            }
+            bites += usize::from(w.care_contact(CareKind::Treat, 1).is_some());
+            playing += usize::from(w.care_contact(CareKind::Ball, 2).is_some());
+            previous = actors;
+        }
+        for (_, _, message) in w.take_events() {
+            if message == "care: bell arrived" {
+                bells += 1;
+            }
+        }
+        eprintln!(
+            "fixture step={largest} overlap_frames={overlaps} treat={bites} ball={playing} bell={bells}"
+        );
+        assert!(largest <= 6);
+        assert_eq!((bites, playing), (1, 1));
+        assert!(bells >= 1);
+        assert!(!w.care_pending(CareKind::Treat, 1));
+        assert!(!w.care_pending(CareKind::Ball, 2));
+        Ok(())
     }
 
     #[test]
@@ -2293,6 +2695,7 @@ mod tests {
         assert!(crowd.is_some(), "the crowd is still drawn");
         let Some(crowd) = crowd else { return };
         assert_ne!(crowd.id, face, "the face is a different process now");
+        assert_eq!((crowd.body, crowd.seed), (first.body, first.seed));
         assert!(
             (crowd.x - x).abs() <= 150 && (crowd.y - y).abs() <= 150,
             "the creature keeps its place instead of jumping: {:?} -> {:?}",
@@ -2832,13 +3235,25 @@ mod tests {
         if std::env::var_os("MOCHIDA_STRESS").is_none() {
             return;
         }
-        const SAMPLES: u64 = 400;
-        const FRAMES: u64 = 5;
-        const STEP_MS: u64 = 100;
-        let mut rng = 0x5eed_1234_9abc_def0u64;
+        // The probe takes a starting population and a seed from the
+        // environment, so the same run can be repeated at three sizes:
+        // `MOCHIDA_POP=500 MOCHIDA_SEED=3 MOCHIDA_SECONDS=180`.
+        let number = |key: &str, fallback: u64| {
+            std::env::var(key)
+                .ok()
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(fallback)
+        };
+        let seconds = number("MOCHIDA_SECONDS", 40);
+        let population = number("MOCHIDA_POP", 48);
+        let seed = number("MOCHIDA_SEED", 0x5eed_1234_9abc_def0);
+        let frames = 5;
+        let step_ms = 100;
+        let samples = seconds * 1000 / step_ms;
+        let mut rng = seed;
         let mut next_pid = 1u32;
         let mut procs: Vec<Proc> = Vec::new();
-        for _ in 0..48 {
+        for _ in 0..population {
             procs.push(process(next_pid));
             next_pid += 1;
         }
@@ -2857,7 +3272,7 @@ mod tests {
         let mut history: std::collections::HashMap<u64, Vec<u64>> =
             std::collections::HashMap::new();
         let mut warmup = true;
-        for sample_index in 0..SAMPLES {
+        for sample_index in 0..samples {
             // Seeded churn: births, deaths and regroups, plus two storms.
             let storm = sample_index % 131 == 97;
             let births = if storm { 6 } else { churn_rng(&mut rng) % 4 };
@@ -2904,10 +3319,10 @@ mod tests {
                     }
                 }
             }
-            for frame in 0..FRAMES {
+            for frame in 0..frames {
                 // Frames cover the whole span between two samples, so nothing
                 // moves unobserved between them.
-                let at = ms + frame * STEP_MS;
+                let at = ms + frame * step_ms;
                 world.simulate(at);
                 let drawn = world.display(at, false);
                 if warmup {
@@ -2969,7 +3384,7 @@ mod tests {
                             };
                             assert!(
                                 step <= budget,
-                                "body {} jumped {step} px in {STEP_MS} ms ({:?} -> {:?})",
+                                "body {} jumped {step} px in {step_ms} ms ({:?} -> {:?})",
                                 a.body,
                                 (old.x, old.y),
                                 (a.x, a.y)
@@ -3058,9 +3473,10 @@ mod tests {
             "a village whose processes are all gone empties: {} bodies left",
             world.live.len()
         );
+        let floor = 1_250 * seconds;
         assert!(
-            drawn_bodies > 50_000,
-            "the run drew a village: {drawn_bodies}"
+            drawn_bodies > floor,
+            "the run drew a village: {drawn_bodies}, expected over {floor}"
         );
     }
 
@@ -3266,7 +3682,7 @@ mod tests {
         resident.at = Some(at);
         resident.nudge = (8, 0);
 
-        world.gather(&[id], (460, 370), 50);
+        world.pet(id, 50).ok_or("pet rejected")?;
 
         let resident = world.live.first().ok_or("missing resident")?;
         assert_eq!(resident.mind.from, at);

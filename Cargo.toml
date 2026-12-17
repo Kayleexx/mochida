@@ -7,7 +7,7 @@ description = "A living pixel-art Linux process monitor"
 publish = false
 
 [features]
-default = ["gui", "audio"]
+default = ["gui", "audio", "nvml"]
 gui = ["dep:winit", "dep:softbuffer", "dep:font8x8"]
 audio = ["dep:alsa"]
 nvml = ["dep:nvml-wrapper"]

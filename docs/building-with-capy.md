@@ -69,7 +69,8 @@ identity picked at button-down while the resident moves.
 
 The new production used short KWin PipeWire window takes and an RTX 5050
 NVENC H.264 capture. The edit keeps the captured timestamps, genuine history
-playback and original music. [Capture and verification](launch-video.md)
+playback and original music. Capture and verification live in `scripts/take.py`,
+`scripts/build-film.py` and `scripts/check-trailer.py`.
 
 ## Stabilization after v0.1.1
 

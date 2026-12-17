@@ -426,6 +426,12 @@ fn observe(db: &Connection, sample: &Sample, recent: &Recent, version: u64) -> R
         if total > FAMILY_LIMIT {
             return Err("Petdex family capacity reached; export or reset the collection".into());
         }
+        // A settled village is its own milestone: twenty-five distinct
+        // residents is earned by watching, not by configuration.
+        if total >= 25 {
+            db.prepare_cached("INSERT OR IGNORE INTO achievements(title) VALUES('Settler')")?
+                .execute([])?;
+        }
     }
     Ok(discoveries)
 }
@@ -1734,6 +1740,44 @@ mod tests {
         assert_eq!(app.evidence, "[redacted]");
         assert_eq!(app.service.as_deref(), Some("User service"));
         assert!(stored.procs[1].app.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_settled_village_earns_its_title_from_recorded_residents() -> Result<()> {
+        let tmp = tempdir()?;
+        let mut db = Store::open(tmp.path(), 1, 16)?;
+        let mut frame = sample(1);
+        frame.procs = (0..24)
+            .map(|i| {
+                let mut p = frame.procs[0].clone();
+                p.id = Id {
+                    pid: 100 + i,
+                    start: 12,
+                };
+                p.name = format!("worker{i}");
+                p
+            })
+            .collect();
+        db.record(&frame, 0)?;
+        assert!(
+            !db.achievements()?.iter().any(|a| a == "Settler"),
+            "twenty-four residents are not a settled village"
+        );
+        let mut frame = sample(2);
+        frame.procs = (0..25)
+            .map(|i| {
+                let mut p = frame.procs[0].clone();
+                p.id = Id {
+                    pid: 200 + i,
+                    start: 12,
+                };
+                p.name = format!("settler{i}");
+                p
+            })
+            .collect();
+        db.record(&frame, 0)?;
+        assert!(db.achievements()?.iter().any(|a| a == "Settler"));
         Ok(())
     }
 

@@ -469,7 +469,9 @@ impl Feed {
                     detail:
                         "Watch condition met at this observation. This does not diagnose a fault."
                             .into(),
-                    category: Category::Resource,
+                    // A watch alarm belongs with the other health readings in
+                    // the journal, not among byte counters.
+                    category: Category::Health,
                     severity: Severity::Warning,
                     family: None,
                 },
@@ -555,6 +557,28 @@ impl Feed {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_watch_alarm_lands_in_health() {
+        let mut feed = Feed::default();
+        let mut s = Sample {
+            time: 40,
+            ..Sample::default()
+        };
+        s.watches = vec![crate::watch::Alert {
+            time: 40,
+            id: None,
+            title: "CPU pressure".into(),
+            detail: "PSI some avg10 >= 15% for 4 scans, now 47.06%.".into(),
+        }];
+        feed.push(&s);
+        let (category, title) = match feed.iter().next() {
+            Some(story) => (story.category, story.title.clone()),
+            None => (Category::Diagnostic, String::new()),
+        };
+        assert_eq!(category, Category::Health);
+        assert_eq!(title, "CPU pressure");
+    }
 
     fn process(pid: u32) -> Proc {
         Proc {

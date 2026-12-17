@@ -85,6 +85,56 @@ fn twilight(from: u32, to: u32, step: u32) -> u32 {
     channel(0xff00ff) | channel(0x00ff00)
 }
 
+/// Overlapping area of two rectangles, zero when they do not meet.
+fn overlap_area(a: [i32; 4], b: [i32; 4]) -> i64 {
+    let w = (a[0] + a[2]).min(b[0] + b[2]) - a[0].max(b[0]);
+    let h = (a[1] + a[3]).min(b[1] + b[3]) - a[1].max(b[1]);
+    i64::from(w.max(0)) * i64::from(h.max(0))
+}
+
+/// Where a crowd badge can stand without covering a creature or another badge.
+/// The four candidates are above the head, to the right, to the left and below
+/// the feet; the first that touches nothing wins, otherwise the one that covers
+/// the least. A badge is never dropped for want of a perfectly clear spot.
+fn badge_spot(at: [i32; 4], w: i32, taken: &[[i32; 4]], limits: [i32; 4]) -> [i32; 4] {
+    let [l, t, size, _] = at;
+    let h = 12;
+    let candidates = [
+        [l + size / 2 - w / 2, t - h - 2, w, h],
+        [l + size + 2, t + size / 3, w, h],
+        [l - w - 2, t + size / 3, w, h],
+        [l + size / 2 - w / 2, t + size + 2, w, h],
+        [l + size - 2, t - h - 8, w, h],
+        [l - w + 2, t - h - 8, w, h],
+    ];
+    let mut best: Option<(i64, [i32; 4])> = None;
+    let [left, top, right, bottom] = limits;
+    for mut rect in candidates {
+        rect[0] = rect[0].clamp(left, right.max(left));
+        rect[1] = rect[1].clamp(top, bottom.max(top));
+        let covered: i64 = taken.iter().map(|other| overlap_area(rect, *other)).sum();
+        if covered == 0 {
+            return rect;
+        }
+        if best.is_none_or(|(least, _)| covered < least) {
+            best = Some((covered, rect));
+        }
+    }
+    best.map_or(candidates[0], |(_, rect)| rect)
+}
+
+fn ball_offset(toy: &crate::behaviour::Prop, ms: u64, z: i32, fixed: bool) -> (i32, i32) {
+    let remaining = if fixed {
+        0
+    } else {
+        900 - ms.saturating_sub(toy.born).min(900) as i32
+    };
+    (
+        remaining * remaining * toy.roll * z / (900 * 900),
+        remaining,
+    )
+}
+
 impl Stage {
     fn book(&mut self, b: &mut Canvas) {
         let width = (b.w - 32).min(620);
@@ -311,6 +361,10 @@ impl Stage {
                     "No events in this sample"
                 } else if !self.cfg.history {
                     "History disabled"
+                } else if self.pending.is_some() || self.waited.is_some() {
+                    // A read in flight is not an empty archive: showing
+                    // "No entries yet" over a pending answer reads as a defect.
+                    "Reading the archive"
                 } else {
                     "No entries yet"
                 },
@@ -342,6 +396,7 @@ impl Stage {
                         "The Architect" => (1, "Observed a build tool in the workshop."),
                         "Ghost Hunter" => (6, "Observed a zombie process."),
                         "The Immortal" => (2, "Observed a process at least seven days old."),
+                        "Settler" => (0, "Recorded twenty-five distinct residents."),
                         _ => (0, "Recorded discovery."),
                     };
                     b.stamp(left, j, 23, &art::sprite(kind, 2, 0, false, 0));
@@ -577,6 +632,21 @@ impl Stage {
     }
 
     fn field(&mut self, b: &mut Canvas, ms: u64) {
+        // Navigation (27), the notice band (30) and the care popover (26) all
+        // sit over the meadow, so aiming stops above them.
+        self.chrome_from = b.h - 64;
+        let want = if self.cfg.weather {
+            Some(self.sample.weather.clone())
+        } else {
+            None
+        };
+        if self.land_weather != want {
+            self.land = crate::art::landscape(self.cfg.night);
+            if let Some(weather) = &want {
+                crate::art::tint(&mut self.land, weather);
+            }
+            self.land_weather = want;
+        }
         self.refresh_lookup();
         let z = self.zoom;
         let span = (b.w / z, b.h / z);
@@ -657,7 +727,7 @@ impl Stage {
         // while every number on screen still belongs to the archived moment.
         let fixed = self.cfg.reduced_motion;
         let ambient = std::time::Instant::now();
-        if !fixed && !self.cfg.low_power {
+        if !fixed {
             crate::ambience::decorate(
                 b,
                 (mx - ox * z, my - oy * z),
@@ -665,6 +735,7 @@ impl Stage {
                 ms,
                 self.cfg.night,
                 self.cfg.weather.then_some(self.sample.weather.as_str()),
+                !self.cfg.low_power,
             );
         }
         self.part(7, ambient);
@@ -674,6 +745,7 @@ impl Stage {
         let (replay, field) = (self.historical(), self.tab == Tab::Field || self.zen);
         let clip = [0, 25, b.w, b.h - 24];
         if let Some(trace) = &mut self.trace {
+            let events = self.world.take_events();
             trace.begin(trace::Scene {
                 ms,
                 sample: &self.sample,
@@ -684,19 +756,61 @@ impl Stage {
                 view: self.view,
                 clip,
             });
+            trace.events(&events);
         }
         self.part(2, walk);
         self.visible = 0;
         let mut tip = None;
+        let pet = self.village.tool == Tool::Pet && self.tab == Tab::Field && !replay;
+        let pet_hover = if pet && !self.over_ui() {
+            actors
+                .iter()
+                .rev()
+                .find(|a| {
+                    let half = a.size * z / 2;
+                    let x = (a.x - ox) * z + mx;
+                    let y = (a.y - oy) * z + my;
+                    a.life == world::Life::Active
+                        && (self.cursor.0 - x).abs() < half
+                        && (self.cursor.1 - y).abs() < half
+                        && super::observed(&self.lookup, &self.lookup_sample, a.id)
+                            .is_some_and(|p| !p.stale)
+                })
+                .map(|a| a.body)
+        } else {
+            None
+        };
+        // Reserve the painted feet, props and earlier badges in screen space.
+        let s = (z + 1).max(2);
+        let mut bodies: Vec<[i32; 4]> = Vec::with_capacity(
+            actors.len() * 2 + self.village.toys.len() + self.village.treats.len(),
+        );
+        for a in &actors {
+            let size = a.size * z;
+            let l = (a.x - ox) * z + mx - size / 2;
+            let t = (a.y - oy) * z + my - size / 2;
+            bodies.push([l + size * 3 / 10, t + size / 5, size * 2 / 5, size * 3 / 5]);
+        }
+        for toy in &self.village.toys {
+            let (offset, _) = ball_offset(toy, ms, z, fixed);
+            let x = (toy.x - ox) * z + mx - offset;
+            let y = (toy.y - oy) * z + my;
+            bodies.push([x - 4 * s, y - 8 * s, 9 * s, 13 * s]);
+        }
+        for treat in &self.village.treats {
+            let x = (treat.x - ox) * z + mx;
+            let y = (treat.y - oy) * z + my;
+            bodies.push([x - 3 * s, y - 2 * s, 7 * s, 7 * s]);
+        }
         for a in &actors {
             let x = (a.x - ox) * z + mx;
             let y = (a.y - oy) * z + my;
             let size = a.size * z;
             let l = x - size / 2;
             let t = y - size / 2;
-            if l + size < 0 || l >= b.w || t + size < 25 || t > b.h - 24 {
+            if l + size <= clip[0] || l >= clip[2] || t + size <= clip[1] || t >= clip[3] {
                 if let Some(trace) = &mut self.trace {
-                    trace.actor(a, [l, t, size], None, clip, field);
+                    trace.actor(a, [l, t, size], None, clip, field, "culled");
                 }
                 continue;
             }
@@ -714,9 +828,16 @@ impl Stage {
                         Action::Select(a.id)
                     },
                 };
-                let hover =
-                    hit.contains(self.cursor) && self.selected.is_none() && self.tab == Tab::Field;
-                if hover {
+                let hover = if pet {
+                    pet_hover == Some(a.body)
+                } else {
+                    hit.contains(self.cursor) && self.selected.is_none() && self.tab == Tab::Field
+                };
+                if hover
+                    && !pet
+                    && !self.village.popover
+                    && (!self.village.notice || self.notice.is_empty())
+                {
                     tip = Some((
                         x,
                         y - size / 2 - 21,
@@ -730,7 +851,7 @@ impl Stage {
                         } else {
                             p.map_or_else(String::new, |p| single_tip(&self.label_of(p), p.kind))
                         },
-                    ))
+                    ));
                 }
                 let shade = if hover || Some(a.id) == self.selected {
                     MILK
@@ -741,10 +862,13 @@ impl Stage {
                 };
                 b.fill(l + size / 6, t + size - 4, size * 2 / 3, 4, shade);
                 b.fill(l + size / 4, t + size - 5, size / 2, 6, shade);
-                self.hits.push(hit);
+                if !pet || a.life == world::Life::Active && p.is_some_and(|p| !p.stale) {
+                    self.hits.push(hit);
+                }
             }
             let mut pixels = if let Some(p) = p
                 && a.kind != 8
+                && self.active.is_some()
             {
                 self.pixels(p, a.seed, a.frame, a.sleep, a.mood)
             } else {
@@ -756,7 +880,7 @@ impl Stage {
             b.stamp(l, t, size, &pixels);
             self.bridge_foreground(b, a);
             if let Some(trace) = &mut self.trace {
-                trace.actor(a, [l, t, size], Some(&pixels), clip, field);
+                trace.actor(a, [l, t, size], Some(&pixels), clip, field, "drawn");
             }
             if let Some(p) = p.filter(|p| a.kind != 8 && !p.stale) {
                 if let Some(color) = world::accessory(p) {
@@ -782,20 +906,20 @@ impl Stage {
                 b.fill(x - 2, t - 8, 5, 1, GOLD)
             }
             if a.count > 1 {
-                // A crowd badge stays on the field: near the right edge it sits
-                // to the left of the creature instead of running out of the
-                // window, and it never climbs under the top bar.
-                let s = format!("x{}", a.count);
-                let w = s.len() as i32 * 6 + 6;
-                let bx = if x + 4 + w <= b.w - 4 {
-                    x + 4
-                } else {
-                    (x - 4 - w).max(4)
-                };
-                let by = (t - 3).clamp(30, b.h - 46);
+                // A crowd badge stands beside its creature, never on it: the
+                // planner looks at every body and every badge already placed,
+                // and the result is clamped so it neither runs out of the
+                // window nor climbs under the top bar.
+                let label = format!("x{}", a.count);
+                let w = label.len() as i32 * 6 + 6;
+                let spot = badge_spot([l, t, size, 0], w, &bodies, [4, 30, b.w - w - 4, b.h - 46]);
+                let [bx, by, _, _] = spot;
+                bodies.push(spot);
                 b.fill(bx, by, w, 12, INK);
-                b.text(bx + 3, by + 2, &s, GOLD);
-                self.hit(bx, by, w, 12, Action::Group(a.id));
+                b.text(bx + 3, by + 2, &label, GOLD);
+                if !pet {
+                    self.hit(bx, by, w, 12, Action::Group(a.id));
+                }
             } else if a.io {
                 b.fill(l, t + size / 2, 6, 6, SHADE);
                 b.fill(l + 1, t + size / 2, 4, 4, GOLD)
@@ -803,9 +927,12 @@ impl Stage {
         }
         // Cosmetic props: treats, the ball, and bounded hearts. They are drawn
         // in landscape coordinates like the actors they sit beside.
-        let ms = self.ms();
         if !self.historical() {
-            if let Some(aim) = self.pointer_landscape().filter(|at| super::meadow(*at)) {
+            // A pointer resting on the popover or the bar is not aiming at the
+            // meadow, so it must not overwrite the last real aim.
+            if !self.over_ui()
+                && let Some(aim) = self.pointer_landscape().filter(|at| super::meadow(*at))
+            {
                 self.village.aim = Some(aim);
             }
         } else {
@@ -815,79 +942,112 @@ impl Stage {
         }
         crate::behaviour::expire(&mut self.village.treats, ms);
         crate::behaviour::expire(&mut self.village.toys, ms);
+        // Props are drawn in screen pixels, so they scale with the field: a
+        // four pixel berry is a stray mark beside a resident at 2x.
+        // The field fits into a logical canvas that the presenter then scales,
+        // so a prop sized in single canvas pixels reads as a dot on a 1080p
+        // screen. Size props against the sprite scale instead.
         for toy in &self.village.toys {
-            let x = (toy.x - ox) * z + mx;
-            let y = (toy.y - oy) * z + my;
-            b.fill(x - 2, y - 2, 5, 5, INK);
-            b.fill(x - 1, y - 1, 3, 3, MILK);
-            b.fill(x, y - 1, 1, 1, MILK);
-        }
-        let mut eaten = [false; crate::behaviour::MAX_TREATS];
-        for (slot, treat) in self.village.treats.iter().enumerate() {
-            let x = (treat.x - ox) * z + mx;
-            let y = (treat.y - oy) * z + my;
-            b.fill(x - 2, y - 1, 5, 4, INK);
-            b.fill(x - 1, y, 3, 2, 0xd94a5a);
-            b.fill(x - 1, y - 2, 3, 1, 0x5f8a4a);
-            if let Some(a) = actors
-                .iter()
-                .find(|a| a.kind != 8 && crate::behaviour::near((a.x, a.y), (treat.x, treat.y), 9))
-            {
-                eaten[slot] = true;
-                if self.world.react(a.id, 2, ms, 1_600) {
-                    crate::behaviour::push_mote(
-                        &mut self.village.motes,
-                        crate::behaviour::Mote {
-                            x: treat.x,
-                            y: treat.y - 8,
-                            born: ms,
-                            seed: treat.id,
-                        },
-                        ms,
-                    );
+            let (offset, remaining) = ball_offset(toy, ms, z, fixed);
+            let x = (toy.x - ox) * z + mx - offset;
+            let ground = (toy.y - oy) * z + my;
+            let phase = (offset.abs() / s) % 8;
+            let bounce = (phase.min(8 - phase)) * s * remaining / 1800;
+            let y = ground - bounce;
+            b.fill(x - 3 * s, ground + 4 * s, 7 * s, s, 0x607649);
+            for (row, half) in [1, 2, 3, 4, 4, 4, 3, 2, 1].into_iter().enumerate() {
+                let top = y + (row as i32 - 4) * s;
+                b.fill(x - half * s, top, (2 * half + 1) * s, s, INK);
+                if row == 0 || row == 8 {
+                    continue;
+                }
+                let shade = if row > 5 { 0xd8cdb8 } else { MILK };
+                b.fill(x - (half - 1) * s, top, (2 * half - 1) * s, s, shade);
+                let stripe = (phase + row as i32 / 2) % 6 - 2;
+                if stripe.abs() < half {
+                    b.fill(x + stripe * s, top, s, s, 0xe46a86);
                 }
             }
         }
-        let mut slot = 0;
-        self.village.treats.retain(|_| {
-            let keep = !eaten[slot];
-            slot += 1;
-            keep
-        });
-        let motes = std::mem::take(&mut self.village.motes);
-        for mote in &motes {
-            let age = ms.saturating_sub(mote.born);
+        if !self.historical()
+            && let Some((at, (x, y), _)) = &self.village.gather
+            && at.elapsed() < Duration::from_millis(760)
+        {
+            let age = if self.cfg.reduced_motion {
+                0
+            } else {
+                at.elapsed().as_millis() as i32
+            };
+            let x = (x - ox) * z + mx;
+            let y = (y - oy) * z + my;
+            let r = (11 + age / 35) * z;
+            for dx in [-r, r] {
+                b.fill(x + dx - s, y - s, 2 * s, 3 * s, GOLD);
+            }
+            for dy in [-r / 2, r / 2] {
+                b.fill(x - 2 * s, y + dy, 4 * s, s, GOLD);
+            }
+        }
+        for treat in &self.village.treats {
+            let x = (treat.x - ox) * z + mx;
+            let y = (treat.y - oy) * z + my;
+            b.fill(x - 3 * s, y - s, 7 * s, 4 * s, INK);
+            b.fill(x - 2 * s, y + 3 * s, 5 * s, s, INK);
+            b.fill(x - s, y + 4 * s, 3 * s, s, INK);
+            b.fill(x - 2 * s, y, 5 * s, 3 * s, 0xd94a5a);
+            b.fill(x - s, y + 3 * s, 3 * s, s, 0xb83952);
+            b.fill(x - 2 * s, y, s, s, 0xf2a0a8);
+            b.fill(x + s, y + s, s, s, 0xf2a0a8);
+            b.fill(x - 2 * s, y - 2 * s, 5 * s, 2 * s, 0x466845);
+            b.fill(x - s, y - 2 * s, 2 * s, s, 0x8cab5c);
+        }
+        for mote in &self.village.motes {
+            let Some(age) = ms.checked_sub(mote.born) else {
+                continue;
+            };
+            let Some(actor) = actors
+                .iter()
+                .find(|a| (a.id, a.body) == mote.anchor && a.life == world::Life::Active)
+            else {
+                continue;
+            };
             if age >= crate::behaviour::MOTE_MS {
                 continue;
             }
-            let rise = (age / 70) as i32;
-            let x = (mote.x - ox) * z + mx + ((mote.seed % 7) as i32 - 3) * z;
-            let y = (mote.y - oy) * z + my - rise * z;
+            let rise = if fixed { 0 } else { (age / 80) as i32 };
+            let x = (actor.x + mote.x - ox) * z + mx - 2 * s;
+            let y = (actor.y - actor.size / 2 + mote.y - oy) * z + my - (rise + 5) * z - 3 * s;
+            if y < 32 || y + 7 * s >= b.h - 30 {
+                continue;
+            }
             let pink = 0xe46a86;
-            b.fill(x, y + 1, 2, 1, pink);
-            b.fill(x + 3, y + 1, 2, 1, pink);
-            b.fill(x, y + 2, 5, 2, pink);
-            b.fill(x + 1, y + 4, 3, 1, pink);
-            b.fill(x + 2, y + 5, 1, 1, pink);
+            b.fill(x - s / 2, y + 2 * s, 6 * s, 2 * s, INK);
+            b.fill(x, y + s / 2, 2 * s, s, INK);
+            b.fill(x + 3 * s, y + s / 2, 2 * s, s, INK);
+            b.fill(x, y + s, 2 * s, s, pink);
+            b.fill(x + 3 * s, y + s, 2 * s, s, pink);
+            b.fill(x, y + 2 * s, 5 * s, 2 * s, pink);
+            b.fill(x + s, y + 4 * s, 3 * s, s, pink);
+            b.fill(x + 2 * s, y + 5 * s, s, s, pink);
         }
-        self.village.motes = motes;
         self.village
             .motes
             .retain(|mote| ms.saturating_sub(mote.born) < crate::behaviour::MOTE_MS);
-        if self.village.tool == Tool::Pet {
+        if pet_hover.is_some() {
             // A small paw-like marker follows the pointer so the active mode is
             // obvious without covering the village or the guide bubble.
             let (cx, cy) = self.cursor;
             if cx > 0 && cy > 24 {
-                b.fill(cx + 6, cy + 6, 5, 4, INK);
-                b.fill(cx + 7, cy + 7, 3, 2, 0xe46a86);
-                b.fill(cx + 8, cy + 5, 1, 2, 0xe46a86);
+                b.fill(cx + 6, cy + 6, 5 * s, 4 * s, INK);
+                b.fill(cx + 6 + s, cy + 6 + s, 3 * s, 2 * s, 0xe46a86);
+                b.fill(cx + 6 + 2 * s, cy + 4 + s, s, 2 * s, 0xe46a86);
             }
         }
         if let Some((x, y, name)) = tip {
             let s = short(&name, 40);
             let w = s.chars().count() as i32 * 6 + 12;
             let l = (x - w / 2).clamp(0, (b.w - w).max(0));
+            let y = y.clamp(27, (b.h - 46).max(27));
             b.panel(l, y, w, 17, MILK);
             b.text(l + 6, y + 5, &s, INK)
         }
@@ -983,23 +1143,51 @@ impl Stage {
             } else {
                 0
             };
-            let y = b.h - 34 - height - lift;
+            let y = if self.village.notice && self.tab == Tab::Field {
+                31
+            } else {
+                b.h - 34 - height - lift
+            };
             b.panel(x, y, width, height, PINK);
             b.wrap(x + 6, y + 4, msg, INK, width - 12, lines as usize);
             b.touch(x, y, width, height);
         }
         if self.village.popover && self.tab == Tab::Field {
             let labels = ["Pet", "Treat", "Ball", "Bell"];
-            let width = 4 * 44 + 8;
+            let width = 4 * 54 + 6;
             let x = (b.w - width) / 2;
             let y = b.h - 34 - 30;
             b.panel(x, y, width, 26, MILK);
+            self.hit(x, y, width, 26, Action::Idle);
+            let icons: [[u8; 5]; 4] = [
+                [0b01010, 0b11111, 0b11111, 0b01110, 0b00100],
+                [0b00100, 0b01110, 0b11011, 0b11111, 0b01110],
+                [0b01110, 0b11011, 0b10101, 0b11011, 0b01110],
+                [0b00100, 0b01110, 0b01110, 0b11111, 0b00100],
+            ];
             for (i, label) in labels.iter().enumerate() {
-                let at = x + 4 + i as i32 * 44;
+                let at = x + 5 + i as i32 * 54;
                 let on = i == 0 && self.village.tool == Tool::Pet;
-                b.panel(at, y + 4, 40, 18, if on { MINT } else { PAPER });
-                b.text(at + (40 - label.len() as i32 * 6) / 2, y + 9, label, INK);
-                self.hit(at, y + 4, 40, 18, Action::Care(i as u8));
+                let hovered = (at..at + 50).contains(&self.cursor.0)
+                    && (y + 4..y + 22).contains(&self.cursor.1);
+                let color = if on {
+                    MINT
+                } else if hovered {
+                    GOLD
+                } else {
+                    PAPER
+                };
+                b.panel(at, y + 4, 50, 18, color);
+                for (row, mask) in icons[i].into_iter().enumerate() {
+                    for col in 0..5 {
+                        if mask & (1 << (4 - col)) != 0 {
+                            let color = if i == 1 && row == 0 { 0x466845 } else { INK };
+                            b.fill(at + 4 + col * 2, y + 7 + row as i32 * 2, 2, 2, color);
+                        }
+                    }
+                }
+                b.text(at + 17, y + 9, label, INK);
+                self.hit(at, y + 4, 50, 18, Action::Care(i as u8));
             }
         }
         self.part(4, started);
@@ -1054,6 +1242,63 @@ mod tests {
         assert_eq!(date(951782400), "2000-02-29 00:00:00");
         assert_eq!(date(1709251199), "2024-02-29 23:59:59");
     }
+    #[test]
+    fn crowd_badges_never_cover_a_creature_or_each_other() {
+        // Six creatures standing in a row, all crowds: every badge must clear
+        // every body and every badge already placed, which is what the meadow
+        // looked like when a crowd sat under the house.
+        let mut bodies = Vec::new();
+        let mut actors = Vec::new();
+        for i in 0..6 {
+            let size = 21 + i % 3 * 4;
+            let l = 120 + i * 26;
+            let t = 300 + (i % 2) * 6;
+            actors.push([l, t, size, 0]);
+            bodies.push([l + size * 3 / 10, t + size / 5, size * 2 / 5, size * 3 / 5]);
+        }
+        let mut badges: Vec<[i32; 4]> = Vec::new();
+        for (index, at) in actors.iter().enumerate() {
+            let label = "x120";
+            let w = label.len() as i32 * 6 + 6;
+            let mut blockers = bodies.clone();
+            blockers.extend_from_slice(&badges);
+            blockers.swap_remove(index);
+            let spot = badge_spot(*at, w, &blockers, [0, 0, 960, 540]);
+            let rect = [spot[0], spot[1], w, 12];
+            for body in &bodies {
+                assert_eq!(
+                    overlap_area(rect, *body),
+                    0,
+                    "badge on a creature: {rect:?}"
+                );
+            }
+            for other in &badges {
+                assert_eq!(
+                    overlap_area(rect, *other),
+                    0,
+                    "badges on each other: {rect:?}"
+                );
+            }
+            badges.push(rect);
+        }
+    }
+
+    #[test]
+    fn a_badge_with_nowhere_clear_still_lands_beside_its_creature() {
+        // A creature ringed by bodies: the planner still returns a rectangle
+        // beside it rather than dropping the badge.
+        let at = [400, 300, 30, 0];
+        let ring: Vec<[i32; 4]> = (-1..=1)
+            .flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+            .filter(|(dx, dy)| (*dx, *dy) != (0, 0))
+            .map(|(dx, dy)| [385 + dx * 26, 290 + dy * 26, 18, 18])
+            .collect();
+        let spot = badge_spot(at, 24, &ring, [0, 0, 960, 540]);
+        assert_eq!(spot[2], 24);
+        assert_eq!(spot[3], 12);
+        assert!((spot[0] - 400).abs() < 60 && (spot[1] - 300).abs() < 60);
+    }
+
     #[test]
     fn lighting_preserves_channel_boundaries() {
         let old = 0xff88cc;

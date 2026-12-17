@@ -40,8 +40,12 @@ pub(super) fn memory(n: u64) -> String {
 fn ms(us: u64) -> String {
     format!("{:.2} ms", us as f64 / 1000.)
 }
-fn value<T: ToString>(v: Option<T>) -> String {
-    v.map_or_else(|| "Unavailable".into(), |n| n.to_string())
+fn reading<T: ToString>(value: Option<T>) -> String {
+    value.map_or_else(|| "--".into(), |n| n.to_string())
+}
+
+fn value_or_why<T: ToString>(v: Option<T>, why: &str) -> String {
+    v.map_or_else(|| format!("-- ({why})"), |n| n.to_string())
 }
 fn graph(b: &mut Canvas, x: i32, y: i32, series: &[Option<f32>]) {
     if !series.iter().any(Option::is_some) {
@@ -105,15 +109,15 @@ impl Stage {
         if self.advanced {
             let mut lines = Vec::with_capacity(16);
             lines.push(format!("PID {}   Parent {}", id.pid, p.parent));
-            lines.push(format!("State {}   UID {}", p.state, value(p.uid)));
-            lines.push(format!("PSS: {}", value(p.pss.map(memory))));
+            lines.push(format!("State {}   UID {}", p.state, reading(p.uid)));
+            lines.push(format!("PSS: {}", reading(p.pss.map(memory))));
             lines.push(format!(
                 "Disk I/O: {}",
-                value(p.io.map(|n| format!("{}/s", memory(n))))
+                reading(p.io.map(|n| format!("{}/s", memory(n))))
             ));
             lines.push(format!(
                 "GPU: {}",
-                value(
+                reading(
                     p.gpu
                         .map(|n| format!("{:.2} ms / last DRM poll", n as f64 / 1e6))
                 )
@@ -174,7 +178,7 @@ impl Stage {
                             lines.push(format!(
                                 "NV{} {context}: {}",
                                 dev.index,
-                                value(n.map(memory))
+                                value_or_why(n.map(memory), "not measured")
                             ));
                         }
                     }
@@ -201,7 +205,12 @@ impl Stage {
             }
             b.text(left, y + 70, "CPU / one core", SHADE);
             b.text(left + 119, y + 70, "Memory usage", SHADE);
-            b.bold(left, y + 82, &value(p.cpu.map(|n| format!("{n:.1}%"))), INK);
+            b.bold(
+                left,
+                y + 82,
+                &value_or_why(p.cpu.map(|n| format!("{n:.1}%")), "no reading"),
+                INK,
+            );
             b.bold(left + 119, y + 82, &memory(p.rss), INK);
             b.text(
                 left,
@@ -266,6 +275,9 @@ mod tests {
         assert_eq!(memory(13789 * 1024), "13.5 MiB");
         assert_eq!(state('S'), "Sleeping");
         assert_eq!(age(3721), "1h 2m");
-        assert_eq!(value(None::<u64>), "Unavailable");
+        assert_eq!(reading(None::<u64>), "--");
+        assert_eq!(reading(Some(0u64)), "0");
+        assert_eq!(value_or_why(None::<u64>, "reason"), "-- (reason)");
+        assert_eq!(value_or_why(Some(7u64), "reason"), "7");
     }
 }

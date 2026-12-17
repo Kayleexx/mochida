@@ -90,6 +90,7 @@ fn treats_toys_motes_and_gathering_stay_bounded() -> Result<()> {
         crate::behaviour::push_mote(
             &mut ui.village.motes,
             crate::behaviour::Mote {
+                anchor: Default::default(),
                 x: 0,
                 y: 0,
                 born: now + n,
@@ -103,9 +104,9 @@ fn treats_toys_motes_and_gathering_stay_bounded() -> Result<()> {
         ui.cursor = (x, y);
     }
     ui.ring_bell();
-    let gathered = ui.village.gather.as_ref().map(|(_, _, ids)| ids.len());
+    let gathered = ui.village.gather.as_ref().map(|(_, _, count)| *count);
     assert!(
-        gathered.is_some_and(|n| n <= 6),
+        gathered.is_some_and(|n| n <= 4),
         "gathering is bounded: {gathered:?}"
     );
     Ok(())
@@ -257,6 +258,7 @@ fn watch_removal_uses_the_painted_key() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let mut ui = scene(tmp.path().into())?;
     ui.cfg.watch.families = vec!["foo".into(), "bar".into()];
+    ui.cfg.watch.pressure = true;
     ui.key('9');
     ui.draw(&mut Canvas::new(640, 360));
     let first = painted_row(&ui, 0)?;
@@ -1020,5 +1022,78 @@ fn watching_a_selected_process_records_its_lifetime() -> Result<()> {
         ui.cfg.watch.lifetimes.is_empty(),
         "watching again removes it"
     );
+    Ok(())
+}
+
+#[test]
+fn props_scale_with_the_zoom_so_they_read_at_1080p() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.cursor = (480, 400);
+    ui.drop_treat();
+    assert_eq!(ui.village.treats.len(), 1, "notice: {}", ui.notice);
+    let count = |ui: &mut Stage, zoom: i32| {
+        ui.view = (0, 0, zoom, 0, 0);
+        let mut b = crate::paint::Canvas::new(960 * zoom, 540 * zoom);
+        ui.draw(&mut b);
+        b.data.iter().filter(|&&c| c == 0xd94a5a).count()
+    };
+    let small = count(&mut ui, 1);
+    let large = count(&mut ui, 2);
+    assert!(
+        small >= 20,
+        "a treat must be a berry, not a 6 pixel speck: got {small}"
+    );
+    assert!(
+        large >= small,
+        "props must not shrink as the field grows: {small} then {large}"
+    );
+    Ok(())
+}
+
+#[test]
+fn care_chosen_from_the_popover_lands_on_the_last_aim() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    let mut b = crate::paint::Canvas::new(960, 540);
+    ui.draw(&mut b);
+    ui.village.aim = Some((420, 330));
+    ui.village.popover = true;
+    ui.cursor = (440, 516);
+    ui.drop_treat();
+    assert_eq!(ui.village.treats.len(), 1, "notice: {}", ui.notice);
+    assert_eq!(
+        (ui.village.treats[0].x, ui.village.treats[0].y),
+        (420, 330),
+        "a treat picked from the popover lands where the caretaker aimed, not under the button"
+    );
+    ui.cursor = (500, 380);
+    ui.drop_treat();
+    assert_eq!(
+        (ui.village.treats[1].x, ui.village.treats[1].y),
+        (500, 380),
+        "over open meadow the live pointer still wins"
+    );
+    Ok(())
+}
+
+#[test]
+fn moving_the_ball_restarts_its_roll_at_the_new_aim() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ui = scene(tmp.path().into())?;
+    ui.open(Tab::Field);
+    ui.cursor = (420, 330);
+    ui.place_toy();
+    assert_eq!(ui.village.toys.len(), 1);
+    let id = ui.village.toys[0].id;
+    ui.village.toys[0].born = u64::MAX;
+    ui.cursor = (500, 380);
+    ui.place_toy();
+    assert_eq!(ui.village.toys.len(), 1);
+    let ball = &ui.village.toys[0];
+    assert_eq!((ball.id, ball.x, ball.y), (id, 500, 380));
+    assert!(ball.born <= ui.ms());
     Ok(())
 }
